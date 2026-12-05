@@ -1,0 +1,447 @@
+package download
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"flacdownloader/internal/config"
+	"flacdownloader/internal/metadata"
+	"flacdownloader/internal/site"
+)
+
+type Task struct {
+	Track  site.Track
+	Format site.Format
+	Album  *site.Album
+}
+
+type Event struct {
+	Phase        string
+	MediaHost    string
+	Bytes, Total int64
+	Received     int64
+	Remaining    *int
+	Grant        string
+}
+
+type Result struct {
+	Path    string
+	Skipped bool
+	Warning string
+}
+
+type Manager struct {
+	Site      *site.Client
+	StateDir  string
+	OutputDir string
+	Grant     string
+	Cfg       config.Config
+}
+
+type checkpoint struct {
+	Job          site.ID        `json:"job,omitempty"`
+	QueuePending bool           `json:"queue_pending,omitempty"`
+	ETag         string         `json:"etag,omitempty"`
+	Object       string         `json:"object,omitempty"`
+	Total        int64          `json:"total,omitempty"`
+	Complete     bool           `json:"complete,omitempty"`
+	Name         string         `json:"name,omitempty"`
+	Quality      string         `json:"quality,omitempty"`
+	Origin       string         `json:"origin,omitempty"`
+	Transport    string         `json:"transport,omitempty"`
+	Tags         *site.Metadata `json:"tags,omitempty"`
+}
+
+type delivery struct {
+	locations             []string
+	name, quality, origin string
+	size                  int64
+	tags                  site.Metadata
+}
+
+type observer interface {
+	Progress(Event)
+	Overwrite(context.Context, string) (bool, error)
+}
+
+func (m *Manager) Download(ctx context.Context, task Task, observer observer) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	if task.Track.ID == "" || task.Format.Extension() == "" {
+		return Result{}, errors.New("下载任务缺少曲目或音质")
+	}
+	output, err := filepath.Abs(m.OutputDir)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := os.MkdirAll(output, 0755); err != nil {
+		return Result{}, err
+	}
+	output, err = filepath.EvalSymlinks(output)
+	if err != nil {
+		return Result{}, err
+	}
+	root, err := os.OpenRoot(output)
+	if err != nil {
+		return Result{}, err
+	}
+	defer func() { _ = root.Close() }()
+	dir := "."
+	if task.Album != nil {
+		dir = filepath.Dir(targetName(task, "", task.Format.Extension()))
+		if err := root.MkdirAll(dir, 0755); err != nil {
+			return Result{}, err
+		}
+	}
+	stateDir := filepath.Join(m.StateDir, "downloads")
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		return Result{}, err
+	}
+	albumID := ""
+	if task.Album != nil {
+		albumID = string(task.Album.ID)
+	}
+	identity := strings.Join([]string{output, dir, string(task.Track.Source), string(task.Track.ID), string(task.Format.ID), albumID}, "\x00")
+	digest := sha256.Sum256([]byte(identity))
+	key := hex.EncodeToString(digest[:16])
+	statePath := filepath.Join(stateDir, key+".json")
+	part := filepath.Join(dir, ".flacdownloader-"+key+".part")
+	lockfile, err := os.OpenFile(filepath.Join(stateDir, key+".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return Result{}, err
+	}
+	defer func() { _ = lockfile.Close() }()
+	if err := lock(lockfile); err != nil {
+		return Result{}, errors.New("这个下载任务正在另一个进程中处理")
+	}
+	state, err := readCheckpoint(statePath)
+	if err != nil {
+		return Result{}, err
+	}
+	if state.QueuePending && state.Job == "" {
+		return Result{}, fmt.Errorf("%w。确认站点未接收后，可手动移除恢复记录 %s 再提交", site.ErrUncertain, statePath)
+	}
+
+	var target string
+	var prior os.FileInfo
+	ensureTarget := func(name string, ext string) error {
+		candidate := targetName(task, name, ext)
+		if target == candidate {
+			return nil
+		}
+		var err error
+		prior, err = confirm(ctx, observer, root, output, candidate)
+		if err == nil || errors.Is(err, errSkip) {
+			target = candidate
+		}
+		return err
+	}
+	if task.Album != nil {
+		// The queue can report a different format, which will be checked separately.
+		if err := ensureTarget("", task.Format.Extension()); err != nil {
+			return skipped(output, target, err)
+		}
+	}
+	complete := false
+	if state.Complete && state.Name != "" && state.Total > 0 && state.Total <= maxAudio {
+		if info, err := root.Lstat(part); err == nil && info.Mode().IsRegular() && info.Size() == state.Total {
+			complete = true
+		}
+	}
+	d := delivery{name: state.Name, quality: state.Quality, size: state.Total, origin: state.Origin}
+	if state.Tags != nil {
+		d.tags = *state.Tags
+	}
+	if state.Job != "" {
+		d.origin = "server"
+	}
+	if !complete {
+		get := func(media delivery) (delivery, error) {
+			d = media
+			if err := ensureTarget(d.name, mediaExtension(d.name, task.Format)); err != nil {
+				return d, err
+			}
+			state.Name, state.Quality, state.Origin = d.name, d.quality, d.origin
+			resumableTags := d.tags
+			resumableTags.Cover = ""
+			state.Tags = &resumableTags
+			return d, m.transfer(ctx, d, root, part, statePath, &state, observer.Progress)
+		}
+		if task.Track.Source != site.Deezer && state.Job == "" {
+			var directErr error
+			for attempt := range 2 {
+				media, err := m.direct(ctx, task, observer)
+				if err == nil {
+					d, err = get(media)
+				}
+				directErr = err
+				if err == nil || (attempt == 0 && !errors.Is(err, errForbidden)) {
+					break
+				}
+			}
+			if directErr == nil {
+				complete = true
+			} else if !tryQueue(ctx, directErr) {
+				return skipped(output, target, directErr)
+			}
+		}
+		if !complete {
+			media, err := m.queue(ctx, task, statePath, &state, observer)
+			if err != nil {
+				return Result{}, err
+			}
+			d, err = get(media)
+			if err != nil {
+				return skipped(output, target, err)
+			}
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	raw, err := root.Open(part)
+	if err != nil {
+		return Result{}, err
+	}
+	defer func() { _ = raw.Close() }()
+	ext, err := metadata.Detect(raw)
+	if err != nil {
+		_ = raw.Close()
+		_ = resetPart(root, part, statePath, &state)
+		return Result{}, err
+	}
+	if err := ensureTarget(d.name, ext); err != nil {
+		return skipped(output, target, err)
+	}
+
+	var warnings []string
+	if ext != task.Format.Extension() {
+		warnings = append(warnings, "实际格式为 "+strings.ToUpper(strings.TrimPrefix(ext, "."))+"（所选 "+task.Format.Label+"）")
+	}
+	if d.quality != "" && state.Job != "" {
+		warnings = append(warnings, "站点队列报告音质 "+d.quality)
+	}
+	observer.Progress(Event{Phase: "写入元数据"})
+	tags := d.tags.WithTrack(task.Track)
+	var cover metadata.Cover
+	if tags.Cover != "" {
+		data, coverErr := m.Site.Cover(ctx, tags.Cover)
+		if coverErr == nil {
+			cover, coverErr = metadata.ReadCover(data)
+		}
+		if coverErr != nil {
+			warnings = append(warnings, "封面获取或校验失败")
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	stage := filepath.Join(dir, ".flacdownloader-"+rand.Text()+".tmp")
+	tagged, err := root.OpenFile(stage, os.O_EXCL|os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return Result{}, err
+	}
+	defer func(path string) {
+		if ctx.Err() == nil {
+			_ = root.Remove(path)
+		}
+	}(stage)
+	tagErr := metadata.Write(ctx, raw, tagged, ext, tags, cover)
+	_ = raw.Close()
+	if tagErr != nil {
+		_ = tagged.Close()
+		if ctx.Err() != nil {
+			return Result{}, ctx.Err()
+		}
+		var fileErr *os.PathError
+		if errors.As(tagErr, &fileErr) {
+			return Result{}, tagErr
+		}
+		warnings = append(warnings, "标签写入失败，保留原始音频")
+		stage = part
+	} else if err := errors.Join(tagged.Sync(), tagged.Close()); err != nil {
+		return Result{}, err
+	}
+	if err := publish(ctx, observer, root, output, stage, target, prior); err != nil {
+		return skipped(output, target, err)
+	}
+
+	_ = root.Remove(part)
+	_ = os.Remove(statePath)
+	receipt := site.Receipt{OK: true, URL: task.Track.URL, Title: task.Track.Title, Artist: task.Track.Artist,
+		Quality: d.quality, Filename: d.name, Size: state.Total, Origin: d.origin}
+	if task.Track.Source == site.Qobuz {
+		receipt.Transport = state.Transport
+	}
+	if task.Album != nil {
+		receipt.From = "album"
+	}
+	if task.Track.Source != site.Qobuz || state.Job == "" {
+		ackCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		_ = m.Site.Done(ackCtx, task.Track.Source, state.Job, receipt)
+		cancel()
+	}
+	return Result{Path: filepath.Join(output, target), Warning: strings.Join(warnings, "；")}, nil
+}
+
+func tryQueue(ctx context.Context, err error) bool {
+	if ctx.Err() != nil || errors.Is(err, site.ErrCredential) {
+		return false
+	}
+	var failed *site.HTTPError
+	if errors.As(err, &failed) {
+		return !failed.Challenged && failed.Status != 429 && failed.Code != "solo_aac"
+	}
+	return errors.Is(err, errMedia) || errors.Is(err, errForbidden) || errors.Is(err, site.ErrDelivery)
+}
+
+func (m *Manager) permit(ctx context.Context, observer observer) (site.Permit, error) {
+	observer.Progress(Event{Phase: "申请下载令牌"})
+	permit, err := m.Site.PrepareWithByPassServer(ctx, m.Cfg)
+	if err == nil {
+		observer.Progress(Event{Phase: "解析下载地址", Remaining: permit.Remaining, Grant: permit.Grant})
+	}
+	return permit, err
+}
+
+func (m *Manager) direct(ctx context.Context, task Task, observer observer) (delivery, error) {
+	permit, err := m.permit(ctx, observer)
+	if err != nil {
+		return delivery{}, err
+	}
+	asset, err := m.Site.Asset(ctx, permit, task.Track, task.Format, task.Album != nil)
+	if err != nil {
+		return delivery{}, err
+	}
+	locations := []string{site.Proxy(asset.URL)}
+	if task.Track.Source == site.Qobuz {
+		locations = append([]string{asset.URL}, locations...)
+	}
+	origin := asset.Origin
+	if task.Track.Source == site.Tidal && origin == "" {
+		origin = "direct"
+	}
+	return delivery{locations, asset.Name, string(asset.Quality), origin, asset.Size, asset.Metadata}, nil
+}
+
+func (m *Manager) queue(ctx context.Context, task Task, statePath string, state *checkpoint, observer observer) (delivery, error) {
+	if state.Job == "" {
+		permit, err := m.permit(ctx, observer)
+		if err != nil {
+			return delivery{}, err
+		}
+		state.QueuePending = true
+		if err := writeCheckpoint(statePath, *state); err != nil {
+			return delivery{}, err
+		}
+		id, err := m.Site.Queue(ctx, permit, task.Track, task.Format)
+		if err != nil {
+			if !errors.Is(err, site.ErrUncertain) {
+				state.QueuePending = false
+				if saveErr := writeCheckpoint(statePath, *state); saveErr != nil {
+					return delivery{}, saveErr
+				}
+			}
+			return delivery{}, err
+		}
+		state.QueuePending, state.Job = false, id
+		if err := writeCheckpoint(statePath, *state); err != nil {
+			return delivery{}, fmt.Errorf("任务 %s 已提交，恢复状态保存失败: %w", id, err)
+		}
+	}
+	observer.Progress(Event{Phase: "等待站点队列"})
+	pollCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+	var mirrorQuality string
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			delay := 2*time.Second + time.Duration(attempt/12)*time.Second
+			if err := wait(pollCtx, min(delay, 8*time.Second)); err != nil {
+				return delivery{}, err
+			}
+		}
+		job, err := m.Site.Job(pollCtx, task.Track.Source, state.Job)
+		if err != nil {
+			return delivery{}, err
+		}
+		switch job.Status {
+		case "done", "completed":
+			location, err := site.JobLocation(task.Track.Source, job)
+			if err != nil {
+				return delivery{}, err
+			}
+			quality := string(job.Quality)
+			if quality == "" {
+				quality = mirrorQuality
+			}
+			return delivery{[]string{location}, job.Name(), quality, "server", job.Size, job.Metadata}, nil
+		case "error", "failed", "cancelled", "expired":
+			if task.Track.Source == site.Tidal {
+				ackCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				_ = m.Site.Done(ackCtx, task.Track.Source, state.Job, site.Receipt{
+					URL: task.Track.URL, Title: task.Track.Title, Artist: task.Track.Artist,
+					Quality: string(task.Format.ID), Origin: "server", Error: "queue_failed",
+				})
+				cancel()
+			}
+			state.Job = ""
+			if err := writeCheckpoint(statePath, *state); err != nil {
+				return delivery{}, err
+			}
+			return delivery{}, errors.New("站点队列任务失败")
+		case "mirror":
+			if job.Mirror != nil {
+				mirrorQuality = string(job.Mirror.Quality)
+				observer.Progress(Event{Phase: fmt.Sprintf("站点镜像 %d/%d · %s", job.Mirror.Attempt, job.Mirror.Total, mirrorQuality)})
+			}
+		default:
+			if progress := string(job.Progress); progress != "" {
+				observer.Progress(Event{Phase: "站点队列进度 " + progress + "%"})
+			}
+		}
+	}
+}
+
+func wait(ctx context.Context, duration time.Duration) error {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func readCheckpoint(path string) (checkpoint, error) {
+	var state checkpoint
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return state, nil
+	}
+	if err != nil {
+		return state, err
+	}
+	defer func() { _ = f.Close() }()
+	err = json.NewDecoder(io.LimitReader(f, 16<<10)).Decode(&state)
+	if err != nil {
+		return state, errors.New("下载恢复记录无法读取")
+	}
+	return state, nil
+}
+
+func writeCheckpoint(path string, state checkpoint) error {
+	return config.WriteJSON(path, state)
+}

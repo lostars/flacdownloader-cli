@@ -1,0 +1,20 @@
+# 在浏览器中取得的站点下载凭证。留空可在 CLI 内按 u 输入。
+fd_sp: ""
+
+cf_bypass_for_scraping_server: ""
+cf_bypass_for_scraping_server_token: ""
+
+# 下载目录。相对路径以启动 CLI 时的目录为基准。
+output_dir: ./downloads
+
+# 同一专辑相邻曲目启动的最短间隔，单位为毫秒。设为 0 可取消这个间隔。
+album_track_interval_ms: 1200
+
+# 同一站点或来源的请求之间的最小间隔，单位为毫秒，最小值为 1。
+request_interval_ms: 1000
+
+# FlacDownloader 自有域名及其子域名的同时音频下载数，包括代理和队列文件。
+site_download_concurrency: 2
+
+# 其他流媒体域名的同时音频下载数，例如直连 Qobuz CDN。
+source_download_concurrency: 2

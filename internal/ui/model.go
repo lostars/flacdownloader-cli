@@ -1,0 +1,675 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	tea "charm.land/bubbletea/v2"
+
+	"flacdownloader/internal/config"
+	"flacdownloader/internal/download"
+	"flacdownloader/internal/site"
+)
+
+type page uint8
+
+const (
+	menu page = iota
+	query
+	tracks
+	albums
+	albumTracks
+	formats
+	credential
+	directory
+	loading
+	queuePage
+)
+
+type textInput struct {
+	value []rune
+	at    int
+}
+
+type Model struct {
+	ctx    context.Context
+	client *site.Client
+	cfg    config.Config
+	paths  config.Paths
+
+	page, previous, formatBack page
+	formatCursor               int
+	source                     site.Source
+	albumMode                  bool
+	topMode                    bool
+	cursor, width, height      int
+	input                      textInput
+	status, note               string
+	maintenance                bool
+	tableScroll                tableScroll
+	bodyCache                  []string
+
+	credentialOpen   bool
+	credentialInput  textInput
+	credentialStatus string
+	grantExpiry      time.Time
+	grantRejected    bool
+	remain           *int
+	statusNow        time.Time
+	statusPending    bool
+
+	requestID  int
+	cancel     context.CancelFunc
+	queryText  string
+	offset     int
+	more       bool
+	tracks     []site.Track
+	albums     []site.Album
+	album      site.Album
+	selected   map[int]bool
+	candidates []site.Track
+	formats    []site.Format
+
+	queue    downloadQueue
+	quitting bool
+}
+
+func New(ctx context.Context, client *site.Client, cfg config.Config, paths config.Paths) *Model {
+	now := time.Now()
+	expiry, _ := config.Expiry(cfg.FDSP)
+	m := &Model{ctx: ctx, client: client, cfg: cfg, paths: paths, width: 80, height: 24, statusNow: now, grantExpiry: expiry}
+	m.credentialOpen = cfg.CFBypassForScrapingServer == "" && !expiry.After(now)
+	return m
+}
+
+type maintenanceStatus bool
+
+type sourceStatus struct {
+	source site.Source
+	status site.Availability
+}
+
+func (m *Model) Init() tea.Cmd {
+	maintenance := func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, 8*time.Second)
+		defer cancel()
+		enabled, err := m.client.Maintenance(ctx)
+		return maintenanceStatus(enabled && err == nil)
+	}
+	return tea.Batch(maintenance, m.statusClock())
+}
+
+type loaded struct {
+	id         int
+	dest       page
+	err        error
+	appendPage bool
+	tracks     []site.Track
+	albums     []site.Album
+	album      site.Album
+	formats    []site.Format
+	resolved   *site.Track
+	more       bool
+	advance    int
+}
+
+func (m *Model) load(prev page, operation func(context.Context) loaded) tea.Cmd {
+	m.page, m.previous, m.status = loading, prev, ""
+	m.requestID++
+	id := m.requestID
+	ctx, cancel := context.WithCancel(m.ctx)
+	m.cancel = cancel
+	return func() tea.Msg {
+		defer cancel()
+		out := operation(ctx)
+		out.id = id
+		return out
+	}
+}
+
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case statusTick:
+		m.statusPending = false
+		if msg.now.After(m.statusNow) {
+			m.statusNow = msg.now
+		}
+		m.queue.sample(m.statusNow)
+		return m, m.statusClock()
+	case workerEvent:
+		if m.displayPage() == queuePage {
+			m.bodyCache = nil
+		}
+		return m, tea.Batch(m.handleWorker(msg), m.statusClock())
+	case queueWake:
+		if m.displayPage() == queuePage {
+			m.bodyCache = nil
+		}
+		return m, tea.Batch(m.wakeQueue(msg), m.statusClock())
+	}
+
+	m.bodyCache = nil
+	var cmd tea.Cmd
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+	case tea.PasteMsg:
+		if m.inputPage() {
+			m.insert(msg.Content)
+		}
+	case loaded:
+		cmd = m.finishLoad(msg)
+	case maintenanceStatus:
+		m.maintenance = bool(msg)
+	case sourceStatus:
+		if m.page == query && m.source == msg.source {
+			ready := msg.status.Download
+			if msg.source == site.Qobuz {
+				ready = msg.status.LoggedIn
+			}
+			if ready != nil && !*ready {
+				m.note = msg.source.String() + " 下载当前可能不可用"
+			}
+		}
+	case tableTick:
+		m.tableScroll.pending = false
+		m.tableScroll.frame++
+	case tea.KeyPressMsg:
+		cmd = m.key(msg)
+	}
+	return m, tea.Batch(cmd, m.animateTable(), m.statusClock())
+}
+
+func (m *Model) displayPage() page {
+	if m.credentialOpen {
+		return credential
+	}
+	if m.queue.open {
+		return queuePage
+	}
+	return m.page
+}
+
+func (m *Model) inputPage() bool {
+	p := m.displayPage()
+	return p == query || p == credential || p == directory
+}
+
+func (m *Model) activeInput() *textInput {
+	if m.credentialOpen {
+		return &m.credentialInput
+	}
+	return &m.input
+}
+
+func (m *Model) insert(value string) {
+	value = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			if r == '\n' || r == '\r' || r == '\t' {
+				return ' '
+			}
+			return -1
+		}
+		return r
+	}, value)
+	input := m.activeInput()
+	text := []rune(value)
+	if n := 4096 - len(input.value); n < len(text) {
+		text = text[:max(n, 0)]
+	}
+	input.value = slices.Insert(input.value, input.at, text...)
+	input.at += len(text)
+}
+
+func (m *Model) edit(key tea.KeyPressMsg) tea.Cmd {
+	input := m.activeInput()
+	switch key.String() {
+	case "enter":
+		return m.submit(strings.TrimSpace(string(input.value)))
+	case "left":
+		input.at = max(0, input.at-1)
+	case "right":
+		input.at = min(len(input.value), input.at+1)
+	case "home", "ctrl+a":
+		input.at = 0
+	case "end", "ctrl+e":
+		input.at = len(input.value)
+	case "ctrl+u":
+		clear(input.value)
+		*input = textInput{}
+	case "backspace":
+		if input.at > 0 {
+			input.value = slices.Delete(input.value, input.at-1, input.at)
+			input.at--
+		}
+	case "delete":
+		if input.at < len(input.value) {
+			input.value = slices.Delete(input.value, input.at, input.at+1)
+		}
+	default:
+		m.insert(key.Key().Text)
+	}
+	return nil
+}
+
+func (m *Model) submit(value string) tea.Cmd {
+	switch m.displayPage() {
+	case credential:
+		expiry, err := config.Expiry(value)
+		if err != nil {
+			m.credentialStatus = err.Error()
+			return nil
+		}
+		if !expiry.After(time.Now()) {
+			m.credentialStatus = "凭证已过期，请从浏览器取得新的 fd_sp。"
+			return nil
+		}
+		if err := m.saveGrant(value, expiry); err != nil {
+			m.credentialStatus = "保存凭证失败：" + err.Error()
+			return nil
+		}
+		m.closeCredential()
+		m.note = "已保存凭证"
+		return m.resumeWithGrant()
+	case directory:
+		if value == "" {
+			m.status = "请输入下载目录"
+			return nil
+		}
+		if value == "~" || strings.HasPrefix(value, "~/") {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				m.status = err.Error()
+				return nil
+			}
+			value = filepath.Join(home, strings.TrimPrefix(value[1:], "/"))
+		}
+		cfg := m.cfg
+		cfg.OutputDir = value
+		if err := config.Save(m.paths.Config, cfg); err != nil {
+			m.status = "保存目录失败：" + err.Error()
+			return nil
+		}
+		m.cfg, m.page, m.cursor, m.status = cfg, menu, 0, ""
+	case query:
+		if value != "" {
+			m.queryText, m.offset, m.more = value, 0, false
+			m.tracks, m.albums = nil, nil
+			return m.search(false)
+		}
+	}
+	return nil
+}
+
+func (m *Model) saveGrant(value string, expiry time.Time) error {
+	cfg := m.cfg
+	cfg.FDSP = value
+	if err := config.Save(m.paths.Config, cfg); err != nil {
+		return err
+	}
+	m.cfg, m.remain = cfg, nil
+	m.grantExpiry, m.grantRejected, m.statusNow = expiry, false, time.Now()
+	return nil
+}
+
+func (m *Model) savePreparedGrant(previous, value string) bool {
+	if previous != m.cfg.FDSP || value == "" || value == previous {
+		return false
+	}
+	expiry, err := config.Expiry(value)
+	if err != nil || !expiry.After(time.Now()) {
+		return false
+	}
+	if err := m.saveGrant(value, expiry); err != nil {
+		m.note = "保存站点返回的凭证失败"
+		m.bodyCache = nil
+		return false
+	}
+	return true
+}
+
+func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
+	if m.quitting {
+		return nil
+	}
+	switch key.String() {
+	case "q", "ctrl+c":
+		return m.quit()
+	case "tab":
+		if m.credentialOpen {
+			m.closeCredential()
+			m.queue.open = true
+		} else {
+			m.queue.open = !m.queue.open
+		}
+		m.queue.confirming = false
+		return nil
+	case "esc":
+		if m.credentialOpen {
+			m.closeCredential()
+			return nil
+		}
+		if m.queue.open {
+			if m.queue.confirming {
+				m.queue.confirming = false
+			} else {
+				m.queue.open = false
+			}
+			return nil
+		}
+		return m.back()
+	}
+	if m.inputPage() {
+		return m.edit(key)
+	}
+	if key.String() == "u" {
+		m.credentialOpen = true
+		return nil
+	}
+	if m.queue.open {
+		return m.queueKey(key)
+	}
+	switch key.String() {
+	case "up", "k":
+		m.cursor = max(0, m.cursor-1)
+	case "down", "j":
+		m.cursor = min(max(0, m.itemCount()-1), m.cursor+1)
+	case "left":
+		m.tableScroll.pan = max(0, m.tableScroll.pan-4)
+	case "right":
+		m.tableScroll.pan = min(m.tableScroll.pan+4, m.catalogTable().maxPan(m.width))
+	case "pgup":
+		m.cursor = max(0, m.cursor-max(1, m.height-8))
+	case "pgdown":
+		m.cursor = min(max(0, m.itemCount()-1), m.cursor+max(1, m.height-8))
+	case "home":
+		m.cursor = 0
+	case "end":
+		m.cursor = max(0, m.itemCount()-1)
+	case "enter":
+		return m.enter()
+	case "n":
+		if m.more && (m.page == tracks || m.page == albums) {
+			return m.search(true)
+		}
+	case "space":
+		if m.page == albumTracks && m.cursor < len(m.album.Tracks) {
+			m.selected[m.cursor] = !m.selected[m.cursor]
+			m.status = ""
+		}
+	case "a":
+		if m.page == albumTracks {
+			any := len(m.album.Tracks) != 0
+			for i := range m.album.Tracks {
+				any = any && m.selected[i]
+			}
+			for i := range m.album.Tracks {
+				m.selected[i] = !any
+			}
+			m.status = ""
+		}
+	case "d":
+		if m.page == menu {
+			value := []rune(m.cfg.OutputDir)
+			m.page, m.input = directory, textInput{value: value, at: len(value)}
+		}
+	}
+	return nil
+}
+
+func (m *Model) enter() tea.Cmd {
+	switch m.page {
+	case menu:
+		m.note, m.status = "", ""
+		switch m.cursor {
+		case 0, 1, 2, 3:
+			m.source = []site.Source{site.Qobuz, site.Tidal, site.Deezer, site.Qobuz}[m.cursor]
+			m.albumMode, m.topMode = m.cursor == 3, false
+			m.page, m.input = query, textInput{}
+			source := m.source
+			if source != site.Deezer {
+				return func() tea.Msg {
+					ctx, cancel := context.WithTimeout(m.ctx, 8*time.Second)
+					defer cancel()
+					status, _ := m.client.Status(ctx, source)
+					return sourceStatus{source, status}
+				}
+			}
+		case 4:
+			m.albumMode, m.topMode, m.more = false, true, false
+			return m.load(menu, func(ctx context.Context) loaded {
+				results, err := m.client.Top(ctx)
+				return loaded{dest: tracks, tracks: results, err: err}
+			})
+		}
+	case tracks:
+		if m.cursor < len(m.tracks) {
+			t := m.tracks[m.cursor]
+			return m.selectTrack(t, m.topMode)
+		}
+	case albums:
+		if m.cursor < len(m.albums) {
+			id := m.albums[m.cursor].ID
+			return m.load(albums, func(ctx context.Context) loaded {
+				album, err := m.client.Album(ctx, id)
+				return loaded{dest: albumTracks, album: album, err: err}
+			})
+		}
+	case albumTracks:
+		m.candidates = nil
+		for i, t := range m.album.Tracks {
+			if m.selected[i] {
+				m.candidates = append(m.candidates, t)
+			}
+		}
+		if len(m.candidates) == 0 {
+			m.status = "请至少选择一首曲目"
+			return nil
+		}
+		m.formats, m.formatBack, m.formatCursor = m.album.Formats(), albumTracks, m.cursor
+		m.page, m.cursor = formats, 0
+	case formats:
+		if m.cursor < len(m.formats) && len(m.candidates) != 0 {
+			format := m.formats[m.cursor]
+			name := title(m.candidates[0])
+			var album *site.Album
+			if m.formatBack == albumTracks {
+				current := m.album
+				album = &current
+				name = albumTitle(current)
+			}
+			tasks := make([]download.Task, 0, len(m.candidates))
+			for _, track := range m.candidates {
+				tasks = append(tasks, download.Task{Track: track, Format: format, Album: album})
+			}
+			m.page, m.cursor = m.formatBack, m.formatCursor
+			return m.enqueue(tasks, name)
+		}
+	}
+	return nil
+}
+
+func (m *Model) back() tea.Cmd {
+	m.status, m.note = "", ""
+	switch m.page {
+	case menu:
+		return m.quit()
+	case query, directory:
+		m.page, m.cursor = menu, 0
+	case loading:
+		m.cancel()
+		m.requestID++
+		m.page = m.previous
+	case tracks:
+		m.cursor = 0
+		if m.topMode {
+			m.page = menu
+		} else {
+			m.page = query
+		}
+	case albums:
+		m.page, m.cursor = query, 0
+	case albumTracks:
+		if len(m.albums) == 0 {
+			m.page = query
+		} else {
+			m.page = albums
+		}
+		m.cursor = 0
+	case formats:
+		m.page, m.cursor = m.formatBack, m.formatCursor
+	}
+	return nil
+}
+
+func (m *Model) closeCredential() {
+	clear(m.credentialInput.value)
+	m.credentialOpen, m.credentialInput, m.credentialStatus = false, textInput{}, ""
+}
+
+func (m *Model) itemCount() int {
+	switch m.page {
+	case menu:
+		return len(menuEntries)
+	case tracks:
+		return len(m.tracks)
+	case albums:
+		return len(m.albums)
+	case albumTracks:
+		return len(m.album.Tracks)
+	case formats:
+		return len(m.formats)
+	default:
+		return 1
+	}
+}
+
+func (m *Model) search(appendPage bool) tea.Cmd {
+	q, offset, source, albumsOnly := m.queryText, m.offset, m.source, m.albumMode
+	previous := m.page
+	return m.load(previous, func(ctx context.Context) loaded {
+		if albumsOnly {
+			if strings.Contains(q, "://") {
+				id, err := site.AlbumID(q)
+				if err != nil {
+					return loaded{err: err}
+				}
+				album, err := m.client.Album(ctx, id)
+				return loaded{dest: albumTracks, album: album, err: err}
+			}
+			result, err := m.client.SearchAlbums(ctx, q, offset)
+			return loaded{dest: albums, albums: result.Albums, err: err, more: result.HasMore, advance: len(result.Albums), appendPage: appendPage}
+		}
+		if strings.Contains(q, "://") {
+			if resolvedSource := site.SourceForURL(q); resolvedSource != "" {
+				source = resolvedSource
+			} else {
+				return loaded{err: errors.New("请输入 Qobuz、TIDAL 或 Deezer 的曲目链接")}
+			}
+			t, err := m.client.Resolve(ctx, source, q)
+			return loaded{err: err, resolved: &t}
+		}
+		result, err := m.client.Search(ctx, source, q, offset)
+		return loaded{dest: tracks, tracks: result.Tracks, err: err, more: result.HasMore, advance: len(result.Tracks), appendPage: appendPage}
+	})
+}
+
+func (m *Model) selectTrack(t site.Track, resolve bool) tea.Cmd {
+	m.formatBack, m.formatCursor = m.page, m.cursor
+	return m.load(m.page, func(ctx context.Context) loaded {
+		if resolve {
+			enriched, err := m.client.Resolve(ctx, t.Source, t.URL)
+			if err != nil {
+				return loaded{err: err}
+			}
+			t = enriched
+		}
+		options, err := m.client.Formats(ctx, t)
+		return loaded{dest: formats, formats: options, tracks: []site.Track{t}, err: err}
+	})
+}
+
+func (m *Model) finishLoad(msg loaded) tea.Cmd {
+	if msg.id != m.requestID || m.page != loading {
+		return nil
+	}
+	if msg.err != nil {
+		m.page, m.status = m.previous, msg.err.Error()
+		return nil
+	}
+	if msg.resolved != nil {
+		m.page = m.previous
+		return m.selectTrack(*msg.resolved, false)
+	}
+	m.page = msg.dest
+	if !msg.appendPage {
+		m.cursor = 0
+	}
+	switch msg.dest {
+	case tracks:
+		if msg.appendPage {
+			m.tracks = append(m.tracks, msg.tracks...)
+		} else {
+			m.tracks = msg.tracks
+		}
+		m.offset += msg.advance
+		m.more = msg.more && msg.advance != 0
+	case albums:
+		if msg.appendPage {
+			m.albums = append(m.albums, msg.albums...)
+		} else {
+			m.albums = msg.albums
+		}
+		m.offset += msg.advance
+		m.more = msg.more && msg.advance != 0
+	case albumTracks:
+		m.album = msg.album
+		m.selected = make(map[int]bool, len(m.album.Tracks))
+		for i := range m.album.Tracks {
+			m.selected[i] = true
+		}
+	case formats:
+		m.candidates, m.formats = msg.tracks, msg.formats
+	}
+	return nil
+}
+
+func (m *Model) grantStatus() string {
+	if m.grantExpiry.IsZero() {
+		return "未配置 fd_sp"
+	}
+	if !m.grantExpiry.After(m.statusNow) {
+		return "fd_sp 已过期"
+	}
+	if m.grantRejected {
+		return "fd_sp 需更新"
+	}
+	left := (m.grantExpiry.Sub(m.statusNow) + time.Second - 1) / time.Second
+	label := fmt.Sprintf("fd_sp 有效至 %s（剩 %02d:%02d）", m.grantExpiry.Local().Format("15:04:05"), left/60, left%60)
+	if m.remain != nil {
+		label += fmt.Sprintf(" · 剩余解析额度 %d", *m.remain)
+	}
+	return label
+}
+
+type statusTick struct{ now time.Time }
+
+func (m *Model) statusClock() tea.Cmd {
+	grantValid := m.grantExpiry.After(m.statusNow)
+	if m.statusPending || m.quitting || (!grantValid && len(m.queue.runs) == 0 && m.queue.cooldown().IsZero()) {
+		return nil
+	}
+	m.statusPending = true
+	delay := time.Second
+	if grantValid && len(m.queue.runs) == 0 {
+		delay = max(0, min(time.Second, time.Until(m.grantExpiry)))
+	}
+	return tea.Tick(delay, func(now time.Time) tea.Msg { return statusTick{now} })
+}

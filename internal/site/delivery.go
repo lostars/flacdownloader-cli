@@ -1,0 +1,205 @@
+package site
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+const (
+	coverTimeout = 25 * time.Second
+	maxCover     = 8 << 20
+)
+
+type Asset struct {
+	URL       string   `json:"u"`
+	Name      string   `json:"n"`
+	Size      int64    `json:"s"`
+	Metadata  Metadata `json:"m"`
+	Quality   ID       `json:"q"`
+	TagFormat string   `json:"tagfmt"`
+	Origin    string   `json:"origin"`
+}
+
+type Job struct {
+	Status     string    `json:"status"`
+	File       string    `json:"file"`
+	Filename   string    `json:"filename"`
+	PrettyName string    `json:"pretty_name"`
+	Size       int64     `json:"size_bytes"`
+	Quality    ID        `json:"quality"`
+	Error      string    `json:"error"`
+	Metadata   Metadata  `json:"m"`
+	Progress   tagNumber `json:"progress"`
+	Mirror     *struct {
+		Phase   string `json:"fase"`
+		Quality ID     `json:"calidad"`
+		Attempt int    `json:"try"`
+		Total   int    `json:"total"`
+	} `json:"mirror"`
+}
+
+func (j Job) Object() string { return first(j.File, j.Filename) }
+func (j Job) Name() string   { return first(j.PrettyName, j.Object()) }
+
+func assetParams(t Track, f Format, album bool) map[string]any {
+	number := func(n int) any {
+		if n > 0 {
+			return n
+		}
+		return ""
+	}
+	p := map[string]any{
+		"url": t.URL, "title": t.Title, "artist": t.Artist, "album": t.Album, "cover": t.Cover,
+		"date": first(t.Date, t.ReleaseDate), "trackNumber": number(t.TrackNumber), "discNumber": number(t.DiscNumber),
+		"isrc": t.ISRC, "barcode": t.Barcode, "copyright": t.Copyright, "version": t.Version,
+		"duration": (t.DurationMS + 500) / 1000, "explicit": t.Explicit, "formatId": string(f.ID),
+	}
+	if t.Source == Tidal {
+		p["id"] = t.ID.wire()
+		return p
+	}
+	p["formatId"] = f.ID.wire()
+	p["albumArtist"], p["discTotal"], p["trackTotal"] = t.AlbumArtist, number(t.DiscTotal), number(t.TrackTotal)
+	p["genre"], p["label"], p["composer"], p["work"] = t.Genre, t.Label, t.Composer, t.Work
+	if album {
+		p["fuente"] = "album"
+	}
+	return p
+}
+
+func protectedError(err error) error {
+	var h *HTTPError
+	if errors.As(err, &h) && h.Status == http.StatusUnauthorized && !h.Challenged && !errors.Is(err, ErrCredential) {
+		return fmt.Errorf("%w（%w）", ErrCredential, err)
+	}
+	return err
+}
+
+func (c *Client) Asset(ctx context.Context, permit Permit, track Track, format Format, album bool) (Asset, error) {
+	var out Asset
+	if track.Source != Qobuz && track.Source != Tidal {
+		return out, ErrDelivery
+	}
+	path := "/" + string(track.Source) + "-asset"
+	err := c.json(ctx, mainURL, http.MethodPost, path, path, nil, permit.Token, assetParams(track, format, album), &out)
+	if err != nil {
+		return out, protectedError(err)
+	}
+	u, err := url.Parse(out.URL)
+	if err != nil || !validHTTPS(u) || out.Name == "" {
+		return Asset{}, ErrDelivery
+	}
+	return out, nil
+}
+
+func (c *Client) Queue(ctx context.Context, permit Permit, track Track, format Format) (ID, error) {
+	var out struct {
+		ID    ID `json:"id"`
+		JobID ID `json:"job_id"`
+	}
+	path := "/api/" + string(track.Source) + "/queue"
+	var params any = assetParams(track, format, false)
+	switch track.Source {
+	case Deezer:
+		path = "/download"
+		params = map[string]string{"url": track.URL, "title": track.Title, "artist": track.Artist, "format": string(format.ID)}
+	case Qobuz, Tidal:
+	default:
+		return "", errors.New("无法识别下载来源")
+	}
+	err := protectedError(c.json(ctx, mainURL, http.MethodPost, path, path, nil, permit.Token, params, &out))
+	if err != nil {
+		var h *HTTPError
+		if errors.Is(err, ErrCredential) || (errors.As(err, &h) && (h.Challenged || h.Status >= 400 && h.Status < 500)) {
+			return "", err
+		}
+		return "", fmt.Errorf("%w，站点可能已收到任务", ErrUncertain)
+	}
+	if out.JobID != "" {
+		return out.JobID, nil
+	}
+	if out.ID != "" {
+		return out.ID, nil
+	}
+	return "", fmt.Errorf("%w，站点未返回任务编号", ErrUncertain)
+}
+
+func (c *Client) Job(ctx context.Context, source Source, id ID) (Job, error) {
+	var job Job
+	endpoint := "/api/" + string(source) + "/jobs/"
+	if source == Deezer {
+		endpoint = "/status/"
+	}
+	err := c.json(ctx, mainURL, http.MethodGet, endpoint+"{id}", endpoint+url.PathEscape(string(id)), nil, "", nil, &job)
+	return job, err
+}
+
+func JobLocation(source Source, job Job) (string, error) {
+	file := job.Object()
+	if file == "" || file == "." || file == ".." || strings.ContainsAny(file, "/\\\x00") {
+		return "", errors.New("队列未提供可用成品名")
+	}
+	prefix := "/" + string(source) + "/files/"
+	if source == Deezer {
+		prefix = "/file/"
+	}
+	return filesURL + prefix + url.PathEscape(file) + "?" + (url.Values{"name": {job.Name()}}).Encode(), nil
+}
+
+func Proxy(location string) string {
+	return filesURL + "/cdn?" + (url.Values{"url": {location}}).Encode()
+}
+
+func IsProxy(location string) bool { return strings.HasPrefix(location, filesURL+"/cdn?") }
+
+type Receipt struct {
+	OK        bool   `json:"ok"`
+	URL       string `json:"url"`
+	Title     string `json:"title"`
+	Artist    string `json:"artist"`
+	Quality   string `json:"quality"`
+	Filename  string `json:"filename"`
+	Size      int64  `json:"size"`
+	Origin    string `json:"origin"`
+	Transport string `json:"transporte,omitempty"`
+	From      string `json:"fuente,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+func (c *Client) Done(ctx context.Context, source Source, id ID, receipt Receipt) error {
+	path := "/" + string(source) + "-asset-done"
+	var body any = receipt
+	if source == Deezer {
+		path = "/api/deezer/download-done"
+		body = map[string]any{"job_id": id, "ok": receipt.OK}
+	}
+	return c.json(ctx, mainURL, http.MethodPost, path, path, nil, "", body, nil)
+}
+
+func (c *Client) Cover(ctx context.Context, location string) ([]byte, error) {
+	u, err := url.Parse(location)
+	if err != nil || !validHTTPS(u) {
+		return nil, errors.New("封面地址无效")
+	}
+	ctx, cancel := context.WithTimeout(ctx, coverTimeout)
+	defer cancel()
+	resp, err := c.media(ctx, mainURL+"/cover?"+(url.Values{"url": {location}}).Encode(), nil, false)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, &HTTPError{Status: resp.StatusCode, Endpoint: "/cover"}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCover+1))
+	if err != nil || len(body) == 0 || len(body) > maxCover {
+		return nil, errors.New("未取得有效大小的封面图像")
+	}
+	return body, nil
+}
