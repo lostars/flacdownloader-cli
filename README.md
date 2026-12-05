@@ -6,7 +6,10 @@
 
 下载对应系统和架构的发布包，解压后运行 `./flacdownloader`。Windows 使用 `.\flacdownloader.exe`。可用 `--config /path/to/config.yaml` 指定配置文件。
 
-首次启动时，粘贴在普通浏览器完成站点验证后取得的 `fd_sp`。按 Esc 可以先浏览曲目。在非输入界面按 `u` 更新凭证，首页按 `d` 设置下载目录。各页面都可按 `q` 或 `Ctrl+C` 退出，输入框可粘贴包含 `q` 的文本。顶部显示凭证的有效期和站点返回的剩余解析额度。站点明确拒绝凭证后，任务留在队列等待。粘贴新凭证并按 Enter 后，后台继续处理当前曲目。Cloudflare 验证和普通 HTTP 拒绝会在对应任务的详情中显示。[凭证获取步骤](flacdownloader-cli-research.md#无需开始下载的刷新入口)
+首次启动时，粘贴在普通浏览器完成站点验证后取得的 `fd_sp`。按 Esc 可以先浏览曲目。在非输入界面按 `u` 更新凭证，首页按 `d` 设置下载目录。各页面都可按 `q` 或 `Ctrl+C` 退出，输入框可粘贴包含 `q` 的文本。顶部显示凭证的有效期和站点返回的剩余解析额度。站点明确拒绝凭证后，任务留在队列等待。粘贴新凭证并按 Enter 后，后台继续处理当前曲目。Cloudflare 验证和普通 HTTP 拒绝会在对应任务的详情中显示。
+
+`flacdownloader-cli` 需要网站存在 `localStorage` 的 `fd_sp` 凭证。
+或者自行配置 [CloudflareBypassForScraping](https://github.com/sarperavci/CloudflareBypassForScraping) 服务。
 
 在主页选择音乐来源，输入关键词或粘贴链接，选定曲目和音质。选中行中的长文字会自动滚动，窄终端可按左右方向键查看其余列。专辑详情默认全选，空格切换当前曲目，`a` 全选或清空。确认音质后加入后台队列，每次确认算一条任务，专辑内的所选曲目按配置间隔启动。下载期间可以继续搜索和选曲。
 
