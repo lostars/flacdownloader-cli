@@ -320,7 +320,7 @@ func (m *Model) saveGrant(value string, expiry time.Time) error {
 }
 
 func (m *Model) savePreparedGrant(previous, value string) bool {
-	if previous != m.cfg.FDSP || value == "" || value == previous {
+	if value == "" || value == previous {
 		return false
 	}
 	expiry, err := config.Expiry(value)

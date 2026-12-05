@@ -74,15 +74,16 @@ type budget struct {
 }
 
 type Client struct {
-	http      *http.Client
-	audio     *http.Client
-	transfers *mediaTransport
-	interval  time.Duration
-	now       func() time.Time
-	wait      func(context.Context, time.Duration) error
-	gate      chan struct{}
-	mu        sync.Mutex
-	budgets   map[string]budget
+	http        *http.Client
+	audio       *http.Client
+	transfers   *mediaTransport
+	interval    time.Duration
+	now         func() time.Time
+	wait        func(context.Context, time.Duration) error
+	gate        chan struct{}
+	mu          sync.Mutex
+	budgets     map[string]budget
+	prepareGate chan struct{}
 }
 
 func New(httpClient *http.Client, interval time.Duration) *Client {
@@ -93,7 +94,8 @@ func New(httpClient *http.Client, interval time.Duration) *Client {
 func NewWithDownloadLimits(httpClient *http.Client, interval time.Duration, siteLimit, sourceLimit int) *Client {
 	if httpClient == nil {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.ResponseHeaderTimeout = 20 * time.Second
+		// wait for Cloudflare solver response
+		transport.ResponseHeaderTimeout = 60 * time.Second
 		transport.DisableCompression = true
 		httpClient = &http.Client{Transport: transport}
 	}
@@ -112,7 +114,7 @@ func NewWithDownloadLimits(httpClient *http.Client, interval time.Duration, site
 		return nil
 	}
 	c := &Client{http: &client, interval: interval, now: time.Now, wait: sleep, gate: make(chan struct{}, 1),
-		budgets: make(map[string]budget)}
+		budgets: make(map[string]budget), prepareGate: make(chan struct{}, 1)}
 	audio := client
 	base := client.Transport
 	if base == nil {
@@ -343,7 +345,7 @@ func (c *Client) Prepare(ctx context.Context, grant string) (Permit, error) {
 	return out, nil
 }
 
-func (c *Client) PrepareWithByPassServer(ctx context.Context, cfg config.Config) (Permit, error) {
+func (c *Client) PrepareWithByPassServer(ctx context.Context, cfg *config.Config) (Permit, error) {
 	var grant = cfg.FDSP
 	var server = cfg.CFBypassForScrapingServer
 	var serverToken = cfg.CFBypassForScrapingServerToken
@@ -352,9 +354,20 @@ func (c *Client) PrepareWithByPassServer(ctx context.Context, cfg config.Config)
 	}
 	exp, err := config.Expiry(grant)
 	if err != nil || !exp.After(c.now()) {
-		q := url.Values{
-			"url":     {greatestHits},
-			"sitekey": {siteKey},
+		select {
+		case c.prepareGate <- struct{}{}:
+			defer func() { <-c.prepareGate }()
+		case <-ctx.Done():
+			return Permit{}, ctx.Err()
+		}
+		exp, err = config.Expiry(cfg.FDSP)
+		if err == nil && exp.After(c.now()) {
+			return c.Prepare(ctx, cfg.FDSP)
+		}
+
+		q := map[string]string{
+			"url":     greatestHits,
+			"sitekey": siteKey,
 		}
 		var tokenOut struct {
 			Token     string `json:"token"`
@@ -363,21 +376,21 @@ func (c *Client) PrepareWithByPassServer(ctx context.Context, cfg config.Config)
 		var out struct {
 			SP string `json:"sp"`
 		}
-		err = c.json(ctx, server, http.MethodGet, "/turnstile", "/turnstile", q, "",
-			nil, &tokenOut, map[string]string{"x-auth-token": serverToken})
+		err = c.json(ctx, server, http.MethodPost, "/turnstile", "/turnstile", nil, "",
+			q, &tokenOut, map[string]string{"x-auth-token": serverToken})
 		if err != nil || tokenOut.Token == "" {
 			return Permit{}, protectedError(err)
 		}
 
-		err = c.json(ctx, mainURL, http.MethodGet, "/prepare", "/prepare", nil, "",
+		err = c.json(ctx, mainURL, http.MethodPost, "/prepare", "/prepare", nil, "",
 			map[string]any{"cf": tokenOut.Token, "renovar": true}, &out, map[string]string{"user-agent": tokenOut.UserAgent})
 		if err != nil {
 			return Permit{}, protectedError(err)
 		}
-		grant = out.SP
+		cfg.FDSP = out.SP
 	}
 
-	return c.Prepare(ctx, grant)
+	return c.Prepare(ctx, cfg.FDSP)
 }
 
 const siteKey = "0x4AAAAAAD2MQMVORZcldmdE"

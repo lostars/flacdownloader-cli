@@ -45,7 +45,7 @@ type Manager struct {
 	StateDir  string
 	OutputDir string
 	Grant     string
-	Cfg       config.Config
+	Cfg       *config.Config
 }
 
 type checkpoint struct {
