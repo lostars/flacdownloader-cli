@@ -8,8 +8,8 @@
 // @match        https://www.flacdownloader.com/*
 // @homepageURL  https://github.com/lostars/clash-custom-rules
 // @supportURL   https://github.com/lostars/clash-custom-rules/issues
-// @updateURL    https://raw.githubusercontent.com/lostars/clash-custom-rules/main/flacdownloader-aria2.user.js
-// @downloadURL  https://raw.githubusercontent.com/lostars/clash-custom-rules/main/flacdownloader-aria2.user.js
+// @updateURL    https://raw.githubusercontent.com/lostars/flacdownloader-cli/main/flacdownloader-aria2.user.js
+// @downloadURL  https://raw.githubusercontent.com/lostars/flacdownloader-cli/main/flacdownloader-aria2.user.js
 // @run-at       document-start
 // @grant        GM_getValue
 // @grant        GM_setValue
