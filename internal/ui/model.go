@@ -316,11 +316,14 @@ func (m *Model) saveGrant(value string, expiry time.Time) error {
 	}
 	m.cfg, m.remain = cfg, nil
 	m.grantExpiry, m.grantRejected, m.statusNow = expiry, false, time.Now()
+	if m.client != nil {
+		m.client.SetGrant(value)
+	}
 	return nil
 }
 
 func (m *Model) savePreparedGrant(previous, value string) bool {
-	if value == "" || value == previous {
+	if value == "" || value == previous || value == m.cfg.FDSP {
 		return false
 	}
 	expiry, err := config.Expiry(value)

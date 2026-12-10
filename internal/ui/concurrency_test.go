@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -152,4 +153,72 @@ func TestQueueShowsDefaultLimitAndLiveParallelConnections(t *testing.T) {
 		drain(key)
 	}
 	assertCounts("站点 0/2 · 源站 0/2")
+}
+
+func TestParallelWorkersShareRefreshedGrantWithoutCfgRace(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.AlbumTrackIntervalMS = 0
+	cfg.FDSP = grant(time.Now().Add(-time.Minute))
+	cfg.CFBypassForScrapingServer = "https://bypass.example"
+	cfg.CFBypassForScrapingServerToken = "tok"
+	m := testModel(t, cfg)
+	if err := config.Save(m.paths.Config, m.cfg); err != nil {
+		t.Fatal(err)
+	}
+	fresh := grant(time.Now().Add(time.Hour))
+	var turnstiles, renews atomic.Int32
+	m.client = site.New(&http.Client{Transport: audioTestTransport(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.String() {
+		case "https://bypass.example/turnstile":
+			turnstiles.Add(1)
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"token":"cf","user_agent":"ua"}`))}, nil
+		case "https://flacdownloader.com/prepare":
+			defer func() { _ = req.Body.Close() }()
+			var payload map[string]any
+			if err := json.NewDecoder(req.Body).Decode(&payload); err != nil {
+				return nil, err
+			}
+			if payload["renovar"] == true {
+				renews.Add(1)
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"sp":%q}`, fresh)))}, nil
+			}
+			if payload["sp"] != fresh {
+				return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_sp"}`))}, nil
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"t":"permit","quedan":7}`))}, nil
+		case "https://flacdownloader.com/qobuz-asset", "https://flacdownloader.com/tidal-asset":
+			return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+		default:
+			return nil, fmt.Errorf("unexpected request %s", req.URL)
+		}
+	})}, 0)
+
+	m.enqueue([]download.Task{
+		{Track: site.Track{ID: "1", Source: site.Qobuz}, Format: site.Format{ID: "6", Label: "FLAC"}},
+		{Track: site.Track{ID: "2", Source: site.Tidal}, Format: site.Format{ID: "6", Label: "FLAC"}},
+	}, "concurrent")
+
+	// Concurrently mutate Model.cfg on the UI side while workers refresh fd_sp.
+	m.Update(key('d'))
+	m.Update(tea.KeyPressMsg(tea.Key{Code: 'u', Mod: tea.ModCtrl}))
+	m.Update(tea.PasteMsg{Content: m.cfg.OutputDir})
+	m.Update(key(tea.KeyEnter))
+
+	for len(m.queue.runs) > 0 {
+		for _, run := range m.queue.runs {
+			if msg := nextEvent(run.events)(); msg != nil {
+				m.Update(msg)
+			}
+		}
+	}
+	if turnstiles.Load() != 1 || renews.Load() != 1 {
+		t.Fatalf("bypass refresh was not serialized: turnstiles=%d renews=%d", turnstiles.Load(), renews.Load())
+	}
+	if m.cfg.FDSP != fresh {
+		t.Fatalf("model grant = %q, want %q", m.cfg.FDSP, fresh)
+	}
+	saved, err := config.Load(m.paths.Config)
+	if err != nil || saved.FDSP != fresh {
+		t.Fatalf("saved grant = %q, err = %v", saved.FDSP, err)
+	}
 }

@@ -80,10 +80,10 @@ type Client struct {
 	interval    time.Duration
 	now         func() time.Time
 	wait        func(context.Context, time.Duration) error
-	gate        chan struct{}
 	mu          sync.Mutex
 	budgets     map[string]budget
 	prepareGate chan struct{}
+	grant       string
 }
 
 func New(httpClient *http.Client, interval time.Duration) *Client {
@@ -113,7 +113,7 @@ func NewWithDownloadLimits(httpClient *http.Client, interval time.Duration, site
 		req.Header.Del("Referer")
 		return nil
 	}
-	c := &Client{http: &client, interval: interval, now: time.Now, wait: sleep, gate: make(chan struct{}, 1),
+	c := &Client{http: &client, interval: interval, now: time.Now, wait: sleep,
 		budgets: make(map[string]budget), prepareGate: make(chan struct{}, 1)}
 	audio := client
 	base := client.Transport
@@ -242,12 +242,6 @@ func (c *Client) json(ctx context.Context, base, method, endpoint, route string,
 }
 
 func (c *Client) jsonOnce(ctx context.Context, base, method, endpoint, route string, q url.Values, token string, data []byte, output any, headers ...map[string]string) (bool, error) {
-	select {
-	case c.gate <- struct{}{}:
-		defer func() { <-c.gate }()
-	case <-ctx.Done():
-		return false, ctx.Err()
-	}
 	requestURL := base + route
 	if len(q) > 0 {
 		requestURL += "?" + q.Encode()
@@ -345,24 +339,41 @@ func (c *Client) Prepare(ctx context.Context, grant string) (Permit, error) {
 	return out, nil
 }
 
-func (c *Client) PrepareWithByPassServer(ctx context.Context, cfg *config.Config) (Permit, error) {
-	var grant = cfg.FDSP
-	var server = cfg.CFBypassForScrapingServer
-	var serverToken = cfg.CFBypassForScrapingServerToken
+func (c *Client) SetGrant(grant string) {
+	c.mu.Lock()
+	c.grant = grant
+	c.mu.Unlock()
+}
+
+func (c *Client) selectGrant(fallback string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	if exp, err := config.Expiry(c.grant); err == nil && exp.After(now) {
+		return c.grant
+	}
+	if exp, err := config.Expiry(fallback); err == nil && exp.After(now) {
+		return fallback
+	}
+	return ""
+}
+
+func (c *Client) PrepareWithByPassServer(ctx context.Context, cfg config.Config) (Permit, error) {
+	server := cfg.CFBypassForScrapingServer
+	serverToken := cfg.CFBypassForScrapingServerToken
+	grant := c.selectGrant(cfg.FDSP)
 	if server == "" {
 		return c.Prepare(ctx, grant)
 	}
-	exp, err := config.Expiry(grant)
-	if err != nil || !exp.After(c.now()) {
+	if grant == "" {
 		select {
 		case c.prepareGate <- struct{}{}:
 			defer func() { <-c.prepareGate }()
 		case <-ctx.Done():
 			return Permit{}, ctx.Err()
 		}
-		exp, err = config.Expiry(cfg.FDSP)
-		if err == nil && exp.After(c.now()) {
-			return c.Prepare(ctx, cfg.FDSP)
+		if grant = c.selectGrant(cfg.FDSP); grant != "" {
+			return c.Prepare(ctx, grant)
 		}
 
 		q := map[string]string{
@@ -376,7 +387,7 @@ func (c *Client) PrepareWithByPassServer(ctx context.Context, cfg *config.Config
 		var out struct {
 			SP string `json:"sp"`
 		}
-		err = c.json(ctx, server, http.MethodPost, "/turnstile", "/turnstile", nil, "",
+		err := c.json(ctx, server, http.MethodPost, "/turnstile", "/turnstile", nil, "",
 			q, &tokenOut, map[string]string{"x-auth-token": serverToken})
 		if err != nil || tokenOut.Token == "" {
 			return Permit{}, protectedError(err)
@@ -387,10 +398,21 @@ func (c *Client) PrepareWithByPassServer(ctx context.Context, cfg *config.Config
 		if err != nil {
 			return Permit{}, protectedError(err)
 		}
-		cfg.FDSP = out.SP
+		grant = out.SP
+		c.mu.Lock()
+		c.grant = grant
+		c.mu.Unlock()
 	}
 
-	return c.Prepare(ctx, cfg.FDSP)
+	permit, err := c.Prepare(ctx, grant)
+	if errors.Is(err, ErrCredential) {
+		c.mu.Lock()
+		if c.grant == grant {
+			c.grant = ""
+		}
+		c.mu.Unlock()
+	}
+	return permit, err
 }
 
 const siteKey = "0x4AAAAAAD2MQMVORZcldmdE"

@@ -288,7 +288,7 @@ func (m *Model) startTrack(key trackKey, group int) tea.Cmd {
 		StateDir:  m.paths.State,
 		OutputDir: q.items[key.job].output,
 		Grant:     m.cfg.FDSP,
-		Cfg:       &m.cfg,
+		Cfg:       m.cfg,
 	}
 
 	go func() {

@@ -72,7 +72,7 @@ func testManager(t *testing.T, callback transport) *Manager {
 	cfg := config.Defaults()
 	cfg.FDSP = base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(now, 10)+":192.0.2.1:example")) + ".fake"
 	base := t.TempDir()
-	return &Manager{Site: site.New(&http.Client{Transport: callback}, 0), Cfg: &cfg,
+	return &Manager{Site: site.New(&http.Client{Transport: callback}, 0), Cfg: cfg,
 		StateDir: filepath.Join(base, "state"), OutputDir: filepath.Join(base, "output")}
 }
 

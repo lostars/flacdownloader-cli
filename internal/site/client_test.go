@@ -11,8 +11,12 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"flacdownloader/internal/config"
 )
 
 var testNow = time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
@@ -200,4 +204,81 @@ func TestRequestRedirectsDoNotSendPermitOrBodyToAnotherHost(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPrepareWithByPassServerSerializesRefreshAndSharesGrant(t *testing.T) {
+	fresh := grant(testNow.Add(time.Hour))
+	var turnstileCalls, renewCalls, prepareCalls atomic.Int32
+	c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.String() {
+		case "https://bypass.example/turnstile":
+			turnstileCalls.Add(1)
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"token":"cf-tok","user_agent":"ua"}`))}, nil
+		case mainURL + "/prepare":
+			payload := body(t, r)
+			if payload["renovar"] == true {
+				renewCalls.Add(1)
+				reply := fmt.Sprintf(`{"sp":%q}`, fresh)
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(reply))}, nil
+			}
+			if payload["sp"] != fresh {
+				return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_sp"}`))}, nil
+			}
+			prepareCalls.Add(1)
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"t":"permit","quedan":5}`))}, nil
+		default:
+			t.Fatalf("unexpected request %s %s", r.Method, r.URL)
+			return nil, nil
+		}
+	})}, 0)
+	c.now = func() time.Time { return testNow }
+
+	staleCfg := config.Defaults()
+	staleCfg.FDSP = grant(testNow.Add(-time.Minute))
+	staleCfg.CFBypassForScrapingServer = "https://bypass.example"
+	staleCfg.CFBypassForScrapingServerToken = "secret"
+
+	const workers = 6
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	results := make([]Permit, workers)
+	errs := make([]error, workers)
+	for i := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			results[i], errs[i] = c.PrepareWithByPassServer(t.Context(), staleCfg)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	for i := range workers {
+		if errs[i] != nil || results[i].Token != "permit" || results[i].Grant != fresh {
+			t.Fatalf("worker %d = (%+v, %v), want grant %q", i, results[i], errs[i], fresh)
+		}
+	}
+	if turnstileCalls.Load() != 1 || renewCalls.Load() != 1 || prepareCalls.Load() != workers {
+		t.Fatalf("unexpected calls: turnstile=%d renew=%d prepare=%d", turnstileCalls.Load(), renewCalls.Load(), prepareCalls.Load())
+	}
+
+	// Subsequent calls with a stale config snapshot reuse the shared grant without refreshing again.
+	permit, err := c.PrepareWithByPassServer(t.Context(), staleCfg)
+	if err != nil || permit.Grant != fresh || turnstileCalls.Load() != 1 || renewCalls.Load() != 1 {
+		t.Fatalf("subsequent call = (%+v, %v), turnstile=%d renew=%d", permit, err, turnstileCalls.Load(), renewCalls.Load())
+	}
+
+	// Manual SetGrant overrides the shared grant for subsequent calls.
+	manual := grant(testNow.Add(2 * time.Hour))
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		c.SetGrant(manual)
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = c.PrepareWithByPassServer(t.Context(), staleCfg)
+	}()
+	wg.Wait()
 }
