@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -27,8 +25,6 @@ const (
 	albums
 	albumTracks
 	formats
-	credential
-	directory
 	loading
 	queuePage
 )
@@ -54,16 +50,17 @@ type Model struct {
 	status, note               string
 	maintenance                bool
 	tableScroll                tableScroll
+	catalogRev                 int
+	tableCache                 tableCache
 	bodyCache                  []string
 
-	credentialOpen   bool
-	credentialInput  textInput
-	credentialStatus string
-	grantExpiry      time.Time
-	grantRejected    bool
-	remain           *int
-	statusNow        time.Time
-	statusPending    bool
+	grantExpiry   time.Time
+	grantRejected bool
+	remain        *int
+	statusNow     time.Time
+	statusPending bool
+	savePending   bool
+	saveDirty     bool
 
 	requestID  int
 	cancel     context.CancelFunc
@@ -77,6 +74,7 @@ type Model struct {
 	candidates []site.Track
 	formats    []site.Format
 
+	covers   *download.CoverCache
 	queue    downloadQueue
 	quitting bool
 }
@@ -84,9 +82,11 @@ type Model struct {
 func New(ctx context.Context, client *site.Client, cfg config.Config, paths config.Paths) *Model {
 	now := time.Now()
 	expiry, _ := config.Expiry(cfg.FDSP)
-	m := &Model{ctx: ctx, client: client, cfg: cfg, paths: paths, width: 80, height: 24, statusNow: now, grantExpiry: expiry}
-	m.credentialOpen = cfg.CFBypassForScrapingServer == "" && !expiry.After(now)
-	return m
+	return &Model{
+		ctx: ctx, client: client, cfg: cfg, paths: paths,
+		width: 80, height: 24, statusNow: now, grantExpiry: expiry,
+		covers: download.NewCoverCache(0, 0),
+	}
 }
 
 type maintenanceStatus bool
@@ -94,6 +94,10 @@ type maintenanceStatus bool
 type sourceStatus struct {
 	source site.Source
 	status site.Availability
+}
+
+type configSaved struct {
+	err error
 }
 
 func (m *Model) Init() tea.Cmd {
@@ -153,6 +157,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.bodyCache = nil
 		}
 		return m, tea.Batch(m.wakeQueue(msg), m.statusClock())
+	case configSaved:
+		m.savePending = false
+		if msg.err != nil {
+			m.note = "保存站点返回的凭证失败"
+			m.bodyCache = nil
+		}
+		if m.saveDirty {
+			m.saveDirty = false
+			return m, m.persistConfig()
+		}
+		return m, nil
 	}
 
 	m.bodyCache = nil
@@ -188,9 +203,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) displayPage() page {
-	if m.credentialOpen {
-		return credential
-	}
 	if m.queue.open {
 		return queuePage
 	}
@@ -198,15 +210,7 @@ func (m *Model) displayPage() page {
 }
 
 func (m *Model) inputPage() bool {
-	p := m.displayPage()
-	return p == query || p == credential || p == directory
-}
-
-func (m *Model) activeInput() *textInput {
-	if m.credentialOpen {
-		return &m.credentialInput
-	}
-	return &m.input
+	return m.displayPage() == query
 }
 
 func (m *Model) insert(value string) {
@@ -219,7 +223,7 @@ func (m *Model) insert(value string) {
 		}
 		return r
 	}, value)
-	input := m.activeInput()
+	input := &m.input
 	text := []rune(value)
 	if n := 4096 - len(input.value); n < len(text) {
 		text = text[:max(n, 0)]
@@ -229,7 +233,7 @@ func (m *Model) insert(value string) {
 }
 
 func (m *Model) edit(key tea.KeyPressMsg) tea.Cmd {
-	input := m.activeInput()
+	input := &m.input
 	switch key.String() {
 	case "enter":
 		return m.submit(strings.TrimSpace(string(input.value)))
@@ -260,105 +264,63 @@ func (m *Model) edit(key tea.KeyPressMsg) tea.Cmd {
 }
 
 func (m *Model) submit(value string) tea.Cmd {
-	switch m.displayPage() {
-	case credential:
-		expiry, err := config.Expiry(value)
-		if err != nil {
-			m.credentialStatus = err.Error()
-			return nil
-		}
-		if !expiry.After(time.Now()) {
-			m.credentialStatus = "凭证已过期，请从浏览器取得新的 fd_sp。"
-			return nil
-		}
-		if err := m.saveGrant(value, expiry); err != nil {
-			m.credentialStatus = "保存凭证失败：" + err.Error()
-			return nil
-		}
-		m.closeCredential()
-		m.note = "已保存凭证"
-		return m.resumeWithGrant()
-	case directory:
-		if value == "" {
-			m.status = "请输入下载目录"
-			return nil
-		}
-		if value == "~" || strings.HasPrefix(value, "~/") {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				m.status = err.Error()
-				return nil
-			}
-			value = filepath.Join(home, strings.TrimPrefix(value[1:], "/"))
-		}
-		cfg := m.cfg
-		cfg.OutputDir = value
-		if err := config.Save(m.paths.Config, cfg); err != nil {
-			m.status = "保存目录失败：" + err.Error()
-			return nil
-		}
-		m.cfg, m.page, m.cursor, m.status = cfg, menu, 0, ""
-	case query:
-		if value != "" {
-			m.queryText, m.offset, m.more = value, 0, false
-			m.tracks, m.albums = nil, nil
-			return m.search(false)
-		}
+	if m.displayPage() == query && value != "" {
+		m.queryText, m.offset, m.more = value, 0, false
+		m.tracks, m.albums = nil, nil
+		m.catalogRev++
+		return m.search(false)
 	}
 	return nil
 }
 
-func (m *Model) saveGrant(value string, expiry time.Time) error {
-	cfg := m.cfg
-	cfg.FDSP = value
-	if err := config.Save(m.paths.Config, cfg); err != nil {
-		return err
+func (m *Model) persistConfig() tea.Cmd {
+	if m.savePending {
+		m.saveDirty = true
+		return nil
 	}
-	m.cfg, m.remain = cfg, nil
+	m.savePending = true
+	path, cfg := m.paths.Config, m.cfg
+	return func() tea.Msg {
+		return configSaved{err: config.Save(path, cfg)}
+	}
+}
+
+func (m *Model) applyGrant(value string, expiry time.Time) {
+	m.cfg.FDSP = value
+	m.remain = nil
 	m.grantExpiry, m.grantRejected, m.statusNow = expiry, false, time.Now()
 	if m.client != nil {
 		m.client.SetGrant(value)
 	}
-	return nil
 }
 
-func (m *Model) savePreparedGrant(previous, value string) bool {
+func (m *Model) savePreparedGrant(previous, value string) (bool, tea.Cmd) {
 	if value == "" || value == previous || value == m.cfg.FDSP {
-		return false
+		return false, nil
 	}
 	expiry, err := config.Expiry(value)
 	if err != nil || !expiry.After(time.Now()) {
-		return false
+		return false, nil
 	}
-	if err := m.saveGrant(value, expiry); err != nil {
-		m.note = "保存站点返回的凭证失败"
-		m.bodyCache = nil
-		return false
-	}
-	return true
+	m.applyGrant(value, expiry)
+	return true, m.persistConfig()
 }
 
 func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 	if m.quitting {
+		if key.String() == "ctrl+c" {
+			return tea.Quit
+		}
 		return nil
 	}
 	switch key.String() {
-	case "q", "ctrl+c":
+	case "ctrl+c":
 		return m.quit()
 	case "tab":
-		if m.credentialOpen {
-			m.closeCredential()
-			m.queue.open = true
-		} else {
-			m.queue.open = !m.queue.open
-		}
+		m.queue.open = !m.queue.open
 		m.queue.confirming = false
 		return nil
 	case "esc":
-		if m.credentialOpen {
-			m.closeCredential()
-			return nil
-		}
 		if m.queue.open {
 			if m.queue.confirming {
 				m.queue.confirming = false
@@ -372,9 +334,8 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 	if m.inputPage() {
 		return m.edit(key)
 	}
-	if key.String() == "u" {
-		m.credentialOpen = true
-		return nil
+	if key.String() == "q" {
+		return m.quit()
 	}
 	if m.queue.open {
 		return m.queueKey(key)
@@ -406,6 +367,7 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 		if m.page == albumTracks && m.cursor < len(m.album.Tracks) {
 			m.selected[m.cursor] = !m.selected[m.cursor]
 			m.status = ""
+			m.catalogRev++
 		}
 	case "a":
 		if m.page == albumTracks {
@@ -417,11 +379,7 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 				m.selected[i] = !any
 			}
 			m.status = ""
-		}
-	case "d":
-		if m.page == menu {
-			value := []rune(m.cfg.OutputDir)
-			m.page, m.input = directory, textInput{value: value, at: len(value)}
+			m.catalogRev++
 		}
 	}
 	return nil
@@ -504,7 +462,7 @@ func (m *Model) back() tea.Cmd {
 	switch m.page {
 	case menu:
 		return m.quit()
-	case query, directory:
+	case query:
 		m.page, m.cursor = menu, 0
 	case loading:
 		m.cancel()
@@ -530,11 +488,6 @@ func (m *Model) back() tea.Cmd {
 		m.page, m.cursor = m.formatBack, m.formatCursor
 	}
 	return nil
-}
-
-func (m *Model) closeCredential() {
-	clear(m.credentialInput.value)
-	m.credentialOpen, m.credentialInput, m.credentialStatus = false, textInput{}, ""
 }
 
 func (m *Model) itemCount() int {
@@ -624,6 +577,7 @@ func (m *Model) finishLoad(msg loaded) tea.Cmd {
 		}
 		m.offset += msg.advance
 		m.more = msg.more && msg.advance != 0
+		m.catalogRev++
 	case albums:
 		if msg.appendPage {
 			m.albums = append(m.albums, msg.albums...)
@@ -632,12 +586,14 @@ func (m *Model) finishLoad(msg loaded) tea.Cmd {
 		}
 		m.offset += msg.advance
 		m.more = msg.more && msg.advance != 0
+		m.catalogRev++
 	case albumTracks:
 		m.album = msg.album
 		m.selected = make(map[int]bool, len(m.album.Tracks))
 		for i := range m.album.Tracks {
 			m.selected[i] = true
 		}
+		m.catalogRev++
 	case formats:
 		m.candidates, m.formats = msg.tracks, msg.formats
 	}

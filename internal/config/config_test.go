@@ -2,6 +2,8 @@ package config
 
 import (
 	"encoding/base64"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -44,7 +46,7 @@ func TestLocate(t *testing.T) {
 		got.Cache != filepath.Join(cache, "flacdownloader") {
 		t.Fatalf("%+v", got)
 	}
-	override := filepath.Join(home, "config.json")
+	override := filepath.Join(home, "custom.yaml")
 	got, err = Locate(override)
 	if err != nil || got.Config != override {
 		t.Fatalf("%+v %v", got, err)
@@ -108,46 +110,6 @@ func TestConfigSaveAndDefaults(t *testing.T) {
 	}
 }
 
-func TestLoadsLegacyConfigUntilSavingYAML(t *testing.T) {
-	base := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", base)
-	paths, err := Locate("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := filepath.Join(base, "flacdownloader", "config.json")
-	cfg := Defaults()
-	cfg.FDSP, cfg.OutputDir = "legacy-token-for-test", "previous-dir"
-	cfg.AlbumTrackIntervalMS = 0
-	if err := Save(old, cfg); err != nil {
-		t.Fatal(err)
-	}
-	original, err := os.ReadFile(old)
-	if err != nil || !strings.Contains(string(original), `"fd_sp": "legacy-token-for-test"`) {
-		t.Fatalf("legacy JSON setup failed: %q %v", original, err)
-	}
-	if got, err := paths.LoadConfig(); err != nil || got != cfg {
-		t.Fatalf("legacy config lost: %+v %v", got, err)
-	}
-	explicit, err := Locate(paths.Config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := explicit.LoadConfig(); err != nil || got != Defaults() {
-		t.Fatalf("explicit missing path should use defaults: %+v %v", got, err)
-	}
-	cfg.OutputDir = "new-dir"
-	if err := Save(paths.Config, cfg); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := paths.LoadConfig(); err != nil || got != cfg {
-		t.Fatalf("YAML did not take precedence: %+v %v", got, err)
-	}
-	if got, err := os.ReadFile(old); err != nil || string(got) != string(original) {
-		t.Fatalf("legacy file was changed: %q %v", got, err)
-	}
-}
-
 func TestConfigurationExample(t *testing.T) {
 	if cfg, err := Load("../../config.example.yaml"); err != nil || cfg != Defaults() {
 		t.Fatalf("config.example.yaml = %+v, %v", cfg, err)
@@ -156,30 +118,20 @@ func TestConfigurationExample(t *testing.T) {
 
 func TestCredentialUpdatePreservesConfiguredServer(t *testing.T) {
 	const address = "https://example.test"
-	for _, tc := range []struct {
-		name    string
-		content string
-	}{
-		{"config.yaml", "cf_bypass_for_scraping_server: " + address + "\n"},
-		{"config.json", `{"cf_bypass_for_scraping_server":"` + address + `"}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), tc.name)
-			if err := os.WriteFile(path, []byte(tc.content), 0600); err != nil {
-				t.Fatal(err)
-			}
-			cfg, err := Load(path)
-			if err != nil || cfg.CFBypassForScrapingServer != address {
-				t.Fatalf("configured server = %q, err = %v", cfg.CFBypassForScrapingServer, err)
-			}
-			cfg.FDSP = "fake-for-configuration-test"
-			if err := Save(path, cfg); err != nil {
-				t.Fatal(err)
-			}
-			if saved, err := Load(path); err != nil || saved != cfg {
-				t.Fatalf("saved configuration differs from input: %v", err)
-			}
-		})
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("cf_bypass_for_scraping_server: "+address+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil || cfg.CFBypassForScrapingServer != address {
+		t.Fatalf("configured server = %q, err = %v", cfg.CFBypassForScrapingServer, err)
+	}
+	cfg.FDSP = "fake-for-configuration-test"
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := Load(path); err != nil || saved != cfg {
+		t.Fatalf("saved configuration differs from input: %v", err)
 	}
 }
 
@@ -202,13 +154,13 @@ func TestDownloadConcurrencyConfig(t *testing.T) {
 	}
 }
 
-func TestWriteJSONFailureKeepsDestination(t *testing.T) {
+func TestWritePrivateFailureKeepsDestination(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "config.json")
+	path := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteJSON(path, make(chan int)); err == nil {
+	if err := writePrivate(path, func(io.Writer) error { return errors.New("encode failed") }); err == nil {
 		t.Fatal("unexpected success")
 	}
 	content, err := os.ReadFile(path)

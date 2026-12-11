@@ -6,7 +6,7 @@
 
 下载对应系统和架构的发布包，解压后运行 `./flacdownloader`。Windows 使用 `.\flacdownloader.exe`。可用 `--config /path/to/config.yaml` 指定配置文件。
 
-首次启动时，粘贴在普通浏览器完成站点验证后取得的 `fd_sp`。按 Esc 可以先浏览曲目。在非输入界面按 `u` 更新凭证，首页按 `d` 设置下载目录。各页面都可按 `q` 或 `Ctrl+C` 退出，输入框可粘贴包含 `q` 的文本。顶部显示凭证的有效期和站点返回的剩余解析额度。站点明确拒绝凭证后，任务留在队列等待。粘贴新凭证并按 Enter 后，后台继续处理当前曲目。Cloudflare 验证和普通 HTTP 拒绝会在对应任务的详情中显示。
+各页面都可按 `Ctrl+C` 退出（退出等待时再次按 `Ctrl+C` 可强制退出），非输入页面也可按 `q` 退出。首页顶部显示凭证有效期、剩余解析额度及当前配置的下载目录。站点明确拒绝凭证后，任务会暂停在队列中（可在配置文件中更新 `fd_sp` 后重新启动，或配置下方自动验证服务）。Cloudflare 验证和普通 HTTP 拒绝会在对应任务的详情中显示。
 
 `flacdownloader-cli` 需要网站存在 `localStorage` 的 `fd_sp` 凭证。
 或者自行配置 [CloudflareBypassForScraping](https://github.com/sarperavci/CloudflareBypassForScraping) 服务。
@@ -17,7 +17,7 @@
 
 ## 配置
 
-默认配置位置为 `$XDG_CONFIG_HOME/flacdownloader/config.yaml`，未设置绝对 XDG 路径时使用 `~/.config/flacdownloader/config.yaml`。首次启动时，如果该位置只有旧版 `config.json`，CLI 会读取已有设置，并在下次保存时写入 `config.yaml`。显式指定 `--config` 指向 `.json` 文件时，继续按 JSON 读写。下载恢复记录默认位于 `$XDG_STATE_HOME/flacdownloader/downloads`，回退至 `~/.local/state/flacdownloader/downloads`。
+默认配置位置为 `$XDG_CONFIG_HOME/flacdownloader/config.yaml`，未设置绝对 XDG 路径时使用 `~/.config/flacdownloader/config.yaml`，配置文件采用 YAML 格式。下载恢复记录默认位于 `$XDG_STATE_HOME/flacdownloader/downloads`，回退至 `~/.local/state/flacdownloader/downloads`。
 
 可将完整样例复制到默认配置位置，也可用 `--config /path/to/config.yaml` 指定副本位置。默认下载目录 `./downloads` 相对于启动目录。[配置文件样例](config.example.yaml)
 

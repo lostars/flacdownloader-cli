@@ -72,18 +72,13 @@ func TestQueueOverlayKeepsLoadingAndInputIndependent(t *testing.T) {
 	m.Update(key(tea.KeyTab))
 	m.Update(tea.PasteMsg{Content: "忽略"})
 	m.Update(tea.KeyPressMsg(tea.Key{Code: 'r', Mod: tea.ModCtrl}))
-	if m.displayPage() != queuePage {
-		t.Fatal("Ctrl+R still opens the credential prompt")
-	}
 	m.Update(key('u'))
-	if m.displayPage() != credential {
-		t.Fatal("global credential shortcut did not open the prompt over the queue")
+	if m.displayPage() != queuePage {
+		t.Fatal("queue overlay should ignore credential shortcuts")
 	}
-	m.Update(tea.PasteMsg{Content: "凭证试填"})
-	m.Update(key(tea.KeyEsc))
 	m.Update(key(tea.KeyTab))
 	if m.displayPage() != query || string(m.input.value) != "正在编辑的搜索词" {
-		t.Fatal("opening the queue or credentials lost the search input")
+		t.Fatal("opening the queue lost the search input")
 	}
 
 	cmd := m.load(query, func(context.Context) loaded {
@@ -344,8 +339,8 @@ func TestQueueDistinguishesRejectedCredentialsFromBlockedRequests(t *testing.T) 
 				t.Fatalf("queue did not display the download failure: %s", content)
 			}
 			m.Update(key(tea.KeyEnter))
-			if m.credentialOpen {
-				t.Fatal("Enter opened the credential prompt")
+			if m.displayPage() != queuePage {
+				t.Fatal("Enter left the queue page")
 			}
 		})
 	}
@@ -354,73 +349,53 @@ func TestQueueDistinguishesRejectedCredentialsFromBlockedRequests(t *testing.T) 
 func TestQueueKeepsCredentialAfterPrepare(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	previous := grant(now.Add(time.Hour))
-	manual := grant(now.Add(2 * time.Hour))
-	for _, tc := range []struct {
-		name, want   string
-		manualUpdate bool
-	}{
-		{name: "keep existing credential", want: previous},
-		{name: "manual update wins", want: manual, manualUpdate: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := config.Defaults()
-			cfg.FDSP = previous
-			m := testModel(t, cfg)
-			if err := config.Save(m.paths.Config, m.cfg); err != nil {
-				t.Fatal(err)
-			}
-			m.client = site.New(&http.Client{Transport: audioTestTransport(func(req *http.Request) (*http.Response, error) {
-				switch {
-				case req.Method == http.MethodPost && req.URL.Path == "/prepare":
-					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"t":"permit","quedan":4}`))}, nil
-				case req.URL.Path == "/qobuz-asset":
-					return &http.Response{
-						StatusCode: http.StatusUnauthorized, Body: io.NopCloser(strings.NewReader(`{}`)),
-					}, nil
-				default:
-					return nil, errors.New("unexpected download request")
-				}
-			})}, 0)
-			m.enqueue([]download.Task{{
-				Track:  site.Track{Source: site.Qobuz, ID: "1", Title: "曲目"},
-				Format: site.Format{ID: "6", Label: "FLAC CD"},
-			}}, "曲目")
-			if tc.manualUpdate {
-				m.Update(key('u'))
-				m.Update(tea.PasteMsg{Content: manual})
-				m.Update(key(tea.KeyEnter))
-			}
-			run := m.queue.runs[trackKey{}]
-			prepared := false
-			for msg := range run.events {
-				m.Update(msg)
-				if msg.progress != nil && msg.progress.Phase == "解析下载地址" {
-					prepared = true
-					break
-				}
-			}
-			run.cancel()
-			for range run.events {
-			}
-			if !prepared {
-				t.Fatal("download did not complete preparation")
-			}
-			saved, err := config.Load(m.paths.Config)
-			if err != nil || saved.FDSP != tc.want || m.cfg.FDSP != tc.want {
-				t.Fatalf("expected credential in config and model: %v", err)
-			}
-			wantExpiry, _ := config.Expiry(tc.want)
-			if !m.grantExpiry.Equal(wantExpiry) {
-				t.Fatal("credential countdown has the wrong expiration")
-			}
-			if tc.manualUpdate {
-				if m.remain != nil {
-					t.Fatal("an old preparation updated the quota after manual replacement")
-				}
-			} else if m.remain == nil || *m.remain != 4 {
-				t.Fatal("preparation did not update the quota")
-			}
-		})
+	cfg := config.Defaults()
+	cfg.FDSP = previous
+	m := testModel(t, cfg)
+	if err := config.Save(m.paths.Config, m.cfg); err != nil {
+		t.Fatal(err)
+	}
+	m.client = site.New(&http.Client{Transport: audioTestTransport(func(req *http.Request) (*http.Response, error) {
+		switch {
+		case req.Method == http.MethodPost && req.URL.Path == "/prepare":
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"t":"permit","quedan":4}`))}, nil
+		case req.URL.Path == "/qobuz-asset":
+			return &http.Response{
+				StatusCode: http.StatusUnauthorized, Body: io.NopCloser(strings.NewReader(`{}`)),
+			}, nil
+		default:
+			return nil, errors.New("unexpected download request")
+		}
+	})}, 0)
+	m.enqueue([]download.Task{{
+		Track:  site.Track{Source: site.Qobuz, ID: "1", Title: "曲目"},
+		Format: site.Format{ID: "6", Label: "FLAC CD"},
+	}}, "曲目")
+	run := m.queue.runs[trackKey{}]
+	prepared := false
+	for msg := range run.events {
+		m.Update(msg)
+		if msg.progress != nil && msg.progress.Phase == "解析下载地址" {
+			prepared = true
+			break
+		}
+	}
+	run.cancel()
+	for range run.events {
+	}
+	if !prepared {
+		t.Fatal("download did not complete preparation")
+	}
+	saved, err := config.Load(m.paths.Config)
+	if err != nil || saved.FDSP != previous || m.cfg.FDSP != previous {
+		t.Fatalf("expected credential in config and model: %v", err)
+	}
+	wantExpiry, _ := config.Expiry(previous)
+	if !m.grantExpiry.Equal(wantExpiry) {
+		t.Fatal("credential countdown has the wrong expiration")
+	}
+	if m.remain == nil || *m.remain != 4 {
+		t.Fatal("preparation did not update the quota")
 	}
 }
 

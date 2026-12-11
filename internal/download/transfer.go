@@ -121,6 +121,31 @@ func (m *Manager) transfer(ctx context.Context, d delivery, root *os.Root, part,
 	return last
 }
 
+func objectIdentity(location string) string {
+	key := location
+	if site.IsProxy(location) {
+		if u, err := url.Parse(location); err == nil {
+			if raw := u.Query().Get("url"); raw != "" {
+				key = "proxy:" + stripQueryAndFragment(raw)
+			}
+		}
+	} else {
+		key = stripQueryAndFragment(location)
+	}
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:])
+}
+
+func stripQueryAndFragment(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
 func (m *Manager) transferOnce(ctx context.Context, location string, expected int64, root *os.Root, part, statePath string, state *checkpoint, emit func(Event)) error {
 	var offset int64
 	info, err := root.Lstat(part)
@@ -132,8 +157,7 @@ func (m *Manager) transferOnce(ctx context.Context, location string, expected in
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	object := sha256.Sum256([]byte(location))
-	objectID := hex.EncodeToString(object[:])
+	objectID := objectIdentity(location)
 	requestHeaders := make(http.Header)
 	if offset > 0 && state.Object == objectID && state.Total >= offset && state.Total <= maxAudio && strongETag(state.ETag) != "" {
 		requestHeaders.Set("Range", fmt.Sprintf("bytes=%d-", offset))
@@ -150,7 +174,7 @@ func (m *Manager) transferOnce(ctx context.Context, location string, expected in
 		if errors.As(err, &httpErr) {
 			return err
 		}
-		return errMedia
+		return fmt.Errorf("%w: %w", errMedia, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if err := ctx.Err(); err != nil {
@@ -182,13 +206,13 @@ func (m *Manager) transferOnce(ctx context.Context, location string, expected in
 		if offset > 0 && offset == state.Total && etag == state.ETag && (expected <= 0 || expected == offset) &&
 			resp.Header.Get("Content-Range") == fmt.Sprintf("bytes */%d", offset) {
 			state.Complete = true
-			return writeCheckpoint(statePath, *state)
+			return writeCheckpoint(statePath, *state, false)
 		}
 		return resetPart(root, part, statePath, state)
 	case 401, 403, 404, 410:
 		return errForbidden
 	default:
-		return errMedia
+		return fmt.Errorf("%w (HTTP %d)", errMedia, resp.StatusCode)
 	}
 	if total == 0 || total > maxAudio || total < offset && total != -1 ||
 		(total > 0 && expected > 0 && total != expected) {
@@ -203,7 +227,7 @@ func (m *Manager) transferOnce(ctx context.Context, location string, expected in
 		return err
 	}
 	state.ETag, state.Total, state.Complete, state.Object = etag, total, false, objectID
-	if err := writeCheckpoint(statePath, *state); err != nil {
+	if err := writeCheckpoint(statePath, *state, false); err != nil {
 		_ = file.Close()
 		return err
 	}
@@ -219,7 +243,7 @@ func (m *Manager) transferOnce(ctx context.Context, location string, expected in
 	}
 	n, copyErr := io.Copy(io.MultiWriter(file, progress), io.LimitReader(resp.Body, limit+1))
 	progress.flush()
-	if err := errors.Join(file.Sync(), file.Close()); err != nil {
+	if err := file.Close(); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -229,13 +253,16 @@ func (m *Manager) transferOnce(ctx context.Context, location string, expected in
 		if n > limit {
 			return resetPart(root, part, statePath, state)
 		}
+		if copyErr != nil {
+			return fmt.Errorf("%w: %w", errMedia, copyErr)
+		}
 		return errMedia
 	}
 	if total > 0 && offset+n < total {
 		return errContinue
 	}
 	state.Complete, state.Total = true, offset+n
-	return writeCheckpoint(statePath, *state)
+	return writeCheckpoint(statePath, *state, false)
 }
 
 func resetPart(root *os.Root, part, statePath string, state *checkpoint) error {
@@ -243,7 +270,7 @@ func resetPart(root *os.Root, part, statePath string, state *checkpoint) error {
 		return err
 	}
 	state.ETag, state.Total, state.Complete, state.Object = "", 0, false, ""
-	if err := writeCheckpoint(statePath, *state); err != nil {
+	if err := writeCheckpoint(statePath, *state, false); err != nil {
 		return err
 	}
 	return errChanged

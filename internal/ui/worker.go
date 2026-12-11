@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -32,10 +33,10 @@ const (
 )
 
 type queueItem struct {
-	title, output string
-	tracks        []queueTrack
-	nextAt        time.Time
-	last          download.Result
+	title, output, resolvedOutput string
+	tracks                        []queueTrack
+	nextAt                        time.Time
+	last                          download.Result
 }
 
 type queueTrack struct {
@@ -91,6 +92,17 @@ type downloadQueue struct {
 	sampledAt time.Time
 	received  int64
 	speed     float64
+
+	rev        int
+	tableCache queueTableCache
+}
+
+type queueTableCache struct {
+	valid bool
+	width int
+	rev   int
+	count int
+	grid  table
 }
 
 type downloadRun struct {
@@ -150,13 +162,33 @@ func nextEvent(events <-chan workerEvent) tea.Cmd {
 	}
 }
 
+func resolveOutputDir(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return filepath.Clean(dir)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved
+	}
+	return abs
+}
+
 func (m *Model) enqueue(tasks []download.Task, name string) tea.Cmd {
 	q := &m.queue
-	job := queueItem{title: name, output: m.cfg.OutputDir, tracks: make([]queueTrack, len(tasks))}
+	job := queueItem{
+		title:          name,
+		output:         m.cfg.OutputDir,
+		resolvedOutput: resolveOutputDir(m.cfg.OutputDir),
+		tracks:         make([]queueTrack, len(tasks)),
+	}
 	for i, task := range tasks {
 		job.tracks[i].task = task
 	}
 	q.items = append(q.items, job)
+	q.rev++
 	m.note = fmt.Sprintf("已加入下载队列 #%d", len(q.items))
 	return m.startQueued()
 }
@@ -196,6 +228,7 @@ func (m *Model) startQueued() tea.Cmd {
 					wakeBy(track.retryAt)
 				} else {
 					track.state, track.issue = queued, ""
+					q.rev++
 				}
 			}
 		}
@@ -249,13 +282,20 @@ func downloadGroup(task download.Task) int {
 	return siteGroup
 }
 
+func (q *downloadQueue) outputKey(index int) string {
+	job := &q.items[index]
+	if job.resolvedOutput != "" {
+		return job.resolvedOutput
+	}
+	return resolveOutputDir(job.output)
+}
+
 func (q *downloadQueue) taskRunning(key trackKey) bool {
-	job := &q.items[key.job]
+	jobOut := q.outputKey(key.job)
 	task := q.track(key).task
 	for other := range q.runs {
-		running := &q.items[other.job]
 		current := q.track(other).task
-		if job.output == running.output && task.Track.Source == current.Track.Source &&
+		if jobOut == q.outputKey(other.job) && task.Track.Source == current.Track.Source &&
 			task.Track.ID == current.Track.ID && task.Format.ID == current.Format.ID &&
 			(task.Album == nil && current.Album == nil ||
 				task.Album != nil && current.Album != nil && task.Album.ID == current.Album.ID) {
@@ -287,9 +327,10 @@ func (m *Model) startTrack(key trackKey, group int) tea.Cmd {
 		Site:      m.client,
 		StateDir:  m.paths.State,
 		OutputDir: q.items[key.job].output,
-		Grant:     m.cfg.FDSP,
 		Cfg:       m.cfg,
+		Covers:    m.covers,
 	}
+	q.rev++
 
 	go func() {
 		defer cancel()
@@ -313,11 +354,15 @@ func (m *Model) handleWorker(msg workerEvent) tea.Cmd {
 	job := &q.items[msg.key.job]
 	switch {
 	case msg.progress != nil:
-		var dispatch tea.Cmd
+		var dispatch, saveCmd tea.Cmd
 		if track.state != canceling {
 			progress := *msg.progress
-			grantSaved := m.savePreparedGrant(run.grant, progress.Grant)
+			var grantSaved bool
+			grantSaved, saveCmd = m.savePreparedGrant(run.grant, progress.Grant)
 			progress.Grant = ""
+			if track.progress.Phase != progress.Phase {
+				q.rev++
+			}
 			track.progress = progress
 			q.received += progress.Received
 			if progress.Remaining != nil && (grantSaved || run.grant == m.cfg.FDSP) {
@@ -341,15 +386,17 @@ func (m *Model) handleWorker(msg workerEvent) tea.Cmd {
 				dispatch = m.startQueued()
 			}
 		}
-		return tea.Batch(nextEvent(run.events), dispatch)
+		return tea.Batch(nextEvent(run.events), saveCmd, dispatch)
 	case msg.reply != nil:
 		if track.state != canceling {
 			track.reply, track.conflictPath = msg.reply, job.pathForDisplay(msg.path)
+			q.rev++
 		}
 		return nextEvent(run.events)
 	}
 
 	delete(q.runs, msg.key)
+	q.rev++
 	track.reply, track.conflictPath = nil, ""
 	if q.cursor == msg.key.job && q.confirmTrack == msg.key.track {
 		q.confirming = false
@@ -371,7 +418,15 @@ func (m *Model) handleWorker(msg workerEvent) tea.Cmd {
 		case errors.As(msg.err, &response) && response.Status == http.StatusTooManyRequests && !response.RetryAt.IsZero():
 			if response.RetryAt.After(time.Now()) {
 				track.state, track.issue, track.retryAt = rateLimited, msg.err.Error(), response.RetryAt
-				track.retryGroup = run.group
+				retryGroup := run.group
+				if response.Host != "" {
+					if site.IsSiteHost(response.Host) {
+						retryGroup = siteGroup
+					} else {
+						retryGroup = sourceGroup
+					}
+				}
+				track.retryGroup = retryGroup
 			} else {
 				track.state = queued
 			}
@@ -411,6 +466,7 @@ func (m *Model) resumeWithGrant() tea.Cmd {
 			}
 		}
 	}
+	m.queue.rev++
 	return m.startQueued()
 }
 
@@ -427,6 +483,7 @@ func (m *Model) cancelJob(index int) tea.Cmd {
 			track.state = canceled
 		}
 	}
+	q.rev++
 	return m.startQueued()
 }
 
@@ -436,6 +493,7 @@ func (q *downloadQueue) cancelRun(key trackKey, run downloadRun) {
 	}
 	track := q.track(key)
 	track.state, track.reply, track.conflictPath = canceling, nil, ""
+	q.rev++
 	run.cancel()
 }
 
@@ -451,6 +509,7 @@ func (m *Model) retryJob(index int) tea.Cmd {
 		}
 	}
 	job.nextAt = time.Time{}
+	m.queue.rev++
 	return m.startQueued()
 }
 

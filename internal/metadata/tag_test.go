@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"os"
@@ -131,9 +132,102 @@ func TestRejectInvalidAudioAndCover(t *testing.T) {
 		}
 	}
 	png := imageFixture(t).Data
-	for _, data := range [][]byte{[]byte("text"), png[:len(png)/2]} {
+	corruptCRC := bytes.Clone(png)
+	corruptCRC[len(corruptCRC)-1] ^= 0xff
+
+	pixels := image.NewNRGBA(image.Rect(0, 0, 4, 4))
+	var jpegBuf bytes.Buffer
+	if err := jpeg.Encode(&jpegBuf, pixels, nil); err != nil {
+		t.Fatal(err)
+	}
+	validJPEG := jpegBuf.Bytes()
+	if cover, err := ReadCover(validJPEG); err != nil || cover.MIME != "image/jpeg" || cover.Width != 4 || cover.Height != 4 {
+		t.Fatalf("valid jpeg rejected: %+v, %v", cover, err)
+	}
+
+	for _, data := range [][]byte{[]byte("text"), png[:len(png)/2], corruptCRC, validJPEG[:len(validJPEG)/2]} {
 		if _, err := ReadCover(data); err == nil {
 			t.Errorf("accepted damaged cover of size %d", len(data))
 		}
+	}
+}
+
+func TestTryWriteFLACInPlace(t *testing.T) {
+	src, err := os.ReadFile("testdata/silence.flac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeReader := bufio.NewReader(bytes.NewReader(src))
+	origBlocks, err := readFLAC(beforeReader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origAudio, err := io.ReadAll(beforeReader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a FLAC file with a generous PADDING block so in-place update fits.
+	paddedBlocks := append(slices.Clone(origBlocks), flacBlock{kind: 1, data: make([]byte, 4096)})
+	var padded bytes.Buffer
+	if err := writeFLAC(&padded, paddedBlocks); err != nil {
+		t.Fatal(err)
+	}
+	padded.Write(origAudio)
+
+	path := filepath.Join(t.TempDir(), "inplace.flac")
+	if err := os.WriteFile(path, padded.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+
+	cover := imageFixture(t)
+	tags := site.Metadata{Title: "原地写入", Artist: "艺人", Album: "专辑"}
+	ok, err := TryWriteFLACInPlace(t.Context(), f, tags, cover)
+	if err != nil || !ok {
+		t.Fatalf("in-place write = (%v, %v), want (true, nil)", ok, err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	afterReader := bufio.NewReader(f)
+	blocks, err := readFLAC(afterReader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterAudio, err := io.ReadAll(afterReader)
+	if err != nil || !bytes.Equal(origAudio, afterAudio) {
+		t.Fatalf("audio frames modified by in-place write, err = %v", err)
+	}
+	var foundTitle, foundCover bool
+	for _, b := range blocks {
+		if b.kind == 4 && bytes.Contains(b.data, []byte("TITLE=原地写入")) {
+			foundTitle = true
+		}
+		if b.kind == 6 && bytes.HasSuffix(b.data, cover.Data) {
+			foundCover = true
+		}
+	}
+	if !foundTitle || !foundCover {
+		t.Fatalf("in-place tags missing: title=%v cover=%v", foundTitle, foundCover)
+	}
+
+	// Without enough room (huge cover), TryWriteFLACInPlace cleanly reports ok=false.
+	tightPath := filepath.Join(t.TempDir(), "tight.flac")
+	if err := os.WriteFile(tightPath, src, 0600); err != nil {
+		t.Fatal(err)
+	}
+	tightFile, err := os.OpenFile(tightPath, os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tightFile.Close() }()
+	ok, err = TryWriteFLACInPlace(t.Context(), tightFile, tags, Cover{Data: make([]byte, 8192), MIME: "image/png", Width: 2, Height: 2, Depth: 24})
+	if err != nil || ok {
+		t.Fatalf("oversized in-place write = (%v, %v), want (false, nil)", ok, err)
 	}
 }

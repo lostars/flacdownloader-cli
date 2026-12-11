@@ -2,12 +2,18 @@ package download
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+
+	"flacdownloader/internal/metadata"
+	"flacdownloader/internal/site"
 )
 
 func TestTransferRestartsWhenObjectOrValidatorChanges(t *testing.T) {
@@ -136,5 +142,80 @@ func TestTransfer416RequiresProof(t *testing.T) {
 				t.Fatalf("accepted unverified completion: %+v %v", state, err)
 			}
 		})
+	}
+}
+
+func TestTransferResumesAcrossSignedQueryRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name, firstURL, secondURL string
+	}{
+		{"direct signed URL", "https://media.example/track/1?exp=100&sig=aaa", "https://media.example/track/1?exp=200&sig=bbb"},
+		{"proxy signed URL", site.Proxy("https://media.example/track/1?exp=100&sig=aaa"), site.Proxy("https://media.example/track/1?exp=200&sig=bbb")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hits := 0
+			m := testManager(t, func(r *http.Request) (*http.Response, error) {
+				hits++
+				if hits == 1 {
+					return response(200, http.Header{"Etag": {`"same"`}}, []byte("12345"), 10), nil
+				}
+				if r.Header.Get("Range") != "bytes=5-" || r.Header.Get("If-Range") != `"same"` {
+					t.Fatalf("expected resume headers, got %v", r.Header)
+				}
+				return response(206, http.Header{"Etag": {`"same"`}, "Content-Range": {"bytes 5-9/10"}}, []byte("67890"), 5), nil
+			})
+			dir := t.TempDir()
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = root.Close() }()
+			state := checkpoint{}
+			record := filepath.Join(dir, "record.json")
+			if err := m.transferOnce(t.Context(), tc.firstURL, 10, root, "part", record, &state, func(Event) {}); !errors.Is(err, errMedia) {
+				t.Fatalf("first transfer err = %v", err)
+			}
+			if err := m.transferOnce(t.Context(), tc.secondURL, 10, root, "part", record, &state, func(Event) {}); err != nil {
+				t.Fatalf("second transfer err = %v", err)
+			}
+			got, err := root.ReadFile("part")
+			if err != nil || string(got) != "1234567890" || !state.Complete {
+				t.Fatalf("part = %q, err = %v, state = %+v", got, err, state)
+			}
+		})
+	}
+}
+
+func TestCoverCacheDeduplicatesConcurrentFetches(t *testing.T) {
+	cache := NewCoverCache(2, 1024)
+	var fetches atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var wg sync.WaitGroup
+	results := make([]metadata.Cover, 4)
+	errs := make([]error, 4)
+	for i := range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i], errs[i] = cache.Get(t.Context(), "https://cover.example/1.jpg", func(context.Context) (metadata.Cover, error) {
+				if fetches.Add(1) == 1 {
+					close(started)
+					<-release
+				}
+				return metadata.Cover{Data: []byte("img"), MIME: "image/jpeg", Width: 10, Height: 10, Depth: 24}, nil
+			})
+		}()
+	}
+	<-started
+	close(release)
+	wg.Wait()
+	if fetches.Load() != 1 {
+		t.Fatalf("fetches = %d, want 1", fetches.Load())
+	}
+	for i := range 4 {
+		if errs[i] != nil || string(results[i].Data) != "img" {
+			t.Fatalf("result[%d] = (%+v, %v)", i, results[i], errs[i])
+		}
 	}
 }

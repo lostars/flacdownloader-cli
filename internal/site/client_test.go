@@ -282,3 +282,57 @@ func TestPrepareWithByPassServerSerializesRefreshAndSharesGrant(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+func TestPrepareWithByPassServerHandlesEmptyTokenAndRejectedUnexpiredGrant(t *testing.T) {
+	t.Run("empty turnstile token returns error", func(t *testing.T) {
+		c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() != "https://bypass.example/turnstile" {
+				t.Fatalf("unexpected request %s", r.URL)
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"token":""}`))}, nil
+		})}, 0)
+		c.now = func() time.Time { return testNow }
+		cfg := config.Defaults()
+		cfg.CFBypassForScrapingServer = "https://bypass.example"
+		if _, err := c.PrepareWithByPassServer(t.Context(), cfg); err == nil {
+			t.Fatal("expected error for empty turnstile token")
+		}
+	})
+
+	t.Run("rejected unexpired config grant refreshes via bypass", func(t *testing.T) {
+		revoked := grant(testNow.Add(time.Hour))
+		fresh := grant(testNow.Add(2 * time.Hour))
+		var turnstileCalls atomic.Int32
+		c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.String() {
+			case "https://bypass.example/turnstile":
+				turnstileCalls.Add(1)
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"token":"cf-tok","user_agent":"ua"}`))}, nil
+			case mainURL + "/prepare":
+				payload := body(t, r)
+				if payload["renovar"] == true {
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"sp":%q}`, fresh)))}, nil
+				}
+				if payload["sp"] == revoked {
+					return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_sp"}`))}, nil
+				}
+				if payload["sp"] == fresh {
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"t":"ok-permit","quedan":9}`))}, nil
+				}
+				t.Fatalf("unexpected sp %v", payload["sp"])
+				return nil, nil
+			default:
+				t.Fatalf("unexpected request %s", r.URL)
+				return nil, nil
+			}
+		})}, 0)
+		c.now = func() time.Time { return testNow }
+		cfg := config.Defaults()
+		cfg.FDSP = revoked
+		cfg.CFBypassForScrapingServer = "https://bypass.example"
+		permit, err := c.PrepareWithByPassServer(t.Context(), cfg)
+		if err != nil || permit.Token != "ok-permit" || permit.Grant != fresh || turnstileCalls.Load() != 1 {
+			t.Fatalf("permit=%+v err=%v turnstile=%d", permit, err, turnstileCalls.Load())
+		}
+	})
+}

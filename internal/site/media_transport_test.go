@@ -137,3 +137,63 @@ func TestMediaTransportErrorReleasesSlot(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 }
+
+func TestMediaCooldownDoesNotBlockOtherHostSlots(t *testing.T) {
+	waitStarted := make(chan struct{}, 1)
+	unblockWait := make(chan struct{})
+	client := NewWithDownloadLimits(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+	})}, 0, 1, 1)
+	client.wait = func(ctx context.Context, d time.Duration) error {
+		select {
+		case waitStarted <- struct{}{}:
+		default:
+		}
+		select {
+		case <-unblockWait:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	client.rateLimited("cooled.example.com", "60")
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	cooledDone := make(chan error, 1)
+	go func() {
+		resp, err := client.Media(ctx, "https://cooled.example.com/file", nil)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		cooledDone <- err
+	}()
+	select {
+	case <-waitStarted:
+	case <-ctx.Done():
+		t.Fatal("cooled host did not enter cooldown wait")
+	}
+
+	// Another source host must still acquire the single source slot immediately.
+	resp, err := client.Media(ctx, "https://healthy.example.com/file", nil)
+	if err != nil {
+		t.Fatalf("healthy host blocked by cooled host: %v", err)
+	}
+	_ = resp.Body.Close()
+	cancel()
+	close(unblockWait)
+	<-cooledDone
+}
+
+func TestZeroDownloadLimitsDoNotDeadlock(t *testing.T) {
+	client := NewWithDownloadLimits(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+	})}, 0, 0, 0)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	resp, err := client.Media(ctx, "https://media.example.com/ok", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+}

@@ -21,11 +21,7 @@ func testModel(t *testing.T, c config.Config) *Model {
 	root := t.TempDir()
 	paths := config.Paths{Config: filepath.Join(root, "config.yaml"), State: filepath.Join(root, "state")}
 	c.OutputDir = filepath.Join(root, "out")
-	m := New(t.Context(), site.NewWithDownloadLimits(nil, 0, c.SiteDownloadConcurrency, c.SourceDownloadConcurrency), c, paths)
-	if c.FDSP == "" {
-		m.closeCredential()
-	}
-	return m
+	return New(t.Context(), site.NewWithDownloadLimits(nil, 0, c.SiteDownloadConcurrency, c.SourceDownloadConcurrency), c, paths)
 }
 
 func key(code rune) tea.KeyPressMsg {
@@ -40,65 +36,32 @@ func grant(expiry time.Time) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%d:192.0.2.1:example", expiry.Unix()))) + ".example"
 }
 
-func TestStartupCredentialPromptWithConfiguredServer(t *testing.T) {
+func TestStartupAlwaysOpensMenuAndDisablesManualCredentialPrompt(t *testing.T) {
 	for _, fdsp := range []string{"", grant(time.Now().Add(-time.Minute))} {
 		cfg := config.Defaults()
 		cfg.FDSP = fdsp
-		if m := New(t.Context(), nil, cfg, config.Paths{}); m.displayPage() != credential {
-			t.Fatal("missing or expired credential should open the startup prompt by default")
-		}
-
-		cfg.CFBypassForScrapingServer = "https://example.test"
 		m := New(t.Context(), nil, cfg, config.Paths{})
 		if m.displayPage() != menu {
-			t.Fatal("configured server should leave the startup prompt closed")
+			t.Fatal("startup should always open the menu without a manual credential prompt")
 		}
 		m.Update(key('u'))
-		if m.displayPage() != credential {
-			t.Fatal("u should still open the credential prompt")
+		if m.displayPage() != menu {
+			t.Fatal("u should no longer open a credential prompt")
 		}
 	}
 }
 
-func TestCredentialPromptMasksUpdatesAndResumes(t *testing.T) {
+func TestCredentialFailurePausesJobInQueueWithoutTakingFocus(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.FDSP = grant(time.Now().Add(-time.Minute))
 	m := testModel(t, cfg)
-	if m.displayPage() != credential {
-		t.Fatal("expired grant did not open prompt")
-	}
-	view := ansi.Strip(m.View().Content)
-	if !strings.Contains(view, credentialAlbumURL) || !strings.Contains(view, "开发者工具") || !strings.Contains(view, "本地存储") {
-		t.Fatal("missing browser instructions on the credential prompt")
-	}
-	m.Update(key(tea.KeyEsc))
-	if m.displayPage() != menu {
-		t.Fatal("Esc did not return to the menu")
-	}
 	task := download.Task{Track: site.Track{Source: site.Qobuz, ID: "1", Title: "曲目"}}
 	m.queue.items = []queueItem{{title: "曲目", output: m.cfg.OutputDir, tracks: []queueTrack{{task: task, state: downloading}}}}
 	m.queue.runID = 1
 	m.queue.runs = map[trackKey]downloadRun{{job: 0}: {id: 1, group: 1, grant: m.cfg.FDSP}}
 	m.handleWorker(workerEvent{id: 1, err: site.ErrCredential})
-	if m.displayPage() != menu || m.queue.items[0].state() != needsGrant {
+	if m.displayPage() != menu || m.queue.items[0].state() != needsGrant || !m.grantRejected {
 		t.Fatal("credential failure should pause the job in the queue and keep focus")
-	}
-	m.Update(key('u'))
-	valid := grant(time.Now().Add(time.Minute))
-	m.Update(tea.PasteMsg{Content: valid})
-	if strings.Contains(m.View().Content, valid) || !strings.Contains(m.View().Content, "••") {
-		t.Fatal("credential was not masked")
-	}
-	_, next := m.Update(key(tea.KeyEnter))
-	if next == nil || m.displayPage() != menu || len(m.queue.runs) != 1 || m.queue.items[0].finished() != 0 {
-		t.Fatal("saved credential did not resume same track")
-	}
-	run := m.queue.runs[trackKey{job: 0}]
-	run.cancel()
-	_ = nextEvent(run.events)()
-	saved, err := config.Load(m.paths.Config)
-	if err != nil || saved.FDSP != valid {
-		t.Fatalf("failed to persist grant: %v", err)
 	}
 }
 
@@ -161,9 +124,14 @@ func TestHomeSettingsAndShortcutsEachUseOneLine(t *testing.T) {
 		!strings.Contains(lines[1], "剩余解析额度 98") {
 		t.Fatalf("settings split across lines: %q", lines)
 	}
-	for _, hint := range []string{"Enter 确认", "u 更新凭证", "d 下载目录", "q/Ctrl+C 退出"} {
+	for _, hint := range []string{"Enter 确认", "q/Ctrl+C 退出"} {
 		if !strings.Contains(lines[len(lines)-1], hint) {
 			t.Fatalf("shortcut %q missing from footer: %q", hint, lines)
+		}
+	}
+	for _, removed := range []string{"更新凭证", "下载目录"} {
+		if strings.Contains(lines[len(lines)-1], removed) {
+			t.Fatalf("removed shortcut %q still present in footer: %q", removed, lines[len(lines)-1])
 		}
 	}
 	if !strings.HasPrefix(lines[2], "▶ ") {
@@ -179,19 +147,9 @@ func TestHomeShortcuts(t *testing.T) {
 		t.Fatal("home menu includes entries other than catalog navigation")
 	}
 	m.Update(key('u'))
-	if m.displayPage() != credential {
-		t.Fatal("u did not open the credential prompt")
-	}
-	m.Update(key(tea.KeyEsc))
 	m.Update(key('d'))
-	if m.page != directory || string(m.input.value) != m.cfg.OutputDir {
-		t.Fatal("d did not open the directory prompt")
-	}
-	m.Update(tea.KeyPressMsg(tea.Key{Code: 'u', Mod: tea.ModCtrl}))
-	m.Update(tea.PasteMsg{Content: "./downloads"})
-	m.Update(key(tea.KeyEnter))
-	if saved, err := config.Load(m.paths.Config); err != nil || saved.OutputDir != "./downloads" {
-		t.Fatalf("directory settings changed the configured prefix: %q, %v", saved.OutputDir, err)
+	if m.displayPage() != menu {
+		t.Fatal("u and d should not leave menu")
 	}
 	_, cmd := m.Update(key('q'))
 	if cmd == nil {
@@ -202,11 +160,12 @@ func TestHomeShortcuts(t *testing.T) {
 	}
 }
 
-func TestExitShortcutsOnEveryPage(t *testing.T) {
-	for _, p := range []page{query, tracks, albums, albumTracks, formats, directory, loading, credential, queuePage} {
-		for _, shortcut := range []tea.KeyPressMsg{key('q'), tea.KeyPressMsg(tea.Key{Code: 'c', Mod: tea.ModCtrl})} {
+func TestExitShortcutsAndInputLetterQ(t *testing.T) {
+	ctrlC := tea.KeyPressMsg(tea.Key{Code: 'c', Mod: tea.ModCtrl})
+	for _, p := range []page{tracks, albums, albumTracks, formats, loading, queuePage} {
+		for _, shortcut := range []tea.KeyPressMsg{key('q'), ctrlC} {
 			m := testModel(t, config.Defaults())
-			m.page, m.queue.open, m.credentialOpen = p, p == queuePage, p == credential
+			m.page, m.queue.open = p, p == queuePage
 			_, cmd := m.Update(shortcut)
 			if !m.quitting || cmd == nil {
 				t.Fatalf("%s did not exit on page %d", shortcut, p)
@@ -215,6 +174,31 @@ func TestExitShortcutsOnEveryPage(t *testing.T) {
 				t.Fatalf("%s did not send a quit message on page %d", shortcut, p)
 			}
 		}
+	}
+	for _, p := range []page{query} {
+		m := testModel(t, config.Defaults())
+		m.page = p
+		m.Update(key('q'))
+		if m.quitting || string(m.input.value) != "q" {
+			t.Fatalf("typing q on input page %d should insert q, quitting=%v value=%q", p, m.quitting, string(m.input.value))
+		}
+		_, cmd := m.Update(ctrlC)
+		if !m.quitting || cmd == nil {
+			t.Fatalf("ctrl+c did not exit on input page %d", p)
+		}
+		if _, ok := cmd().(tea.QuitMsg); !ok {
+			t.Fatalf("ctrl+c did not send quit on input page %d", p)
+		}
+	}
+	// Second Ctrl+C while waiting for workers to unwind forces immediate quit.
+	m := testModel(t, config.Defaults())
+	m.quitting = true
+	_, cmd := m.Update(ctrlC)
+	if cmd == nil {
+		t.Fatal("second ctrl+c did not force quit")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatal("second ctrl+c did not send tea.QuitMsg")
 	}
 }
 

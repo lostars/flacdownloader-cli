@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
@@ -13,6 +15,8 @@ import (
 
 	"flacdownloader/internal/site"
 )
+
+const copyBufferSize = 256 << 10
 
 type Cover struct {
 	Data                 []byte
@@ -27,7 +31,14 @@ func ReadCover(data []byte) (Cover, error) {
 		int64(cfg.Width)*int64(cfg.Height) > 40_000_000 || len(data) > 8<<20 {
 		return Cover{}, errors.New("封面须为有效的 JPEG 或 PNG")
 	}
-	if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
+	var valid bool
+	switch format {
+	case "png":
+		valid = validPNG(data)
+	case "jpeg":
+		valid = validJPEG(data)
+	}
+	if !valid {
 		return Cover{}, errors.New("封面图像不完整")
 	}
 	depth := 24
@@ -36,6 +47,101 @@ func ReadCover(data []byte) (Cover, error) {
 		depth = int(data[24]) * channels[data[25]]
 	}
 	return Cover{data, "image/" + format, cfg.Width, cfg.Height, depth}, nil
+}
+
+func validPNG(data []byte) bool {
+	const sig = "\x89PNG\r\n\x1a\n"
+	if len(data) < len(sig)+12 || string(data[:len(sig)]) != sig {
+		return false
+	}
+	pos := len(sig)
+	var hasIHDR, hasIDAT bool
+	for pos < len(data) {
+		if len(data)-pos < 12 {
+			return false
+		}
+		length := int(binary.BigEndian.Uint32(data[pos : pos+4]))
+		if length < 0 || length > len(data)-pos-12 {
+			return false
+		}
+		kind := string(data[pos+4 : pos+8])
+		wantCRC := binary.BigEndian.Uint32(data[pos+8+length : pos+12+length])
+		if crc32.ChecksumIEEE(data[pos+4:pos+8+length]) != wantCRC {
+			return false
+		}
+		switch kind {
+		case "IHDR":
+			hasIHDR = true
+		case "IDAT":
+			hasIDAT = true
+		case "IEND":
+			return hasIHDR && hasIDAT && length == 0
+		}
+		pos += 12 + length
+	}
+	return false
+}
+
+func validJPEG(data []byte) bool {
+	if len(data) < 4 || data[0] != 0xff || data[1] != 0xd8 {
+		return false
+	}
+	pos := 2
+	var hasSOF, hasSOS bool
+	for pos < len(data) {
+		if data[pos] != 0xff {
+			return false
+		}
+		for pos < len(data) && data[pos] == 0xff {
+			pos++
+		}
+		if pos >= len(data) {
+			return false
+		}
+		marker := data[pos]
+		pos++
+		switch {
+		case marker == 0xd9: // EOI
+			return hasSOF && hasSOS
+		case marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7): // TEM / RST0-7
+			continue
+		}
+		if pos+2 > len(data) {
+			return false
+		}
+		segLen := int(binary.BigEndian.Uint16(data[pos : pos+2]))
+		if segLen < 2 || pos+segLen > len(data) {
+			return false
+		}
+		if (marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) ||
+			(marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf) {
+			hasSOF = true
+		}
+		pos += segLen
+		if marker == 0xda { // SOS: scan entropy-coded data until next marker
+			hasSOS = true
+			for pos < len(data) {
+				if data[pos] != 0xff {
+					pos++
+					continue
+				}
+				if pos+1 >= len(data) {
+					return false
+				}
+				next := data[pos+1]
+				if next == 0x00 || (next >= 0xd0 && next <= 0xd7) {
+					pos += 2
+					continue
+				}
+				if next == 0xff {
+					pos++
+					continue
+				}
+				break
+			}
+		}
+	}
+	return false
 }
 
 type field struct {
@@ -118,12 +224,93 @@ func Detect(r io.ReadSeeker) (string, error) {
 	return ".mp3", nil
 }
 
+// TryWriteFLACInPlace updates FLAC metadata blocks directly at the beginning of f
+// when the existing metadata region (including PADDING blocks) can fit the new tags.
+// It returns (false, nil) if the file must be rewritten via Write.
+func TryWriteFLACInPlace(ctx context.Context, f io.ReadWriteSeeker, m site.Metadata, cover Cover) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return false, err
+	}
+	r := bufio.NewReader(f)
+	blocks, headerSize, err := readFLACWithSize(r)
+	if err != nil {
+		return false, err
+	}
+	newBlocks, err := flacTags(blocks, fields(m), cover, true)
+	if err != nil {
+		return false, err
+	}
+	needed := 4
+	for _, block := range newBlocks {
+		if len(block.data) >= 1<<24 {
+			return false, errors.New("FLAC 标签块超过格式大小限制")
+		}
+		needed += 4 + len(block.data)
+	}
+	slack := headerSize - needed
+	if slack < 0 || (slack > 0 && slack < 4) {
+		return false, nil
+	}
+	for slack >= 4 {
+		pad := min(slack-4, (1<<24)-1)
+		if slack-4-pad > 0 && slack-4-pad < 4 {
+			pad -= 4 - (slack - 4 - pad)
+		}
+		newBlocks = append(newBlocks, flacBlock{kind: 1, data: make([]byte, pad)})
+		slack -= 4 + pad
+	}
+	var buf bytes.Buffer
+	buf.Grow(headerSize)
+	if err := writeFLAC(&buf, newBlocks); err != nil {
+		return false, err
+	}
+	if buf.Len() != headerSize {
+		return false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return false, err
+	}
+	if _, err := f.Write(buf.Bytes()); err != nil {
+		return false, err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return false, err
+	}
+	actual, err := readFLAC(bufio.NewReader(f))
+	if err != nil {
+		return false, err
+	}
+	if err := verifyFLACBlocks(actual, newBlocks); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func verifyFLACBlocks(actual, expected []flacBlock) error {
+	if len(actual) != len(expected) {
+		return errors.New("FLAC 标签块数量不一致")
+	}
+	for i := range actual {
+		if actual[i].kind != expected[i].kind || !bytes.Equal(actual[i].data, expected[i].data) {
+			return errors.New("FLAC 标签读回与写入不一致")
+		}
+	}
+	return nil
+}
+
 // Write copies the encoded audio unchanged, then reads back the new tags.
 func Write(ctx context.Context, src io.ReadSeeker, dst io.ReadWriteSeeker, ext string, m site.Metadata, cover Cover) error {
 	if _, err := src.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	r := bufio.NewReader(src)
+	r := bufio.NewReaderSize(src, copyBufferSize)
+	bw := bufio.NewWriterSize(dst, copyBufferSize)
 	list := fields(m)
 	var verify func(*bufio.Reader) error
 	switch ext {
@@ -132,11 +319,11 @@ func Write(ctx context.Context, src io.ReadSeeker, dst io.ReadWriteSeeker, ext s
 		if err != nil {
 			return err
 		}
-		blocks, err = flacTags(blocks, list, cover)
+		blocks, err = flacTags(blocks, list, cover, false)
 		if err != nil {
 			return err
 		}
-		if err := writeFLAC(dst, blocks); err != nil {
+		if err := writeFLAC(bw, blocks); err != nil {
 			return err
 		}
 		verify = func(out *bufio.Reader) error {
@@ -144,15 +331,7 @@ func Write(ctx context.Context, src io.ReadSeeker, dst io.ReadWriteSeeker, ext s
 			if err != nil {
 				return err
 			}
-			if len(actual) != len(blocks) {
-				return errors.New("FLAC 标签块数量不一致")
-			}
-			for i := range actual {
-				if actual[i].kind != blocks[i].kind || !bytes.Equal(actual[i].data, blocks[i].data) {
-					return errors.New("FLAC 标签读回与写入不一致")
-				}
-			}
-			return nil
+			return verifyFLACBlocks(actual, blocks)
 		}
 	case ".mp3":
 		version, raw, err := readID3(r)
@@ -163,7 +342,7 @@ func Write(ctx context.Context, src io.ReadSeeker, dst io.ReadWriteSeeker, ext s
 		if err != nil {
 			return err
 		}
-		if err := writeID3(dst, version, tags); err != nil {
+		if err := writeID3(bw, version, tags); err != nil {
 			return err
 		}
 		verify = func(out *bufio.Reader) error {
@@ -179,7 +358,10 @@ func Write(ctx context.Context, src io.ReadSeeker, dst io.ReadWriteSeeker, ext s
 	default:
 		return ErrAudio
 	}
-	if _, err := io.Copy(dst, contextReader{ctx, r}); err != nil {
+	if _, err := io.CopyBuffer(bw, contextReader{ctx, r}, make([]byte, copyBufferSize)); err != nil {
+		return err
+	}
+	if err := bw.Flush(); err != nil {
 		return err
 	}
 	if _, err := dst.Seek(0, io.SeekStart); err != nil {

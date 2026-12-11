@@ -43,7 +43,42 @@ type table struct {
 	width  int
 }
 
+type tableCache struct {
+	valid   bool
+	page    page
+	width   int
+	rev     int
+	topMode bool
+	rows    int
+	grid    table
+}
+
 func (m *Model) catalogTable() table {
+	var rowCount int
+	switch m.page {
+	case tracks:
+		rowCount = len(m.tracks)
+	case albums:
+		rowCount = len(m.albums)
+	case albumTracks:
+		rowCount = len(m.album.Tracks)
+	default:
+		return table{}
+	}
+	c := &m.tableCache
+	if c.valid && c.page == m.page && c.width == m.width && c.rev == m.catalogRev &&
+		c.topMode == m.topMode && c.rows == rowCount {
+		return c.grid
+	}
+	grid := m.buildCatalogTable()
+	*c = tableCache{
+		valid: true, page: m.page, width: m.width,
+		rev: m.catalogRev, topMode: m.topMode, rows: rowCount, grid: grid,
+	}
+	return grid
+}
+
+func (m *Model) buildCatalogTable() table {
 	artist := column{label: "艺人", min: 6, max: 22}
 	quality := column{label: "音质"}
 	trackName := column{label: "曲名", min: 12, max: 46}

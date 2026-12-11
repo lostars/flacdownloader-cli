@@ -17,9 +17,14 @@ type flacBlock struct {
 const tagLimit = 32 << 20
 
 func readFLAC(r *bufio.Reader) ([]flacBlock, error) {
+	blocks, _, err := readFLACWithSize(r)
+	return blocks, err
+}
+
+func readFLACWithSize(r *bufio.Reader) ([]flacBlock, int, error) {
 	header, err := r.Peek(4)
 	if err != nil || string(header) != "fLaC" {
-		return nil, ErrAudio
+		return nil, 0, ErrAudio
 	}
 	_, _ = r.Discard(4)
 	var blocks []flacBlock
@@ -27,17 +32,17 @@ func readFLAC(r *bufio.Reader) ([]flacBlock, error) {
 	for {
 		var h [4]byte
 		if _, err := io.ReadFull(r, h[:]); err != nil {
-			return nil, ErrAudio
+			return nil, 0, ErrAudio
 		}
 		kind, length := h[0]&127, int(h[1])<<16|int(h[2])<<8|int(h[3])
 		total += length + 4
 		if total > tagLimit || len(blocks) >= 512 || kind == 127 ||
 			(len(blocks) == 0 && (kind != 0 || length != 34)) || (len(blocks) > 0 && kind == 0) {
-			return nil, ErrAudio
+			return nil, 0, ErrAudio
 		}
 		block := flacBlock{kind, make([]byte, length)}
 		if _, err := io.ReadFull(r, block.data); err != nil {
-			return nil, ErrAudio
+			return nil, 0, ErrAudio
 		}
 		blocks = append(blocks, block)
 		if h[0]&128 != 0 {
@@ -46,9 +51,9 @@ func readFLAC(r *bufio.Reader) ([]flacBlock, error) {
 	}
 	frame, err := r.Peek(6)
 	if err != nil || frame[0] != 255 || frame[1]&0xfe != 0xf8 || frame[2]>>4 == 0 || frame[3]&1 != 0 {
-		return nil, ErrAudio
+		return nil, 0, ErrAudio
 	}
-	return blocks, nil
+	return blocks, 4 + total, nil
 }
 
 func comments(data []byte) (string, []string, error) {
@@ -87,7 +92,7 @@ func u32(buf *bytes.Buffer, order binary.ByteOrder, n int) {
 	_, _ = buf.Write(data[:])
 }
 
-func flacTags(blocks []flacBlock, fields []field, cover Cover) ([]flacBlock, error) {
+func flacTags(blocks []flacBlock, fields []field, cover Cover, dropPadding bool) ([]flacBlock, error) {
 	keys := make(map[string]bool, len(fields))
 	var tags []string
 	for _, f := range fields {
@@ -100,6 +105,10 @@ func flacTags(blocks []flacBlock, fields []field, cover Cover) ([]flacBlock, err
 	out := make([]flacBlock, 0, len(blocks)+2)
 	for _, block := range blocks {
 		switch block.kind {
+		case 1:
+			if !dropPadding {
+				out = append(out, block)
+			}
 		case 4:
 			oldVendor, oldTags, err := comments(block.data)
 			if err != nil {

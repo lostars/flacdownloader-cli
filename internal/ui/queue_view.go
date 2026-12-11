@@ -28,6 +28,7 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 			if track.reply != nil {
 				track.reply <- q.choice == 1
 				track.reply, track.conflictPath = nil, ""
+				q.rev++
 			}
 			q.confirming = false
 		case "x":
@@ -67,6 +68,10 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 }
 
 func (q *downloadQueue) table(width int) table {
+	c := &q.tableCache
+	if c.valid && c.width == width && c.rev == q.rev && c.count == len(q.items) {
+		return c.grid
+	}
 	columns := []column{{label: "任务", min: 6, max: 48}, {label: "状态"}, {label: "曲目"}}
 	rows := make([][]string, 0, len(q.items))
 	for i, job := range q.items {
@@ -76,7 +81,9 @@ func (q *downloadQueue) table(width int) table {
 			fmt.Sprintf("%d/%d", job.finished(), len(job.tracks)),
 		})
 	}
-	return newTable(width, columns, rows)
+	grid := newTable(width, columns, rows)
+	*c = queueTableCache{valid: true, width: width, rev: q.rev, count: len(q.items), grid: grid}
+	return grid
 }
 
 func (m *Model) queueHeading(width int) string {
@@ -120,7 +127,7 @@ func (q *downloadQueue) body(width, height int) []string {
 	if job.pendingConflict() >= 0 {
 		help = "Enter 处理同名文件 · x 取消 · Esc 返回"
 	} else if job.state() == needsGrant {
-		help = "u 更新凭证 · x 取消 · Esc 返回"
+		help = "x 取消 · Esc 返回"
 	}
 	if grid.maxPan(width) > 0 {
 		help = "←→ 横移 · " + help

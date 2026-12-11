@@ -19,8 +19,6 @@ const reset = "\x1b[0m"
 
 const activeRowMarker = bold + cyan + "▶ " + reset
 
-const credentialAlbumURL = "https://flacdownloader.com/zh/album?id=u91p0gl08esda"
-
 var menuEntries = []string{"Qobuz 曲目", "TIDAL 曲目", "Deezer 曲目", "Qobuz 专辑", "站点榜单"}
 
 func safe(value string) string {
@@ -33,12 +31,7 @@ func safe(value string) string {
 }
 
 func (m *Model) inputView() string {
-	input := m.activeInput()
-	before, after := string(input.value[:input.at]), string(input.value[input.at:])
-	if m.credentialOpen {
-		before = strings.Repeat("•", input.at)
-		after = strings.Repeat("•", len(input.value)-input.at)
-	}
+	before, after := string(m.input.value[:m.input.at]), string(m.input.value[m.input.at:])
 	width := max(1, m.width-5)
 	if ansi.StringWidth(before) >= width {
 		before = "…" + ansi.Cut(before, ansi.StringWidth(before)-max(0, width-2), ansi.StringWidth(before))
@@ -115,20 +108,6 @@ func (m *Model) bodyView(active page, width, height int) []string {
 		}
 		lines = append(lines, label+" · 搜索关键词或粘贴链接", m.inputView())
 		help = "Enter 搜索  ·  Esc 返回"
-	case credential:
-		lines = append(lines, "站点凭证 fd_sp")
-		for _, step := range []string{
-			"在浏览器打开专辑详情，按页面提示完成验证。",
-			credentialAlbumURL,
-			"打开开发者工具 → 应用 → 本地存储，复制 flacdownloader.com 的 fd_sp 并粘贴。",
-		} {
-			lines = append(lines, strings.Split(ansi.Hardwrap(step, width, true), "\n")...)
-		}
-		lines = append(lines, m.inputView())
-		help = "Enter 保存  ·  Esc 返回"
-	case directory:
-		lines = append(lines, "下载目录", m.inputView())
-		help = "Enter 保存  ·  Esc 返回"
 	case loading:
 		lines = append(lines, "正在查询站点…")
 		help = "Esc 取消"
@@ -177,9 +156,6 @@ func (m *Model) bodyView(active page, width, height int) []string {
 		helpLines = strings.Split(ansi.Wrap(help, width, ""), "\n")
 	}
 	status, note := m.status, m.note
-	if active == credential {
-		status, note = m.credentialStatus, ""
-	}
 	statusHeight := 0
 	if status != "" || note != "" {
 		statusHeight = 1
@@ -214,18 +190,18 @@ func (m *Model) bodyView(active page, width, height int) []string {
 }
 
 func globalHelp(active page, width int) string {
-	long := "Tab 下载队列 · u 更新凭证 · q/Ctrl+C 退出"
-	short := "Tab 队列 · u 凭证 · q/^C 退出"
-	tiny := "Tab u q/^C"
+	long := "Tab 下载队列 · q/Ctrl+C 退出"
+	short := "Tab 队列 · q/^C 退出"
+	tiny := "Tab q/^C"
 	switch active {
 	case menu:
-		long = "↑↓ 选择 · Enter 确认 · Tab 队列 · u 更新凭证 · d 下载目录 · q/Ctrl+C 退出"
-		short = "Tab 队列 · u 凭证 · d 目录 · q/^C 退出"
-		tiny = "Tab u d q/^C"
-	case query, directory, credential:
-		long = "Tab 下载队列 · q/Ctrl+C 退出"
+		long = "↑↓ 选择 · Enter 确认 · Tab 队列 · q/Ctrl+C 退出"
 		short = "Tab 队列 · q/^C 退出"
 		tiny = "Tab q/^C"
+	case query:
+		long = "Tab 下载队列 · Ctrl+C 退出"
+		short = "Tab 队列 · ^C 退出"
+		tiny = "Tab ^C"
 	}
 	if ansi.StringWidth(long) <= width {
 		return long

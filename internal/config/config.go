@@ -2,7 +2,6 @@ package config
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,9 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
-
-	"go.yaml.in/yaml/v3"
 
 	"flacdownloader/internal/replace"
 )
@@ -21,8 +19,6 @@ type Paths struct {
 	Config string
 	State  string
 	Cache  string
-
-	legacyConfig string
 }
 
 func Locate(configPath string) (Paths, error) {
@@ -36,30 +32,27 @@ func Locate(configPath string) (Paths, error) {
 		}
 		return filepath.Join(home, fallback, "flacdownloader")
 	}
-	var legacyConfig string
 	if configPath == "" {
 		dir := base("XDG_CONFIG_HOME", ".config")
 		configPath = filepath.Join(dir, "config.yaml")
-		legacyConfig = filepath.Join(dir, "config.json")
 	}
 	path, err := filepath.Abs(configPath)
 	return Paths{
-		Config:       path,
-		State:        base("XDG_STATE_HOME", ".local/state"),
-		Cache:        base("XDG_CACHE_HOME", ".cache"),
-		legacyConfig: legacyConfig,
+		Config: path,
+		State:  base("XDG_STATE_HOME", ".local/state"),
+		Cache:  base("XDG_CACHE_HOME", ".cache"),
 	}, err
 }
 
 type Config struct {
-	FDSP                           string `json:"fd_sp,omitempty" yaml:"fd_sp"`
-	OutputDir                      string `json:"output_dir" yaml:"output_dir"`
-	AlbumTrackIntervalMS           int    `json:"album_track_interval_ms" yaml:"album_track_interval_ms"`
-	RequestIntervalMS              int    `json:"request_interval_ms" yaml:"request_interval_ms"`
-	SiteDownloadConcurrency        int    `json:"site_download_concurrency" yaml:"site_download_concurrency"`
-	SourceDownloadConcurrency      int    `json:"source_download_concurrency" yaml:"source_download_concurrency"`
-	CFBypassForScrapingServer      string `json:"cf_bypass_for_scraping_server" yaml:"cf_bypass_for_scraping_server"`
-	CFBypassForScrapingServerToken string `json:"cf_bypass_for_scraping_server_token" yaml:"cf_bypass_for_scraping_server_token"`
+	FDSP                           string `yaml:"fd_sp"`
+	OutputDir                      string `yaml:"output_dir"`
+	AlbumTrackIntervalMS           int    `yaml:"album_track_interval_ms"`
+	RequestIntervalMS              int    `yaml:"request_interval_ms"`
+	SiteDownloadConcurrency        int    `yaml:"site_download_concurrency"`
+	SourceDownloadConcurrency      int    `yaml:"source_download_concurrency"`
+	CFBypassForScrapingServer      string `yaml:"cf_bypass_for_scraping_server"`
+	CFBypassForScrapingServerToken string `yaml:"cf_bypass_for_scraping_server_token"`
 }
 
 func Defaults() Config {
@@ -86,36 +79,21 @@ func (c Config) Validate() error {
 	}
 }
 
+var saveMu sync.Mutex
+
 func Load(path string) (Config, error) {
-	return load(path, "")
-}
-
-func (p Paths) LoadConfig() (Config, error) {
-	return load(p.Config, p.legacyConfig)
-}
-
-func load(path, fallback string) (Config, error) {
 	cfg := Defaults()
 	file, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		if fallback != "" {
-			return Load(fallback)
-		}
 		return cfg, nil
 	}
 	if err != nil {
 		return cfg, err
 	}
 	defer func() { _ = file.Close() }()
-	reader := io.LimitReader(file, configLimit)
-	if strings.EqualFold(filepath.Ext(path), ".json") {
-		err = decodeJSON(reader, &cfg)
-	} else {
-		var doc *yaml.Node
-		doc, err = yamlDocument(reader)
-		if err == nil {
-			err = doc.Decode(&cfg)
-		}
+	doc, err := yamlDocument(io.LimitReader(file, configLimit))
+	if err == nil {
+		err = doc.Decode(&cfg)
 	}
 	if err != nil {
 		return Config{}, fmt.Errorf("读取配置 %s: %w", path, err)
@@ -123,36 +101,19 @@ func load(path, fallback string) (Config, error) {
 	return cfg, cfg.Validate()
 }
 
-const configLimit = 1 << 20
-
-func decodeJSON(reader io.Reader, cfg *Config) error {
-	decoder := json.NewDecoder(reader)
-	if err := decoder.Decode(cfg); err != nil {
-		return err
-	}
-	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return errors.New("配置必须是单个 JSON 对象")
-	}
-	return nil
+func (p Paths) LoadConfig() (Config, error) {
+	return Load(p.Config)
 }
+
+const configLimit = 1 << 20
 
 func Save(path string, cfg Config) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	if strings.EqualFold(filepath.Ext(path), ".json") {
-		return WriteJSON(path, cfg)
-	}
+	saveMu.Lock()
+	defer saveMu.Unlock()
 	return saveYAML(path, cfg)
-}
-
-// WriteJSON writes recovery data and explicitly selected JSON configuration files.
-func WriteJSON(path string, value any) error {
-	return writePrivate(path, func(writer io.Writer) error {
-		encoder := json.NewEncoder(writer)
-		encoder.SetIndent("", "  ")
-		return encoder.Encode(value)
-	})
 }
 
 func writePrivate(path string, encode func(io.Writer) error) error {

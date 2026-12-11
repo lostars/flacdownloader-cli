@@ -12,10 +12,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"flacdownloader/internal/config"
 	"flacdownloader/internal/metadata"
+	"flacdownloader/internal/replace"
 	"flacdownloader/internal/site"
 )
 
@@ -44,8 +46,8 @@ type Manager struct {
 	Site      *site.Client
 	StateDir  string
 	OutputDir string
-	Grant     string
 	Cfg       config.Config
+	Covers    *CoverCache
 }
 
 type checkpoint struct {
@@ -211,7 +213,7 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	raw, err := root.Open(part)
+	raw, err := root.OpenFile(part, os.O_RDWR, 0600)
 	if err != nil {
 		return Result{}, err
 	}
@@ -237,10 +239,14 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 	tags := d.tags.WithTrack(task.Track)
 	var cover metadata.Cover
 	if tags.Cover != "" {
-		data, coverErr := m.Site.Cover(ctx, tags.Cover)
-		if coverErr == nil {
-			cover, coverErr = metadata.ReadCover(data)
-		}
+		var coverErr error
+		cover, coverErr = m.Covers.Get(ctx, tags.Cover, func(fetchCtx context.Context) (metadata.Cover, error) {
+			data, err := m.Site.Cover(fetchCtx, tags.Cover)
+			if err != nil {
+				return metadata.Cover{}, err
+			}
+			return metadata.ReadCover(data)
+		})
 		if coverErr != nil {
 			warnings = append(warnings, "封面获取或校验失败")
 		}
@@ -248,31 +254,62 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	stage := filepath.Join(dir, ".flacdownloader-"+rand.Text()+".tmp")
-	tagged, err := root.OpenFile(stage, os.O_EXCL|os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return Result{}, err
+
+	stage := part
+	inPlace := false
+	if ext == ".flac" {
+		ok, tagErr := metadata.TryWriteFLACInPlace(ctx, raw, tags, cover)
+		if tagErr != nil {
+			if ctx.Err() != nil {
+				return Result{}, ctx.Err()
+			}
+			var fileErr *os.PathError
+			if errors.As(tagErr, &fileErr) {
+				return Result{}, tagErr
+			}
+			warnings = append(warnings, "标签写入失败，保留原始音频")
+			if err := errors.Join(raw.Sync(), raw.Close()); err != nil {
+				return Result{}, err
+			}
+			inPlace = true
+		} else if ok {
+			if err := errors.Join(raw.Sync(), raw.Close()); err != nil {
+				return Result{}, err
+			}
+			inPlace = true
+		}
 	}
-	defer func(path string) {
-		if ctx.Err() == nil {
-			_ = root.Remove(path)
+	if !inPlace {
+		tmpPath := filepath.Join(dir, ".flacdownloader-"+rand.Text()+".tmp")
+		tagged, err := root.OpenFile(tmpPath, os.O_EXCL|os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			return Result{}, err
 		}
-	}(stage)
-	tagErr := metadata.Write(ctx, raw, tagged, ext, tags, cover)
-	_ = raw.Close()
-	if tagErr != nil {
-		_ = tagged.Close()
-		if ctx.Err() != nil {
-			return Result{}, ctx.Err()
+		defer func() {
+			_ = root.Remove(tmpPath)
+		}()
+		tagErr := metadata.Write(ctx, raw, tagged, ext, tags, cover)
+		if tagErr != nil {
+			_ = tagged.Close()
+			if ctx.Err() != nil {
+				return Result{}, ctx.Err()
+			}
+			var fileErr *os.PathError
+			if errors.As(tagErr, &fileErr) {
+				return Result{}, tagErr
+			}
+			warnings = append(warnings, "标签写入失败，保留原始音频")
+			if err := errors.Join(raw.Sync(), raw.Close()); err != nil {
+				return Result{}, err
+			}
+			stage = part
+		} else {
+			_ = raw.Close()
+			if err := errors.Join(tagged.Sync(), tagged.Close()); err != nil {
+				return Result{}, err
+			}
+			stage = tmpPath
 		}
-		var fileErr *os.PathError
-		if errors.As(tagErr, &fileErr) {
-			return Result{}, tagErr
-		}
-		warnings = append(warnings, "标签写入失败，保留原始音频")
-		stage = part
-	} else if err := errors.Join(tagged.Sync(), tagged.Close()); err != nil {
-		return Result{}, err
 	}
 	if err := publish(ctx, observer, root, output, stage, target, prior); err != nil {
 		return skipped(output, target, err)
@@ -280,6 +317,7 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 
 	_ = root.Remove(part)
 	_ = os.Remove(statePath)
+	pruneStaleLocks(stateDir, key+".lock")
 	receipt := site.Receipt{OK: true, URL: task.Track.URL, Title: task.Track.Title, Artist: task.Track.Artist,
 		Quality: d.quality, Filename: d.name, Size: state.Total, Origin: d.origin}
 	if task.Track.Source == site.Qobuz {
@@ -343,21 +381,21 @@ func (m *Manager) queue(ctx context.Context, task Task, statePath string, state 
 			return delivery{}, err
 		}
 		state.QueuePending = true
-		if err := writeCheckpoint(statePath, *state); err != nil {
+		if err := writeCheckpoint(statePath, *state, true); err != nil {
 			return delivery{}, err
 		}
 		id, err := m.Site.Queue(ctx, permit, task.Track, task.Format)
 		if err != nil {
 			if !errors.Is(err, site.ErrUncertain) {
 				state.QueuePending = false
-				if saveErr := writeCheckpoint(statePath, *state); saveErr != nil {
+				if saveErr := writeCheckpoint(statePath, *state, true); saveErr != nil {
 					return delivery{}, saveErr
 				}
 			}
 			return delivery{}, err
 		}
 		state.QueuePending, state.Job = false, id
-		if err := writeCheckpoint(statePath, *state); err != nil {
+		if err := writeCheckpoint(statePath, *state, true); err != nil {
 			return delivery{}, fmt.Errorf("任务 %s 已提交，恢复状态保存失败: %w", id, err)
 		}
 	}
@@ -397,7 +435,7 @@ func (m *Manager) queue(ctx context.Context, task Task, statePath string, state 
 				cancel()
 			}
 			state.Job = ""
-			if err := writeCheckpoint(statePath, *state); err != nil {
+			if err := writeCheckpoint(statePath, *state, false); err != nil {
 				return delivery{}, err
 			}
 			return delivery{}, errors.New("站点队列任务失败")
@@ -442,6 +480,57 @@ func readCheckpoint(path string) (checkpoint, error) {
 	return state, nil
 }
 
-func writeCheckpoint(path string, state checkpoint) error {
-	return config.WriteJSON(path, state)
+func writeCheckpoint(path string, state checkpoint, syncDisk bool) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(dir, ".flacdownloader-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(file.Name()) }()
+	encoder := json.NewEncoder(file)
+	encoder.SetIndent("", "  ")
+	err = encoder.Encode(state)
+	if err == nil && syncDisk {
+		err = file.Sync()
+	}
+	if err = errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	return replace.File(file.Name(), path)
+}
+
+var lastLockPrune atomic.Int64
+
+func pruneStaleLocks(stateDir, activeName string) {
+	now := time.Now()
+	prev := lastLockPrune.Load()
+	if prev != 0 && now.Sub(time.Unix(prev, 0)) < 10*time.Minute {
+		return
+	}
+	if !lastLockPrune.CompareAndSwap(prev, now.Unix()) {
+		return
+	}
+	entries, err := os.ReadDir(stateDir)
+	if err != nil {
+		return
+	}
+	cutoff := now.Add(-24 * time.Hour)
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == activeName || !strings.HasSuffix(name, ".lock") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() || info.ModTime().After(cutoff) {
+			continue
+		}
+		stateFile := filepath.Join(stateDir, strings.TrimSuffix(name, ".lock")+".json")
+		if _, err := os.Stat(stateFile); err == nil {
+			continue
+		}
+		_ = os.Remove(filepath.Join(stateDir, name))
+	}
 }

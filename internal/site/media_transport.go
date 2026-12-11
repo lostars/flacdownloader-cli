@@ -16,7 +16,8 @@ func IsSiteHost(host string) bool {
 
 type mediaTransport struct {
 	base         http.RoundTripper
-	take         func(context.Context, string) error
+	waitCooldown func(context.Context, string) error
+	tryTake      func(context.Context, string) (bool, error)
 	site, source mediaSlots
 }
 
@@ -50,16 +51,30 @@ func (t *mediaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		slots = &t.site
 	}
 	ctx := req.Context()
-	select {
-	case slots.permits <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	bHost := budgetHost(host)
 
-	// A redirect closes its previous response and starts a new RoundTrip.
-	if err := t.take(ctx, budgetHost(host)); err != nil {
+	// Wait for any 429 cooldown before acquiring a concurrency permit so a cooled host
+	// does not starve other hosts sharing the same slot pool.
+	for {
+		if err := t.waitCooldown(ctx, bHost); err != nil {
+			return nil, err
+		}
+		select {
+		case slots.permits <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+
+		// A redirect closes its previous response and starts a new RoundTrip.
+		ok, err := t.tryTake(ctx, bHost)
+		if err != nil {
+			<-slots.permits
+			return nil, err
+		}
+		if ok {
+			break
+		}
 		<-slots.permits
-		return nil, err
 	}
 	slots.active.Add(1)
 	resp, err := t.base.RoundTrip(req)

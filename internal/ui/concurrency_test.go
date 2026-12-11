@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -198,16 +199,33 @@ func TestParallelWorkersShareRefreshedGrantWithoutCfgRace(t *testing.T) {
 		{Track: site.Track{ID: "2", Source: site.Tidal}, Format: site.Format{ID: "6", Label: "FLAC"}},
 	}, "concurrent")
 
-	// Concurrently mutate Model.cfg on the UI side while workers refresh fd_sp.
-	m.Update(key('d'))
-	m.Update(tea.KeyPressMsg(tea.Key{Code: 'u', Mod: tea.ModCtrl}))
-	m.Update(tea.PasteMsg{Content: m.cfg.OutputDir})
-	m.Update(key(tea.KeyEnter))
+	// Exercise UI updates on the foreground while workers concurrently refresh fd_sp.
+	m.Update(key(tea.KeyTab))
+	_ = m.View()
+	m.Update(key(tea.KeyTab))
+
+	m.statusPending = true // prevent 1s statusTick sleeps while manually stepping tea.Cmds
+	var runCmd func(tea.Cmd)
+	runCmd = func(cmd tea.Cmd) {
+		if cmd == nil {
+			return
+		}
+		switch msg := cmd().(type) {
+		case tea.BatchMsg:
+			for _, sub := range msg {
+				runCmd(sub)
+			}
+		case configSaved, workerEvent:
+			_, next := m.Update(msg)
+			runCmd(next)
+		}
+	}
 
 	for len(m.queue.runs) > 0 {
 		for _, run := range m.queue.runs {
 			if msg := nextEvent(run.events)(); msg != nil {
-				m.Update(msg)
+				_, cmd := m.Update(msg)
+				runCmd(cmd)
 			}
 		}
 	}
@@ -220,5 +238,63 @@ func TestParallelWorkersShareRefreshedGrantWithoutCfgRace(t *testing.T) {
 	saved, err := config.Load(m.paths.Config)
 	if err != nil || saved.FDSP != fresh {
 		t.Fatalf("saved grant = %q, err = %v", saved.FDSP, err)
+	}
+}
+
+func TestRateLimitCoolingUsesErrorHostGroup(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.SiteDownloadConcurrency = 2
+	cfg.SourceDownloadConcurrency = 2
+	m := testModel(t, cfg)
+	m.queue = downloadQueue{
+		items: []queueItem{
+			{tracks: []queueTrack{{state: downloading, task: download.Task{Track: site.Track{Source: site.Qobuz, ID: "1"}}}}},
+			{tracks: []queueTrack{{state: queued, task: download.Task{Track: site.Track{Source: site.Tidal, ID: "2"}}}}},
+			{tracks: []queueTrack{{state: queued, task: download.Task{Track: site.Track{Source: site.Qobuz, ID: "3"}}}}},
+		},
+		runs:  map[trackKey]downloadRun{{job: 0}: {id: 1, group: sourceGroup}},
+		runID: 1,
+	}
+	retry := time.Now().Add(time.Minute)
+	m.handleWorker(workerEvent{
+		key: trackKey{job: 0},
+		id:  1,
+		err: &site.HTTPError{Status: http.StatusTooManyRequests, Endpoint: "/prepare", Host: "flacdownloader.com", RetryAt: retry},
+	})
+	if m.queue.items[0].tracks[0].retryGroup != siteGroup {
+		t.Fatalf("retryGroup = %d, want siteGroup (%d)", m.queue.items[0].tracks[0].retryGroup, siteGroup)
+	}
+	if _, started := m.queue.runs[trackKey{job: 1}]; started {
+		t.Fatal("site group job should stay cooled when flacdownloader.com returned 429")
+	}
+	if _, started := m.queue.runs[trackKey{job: 2}]; !started {
+		t.Fatal("source group job should not be cooled by a site host 429")
+	}
+	if run, ok := m.queue.runs[trackKey{job: 2}]; ok {
+		run.cancel()
+		for range run.events {
+		}
+	}
+}
+
+func TestTaskRunningNormalizesEquivalentOutputPaths(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	m := testModel(t, config.Defaults())
+	absOut, err := filepath.Abs("./downloads")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := download.Task{Track: site.Track{Source: site.Qobuz, ID: "dup"}, Format: site.Format{ID: "6", Label: "FLAC"}}
+	m.queue = downloadQueue{
+		items: []queueItem{
+			{output: "./downloads", resolvedOutput: resolveOutputDir("./downloads"), tracks: []queueTrack{{task: task, state: downloading}}},
+			{output: absOut, resolvedOutput: resolveOutputDir(absOut), tracks: []queueTrack{{task: task, state: queued}}},
+		},
+		runs:  map[trackKey]downloadRun{{job: 0}: {id: 1, group: sourceGroup}},
+		runID: 1,
+	}
+	if !m.queue.taskRunning(trackKey{job: 1}) {
+		t.Fatal("equivalent output paths were not deduplicated by taskRunning")
 	}
 }

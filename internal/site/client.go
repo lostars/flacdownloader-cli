@@ -35,6 +35,7 @@ type HTTPError struct {
 	Status     int
 	Code       string
 	Endpoint   string
+	Host       string
 	RetryAt    time.Time
 	Challenged bool
 }
@@ -74,16 +75,17 @@ type budget struct {
 }
 
 type Client struct {
-	http        *http.Client
-	audio       *http.Client
-	transfers   *mediaTransport
-	interval    time.Duration
-	now         func() time.Time
-	wait        func(context.Context, time.Duration) error
-	mu          sync.Mutex
-	budgets     map[string]budget
-	prepareGate chan struct{}
-	grant       string
+	http          *http.Client
+	audio         *http.Client
+	transfers     *mediaTransport
+	interval      time.Duration
+	now           func() time.Time
+	wait          func(context.Context, time.Duration) error
+	mu            sync.Mutex
+	budgets       map[string]budget
+	prepareGate   chan struct{}
+	grant         string
+	rejectedGrant string
 }
 
 func New(httpClient *http.Client, interval time.Duration) *Client {
@@ -92,11 +94,12 @@ func New(httpClient *http.Client, interval time.Duration) *Client {
 }
 
 func NewWithDownloadLimits(httpClient *http.Client, interval time.Duration, siteLimit, sourceLimit int) *Client {
+	siteLimit = max(1, siteLimit)
+	sourceLimit = max(1, sourceLimit)
 	if httpClient == nil {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		// wait for Cloudflare solver response
 		transport.ResponseHeaderTimeout = 60 * time.Second
-		transport.DisableCompression = true
 		httpClient = &http.Client{Transport: transport}
 	}
 	client := *httpClient
@@ -121,9 +124,11 @@ func NewWithDownloadLimits(httpClient *http.Client, interval time.Duration, site
 		base = http.DefaultTransport
 	}
 	c.transfers = &mediaTransport{
-		base: base, take: c.take,
-		site:   mediaSlots{permits: make(chan struct{}, siteLimit)},
-		source: mediaSlots{permits: make(chan struct{}, sourceLimit)},
+		base:         base,
+		waitCooldown: c.waitCooldown,
+		tryTake:      c.tryTake,
+		site:         mediaSlots{permits: make(chan struct{}, siteLimit)},
+		source:       mediaSlots{permits: make(chan struct{}, sourceLimit)},
 	}
 	audio.Transport = c.transfers
 	c.audio = &audio
@@ -151,25 +156,64 @@ func sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func (c *Client) take(ctx context.Context, host string) error {
+func (c *Client) waitCooldown(ctx context.Context, host string) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		c.mu.Lock()
-		b := c.budgets[host]
-		now := c.now()
-		if delay := maxTime(b.next, b.until).Sub(now); delay > 0 {
-			c.mu.Unlock()
-			if err := c.wait(ctx, delay); err != nil {
-				return err
-			}
-			continue
-		}
-		b.next = now.Add(c.interval)
-		c.budgets[host] = b
+		delay := c.budgets[host].until.Sub(c.now())
 		c.mu.Unlock()
-		return nil
+		if delay <= 0 {
+			return nil
+		}
+		if err := c.wait(ctx, delay); err != nil {
+			return err
+		}
+	}
+}
+
+func (c *Client) tryTake(ctx context.Context, host string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	c.mu.Lock()
+	b := c.budgets[host]
+	now := c.now()
+	if b.until.After(now) {
+		c.mu.Unlock()
+		return false, nil
+	}
+	slot := maxTime(b.next, now)
+	b.next = slot.Add(c.interval)
+	c.budgets[host] = b
+	c.mu.Unlock()
+	if delay := slot.Sub(now); delay > 0 {
+		if err := c.wait(ctx, delay); err != nil {
+			return false, err
+		}
+	}
+	c.mu.Lock()
+	cooled := c.budgets[host].until.After(c.now())
+	c.mu.Unlock()
+	if cooled {
+		return false, nil
+	}
+	return true, nil
+}
+
+func (c *Client) take(ctx context.Context, host string) error {
+	for {
+		if err := c.waitCooldown(ctx, host); err != nil {
+			return err
+		}
+		ok, err := c.tryTake(ctx, host)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
 	}
 }
 
@@ -214,7 +258,16 @@ func (c *Client) resetBackoff(host string) {
 	c.budgets[host] = b
 }
 
+const (
+	defaultJSONTimeout = 25 * time.Second
+	bypassJSONTimeout  = 60 * time.Second
+)
+
 func (c *Client) json(ctx context.Context, base, method, endpoint, route string, q url.Values, token string, input, output any, headers ...map[string]string) error {
+	return c.jsonWithTimeout(ctx, defaultJSONTimeout, base, method, endpoint, route, q, token, input, output, headers...)
+}
+
+func (c *Client) jsonWithTimeout(ctx context.Context, timeout time.Duration, base, method, endpoint, route string, q url.Values, token string, input, output any, headers ...map[string]string) error {
 	var data []byte
 	if input != nil {
 		var err error
@@ -233,7 +286,7 @@ func (c *Client) json(ctx context.Context, base, method, endpoint, route string,
 				return err
 			}
 		}
-		retry, err := c.jsonOnce(ctx, base, method, endpoint, route, q, token, data, output, headers...)
+		retry, err := c.jsonOnce(ctx, timeout, base, method, endpoint, route, q, token, data, output, headers...)
 		if !retry || attempt+1 == attempts {
 			return err
 		}
@@ -241,20 +294,20 @@ func (c *Client) json(ctx context.Context, base, method, endpoint, route string,
 	return nil
 }
 
-func (c *Client) jsonOnce(ctx context.Context, base, method, endpoint, route string, q url.Values, token string, data []byte, output any, headers ...map[string]string) (bool, error) {
+func (c *Client) jsonOnce(ctx context.Context, timeout time.Duration, base, method, endpoint, route string, q url.Values, token string, data []byte, output any, headers ...map[string]string) (bool, error) {
 	requestURL := base + route
 	if len(q) > 0 {
 		requestURL += "?" + q.Encode()
 	}
 	req, err := http.NewRequestWithContext(ctx, method, requestURL, bytes.NewReader(data))
 	if err != nil {
-		return false, fmt.Errorf("无法构造站点请求 %s", endpoint)
+		return false, fmt.Errorf("无法构造站点请求 %s: %w", endpoint, err)
 	}
 	host := budgetHost(req.URL.Hostname())
 	if err := c.take(ctx, host); err != nil {
 		return false, err
 	}
-	requestCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	requestCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req = req.WithContext(requestCtx)
 	req.Header.Set("Accept", "application/json")
@@ -281,19 +334,21 @@ func (c *Client) jsonOnce(ctx context.Context, base, method, endpoint, route str
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		return true, fmt.Errorf("连接站点接口 %s 失败", endpoint)
+		return true, fmt.Errorf("连接站点接口 %s 失败: %w", endpoint, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.Header.Get("Cf-Mitigated") == "challenge" {
-		return false, &HTTPError{Status: resp.StatusCode, Endpoint: endpoint, Challenged: true}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16384))
+		return false, &HTTPError{Status: resp.StatusCode, Endpoint: endpoint, Host: host, Challenged: true}
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return false, &HTTPError{Status: resp.StatusCode, Endpoint: endpoint, RetryAt: c.rateLimited(host, resp.Header.Get("Retry-After"))}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16384))
+		return false, &HTTPError{Status: resp.StatusCode, Endpoint: endpoint, Host: host, RetryAt: c.rateLimited(host, resp.Header.Get("Retry-After"))}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var body struct{ Error string }
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 16384)).Decode(&body)
-		return resp.StatusCode >= 500, &HTTPError{Status: resp.StatusCode, Code: body.Error, Endpoint: endpoint}
+		return resp.StatusCode >= 500, &HTTPError{Status: resp.StatusCode, Code: body.Error, Endpoint: endpoint, Host: host}
 	}
 	c.resetBackoff(host)
 	if output == nil {
@@ -342,6 +397,21 @@ func (c *Client) Prepare(ctx context.Context, grant string) (Permit, error) {
 func (c *Client) SetGrant(grant string) {
 	c.mu.Lock()
 	c.grant = grant
+	if c.rejectedGrant == grant {
+		c.rejectedGrant = ""
+	}
+	c.mu.Unlock()
+}
+
+func (c *Client) invalidateGrant(grant string) {
+	if grant == "" {
+		return
+	}
+	c.mu.Lock()
+	if c.grant == grant {
+		c.grant = ""
+	}
+	c.rejectedGrant = grant
 	c.mu.Unlock()
 }
 
@@ -349,74 +419,105 @@ func (c *Client) selectGrant(fallback string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	if exp, err := config.Expiry(c.grant); err == nil && exp.After(now) {
-		return c.grant
+	if c.grant != "" && c.grant != c.rejectedGrant {
+		if exp, err := config.Expiry(c.grant); err == nil && exp.After(now) {
+			return c.grant
+		}
 	}
-	if exp, err := config.Expiry(fallback); err == nil && exp.After(now) {
-		return fallback
+	if fallback != "" && fallback != c.rejectedGrant {
+		if exp, err := config.Expiry(fallback); err == nil && exp.After(now) {
+			return fallback
+		}
 	}
 	return ""
 }
 
+func (c *Client) refreshGrant(ctx context.Context, cfg config.Config) (string, error) {
+	select {
+	case c.prepareGate <- struct{}{}:
+		defer func() { <-c.prepareGate }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	if grant := c.selectGrant(cfg.FDSP); grant != "" {
+		return grant, nil
+	}
+
+	q := map[string]string{
+		"url":     credentialAlbumURL,
+		"sitekey": siteKey,
+	}
+	var tokenOut struct {
+		Token     string `json:"token"`
+		UserAgent string `json:"user_agent"`
+	}
+	var out struct {
+		SP string `json:"sp"`
+	}
+	err := c.jsonWithTimeout(ctx, bypassJSONTimeout, cfg.CFBypassForScrapingServer, http.MethodPost, "/turnstile", "/turnstile", nil, "",
+		q, &tokenOut, map[string]string{"x-auth-token": cfg.CFBypassForScrapingServerToken})
+	if err != nil {
+		return "", protectedError(err)
+	}
+	if tokenOut.Token == "" {
+		return "", errors.New("CF Bypass 服务未返回有效 token")
+	}
+
+	err = c.json(ctx, mainURL, http.MethodPost, "/prepare", "/prepare", nil, "",
+		map[string]any{"cf": tokenOut.Token, "renovar": true}, &out, map[string]string{"user-agent": tokenOut.UserAgent})
+	if err != nil {
+		return "", protectedError(err)
+	}
+	if out.SP == "" {
+		return "", errors.New("站点未返回新的凭证")
+	}
+	c.mu.Lock()
+	c.grant = out.SP
+	if c.rejectedGrant == out.SP {
+		c.rejectedGrant = ""
+	}
+	c.mu.Unlock()
+	return out.SP, nil
+}
+
 func (c *Client) PrepareWithByPassServer(ctx context.Context, cfg config.Config) (Permit, error) {
 	server := cfg.CFBypassForScrapingServer
-	serverToken := cfg.CFBypassForScrapingServerToken
 	grant := c.selectGrant(cfg.FDSP)
 	if server == "" {
 		return c.Prepare(ctx, grant)
 	}
+	refreshed := false
 	if grant == "" {
-		select {
-		case c.prepareGate <- struct{}{}:
-			defer func() { <-c.prepareGate }()
-		case <-ctx.Done():
-			return Permit{}, ctx.Err()
-		}
-		if grant = c.selectGrant(cfg.FDSP); grant != "" {
-			return c.Prepare(ctx, grant)
-		}
-
-		q := map[string]string{
-			"url":     greatestHits,
-			"sitekey": siteKey,
-		}
-		var tokenOut struct {
-			Token     string `json:"token"`
-			UserAgent string `json:"user_agent"`
-		}
-		var out struct {
-			SP string `json:"sp"`
-		}
-		err := c.json(ctx, server, http.MethodPost, "/turnstile", "/turnstile", nil, "",
-			q, &tokenOut, map[string]string{"x-auth-token": serverToken})
-		if err != nil || tokenOut.Token == "" {
-			return Permit{}, protectedError(err)
-		}
-
-		err = c.json(ctx, mainURL, http.MethodPost, "/prepare", "/prepare", nil, "",
-			map[string]any{"cf": tokenOut.Token, "renovar": true}, &out, map[string]string{"user-agent": tokenOut.UserAgent})
+		var err error
+		grant, err = c.refreshGrant(ctx, cfg)
 		if err != nil {
-			return Permit{}, protectedError(err)
+			return Permit{}, err
 		}
-		grant = out.SP
-		c.mu.Lock()
-		c.grant = grant
-		c.mu.Unlock()
+		refreshed = true
 	}
 
 	permit, err := c.Prepare(ctx, grant)
 	if errors.Is(err, ErrCredential) {
-		c.mu.Lock()
-		if c.grant == grant {
-			c.grant = ""
+		c.invalidateGrant(grant)
+		if !refreshed {
+			var refreshErr error
+			grant, refreshErr = c.refreshGrant(ctx, cfg)
+			if refreshErr != nil {
+				return Permit{}, refreshErr
+			}
+			permit, err = c.Prepare(ctx, grant)
+			if errors.Is(err, ErrCredential) {
+				c.invalidateGrant(grant)
+			}
 		}
-		c.mu.Unlock()
 	}
 	return permit, err
 }
 
-const siteKey = "0x4AAAAAAD2MQMVORZcldmdE"
-const greatestHits = "https://flacdownloader.com/zh/album?id=ulyc36js957to&q=queen"
+const (
+	siteKey            = "0x4AAAAAAD2MQMVORZcldmdE"
+	credentialAlbumURL = "https://flacdownloader.com/zh/album?id=u91p0gl08esda"
+)
 
 func (c *Client) Media(ctx context.Context, location string, headers http.Header) (*http.Response, error) {
 	return c.media(ctx, location, headers, true)
@@ -450,15 +551,16 @@ func (c *Client) media(ctx context.Context, location string, headers http.Header
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("媒体连接失败")
+		return nil, fmt.Errorf("媒体连接失败: %w", err)
 	}
 	if resp.Request != nil {
 		host = budgetHost(resp.Request.URL.Hostname())
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		retryAt := c.rateLimited(host, resp.Header.Get("Retry-After"))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16384))
 		_ = resp.Body.Close()
-		return nil, &HTTPError{Status: resp.StatusCode, Endpoint: "media", RetryAt: retryAt}
+		return nil, &HTTPError{Status: resp.StatusCode, Endpoint: "media", Host: host, RetryAt: retryAt}
 	}
 	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent {
 		c.resetBackoff(host)
