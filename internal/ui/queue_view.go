@@ -56,7 +56,8 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 	case "left":
 		q.pan = max(0, q.pan-4)
 	case "right":
-		q.pan = min(q.pan+4, q.table(m.width).maxPan(m.width))
+		w := m.contentWidth()
+		q.pan = min(q.pan+4, q.table(w).maxPan(w))
 	case "enter":
 		if i := job.pendingConflict(); i >= 0 {
 			q.confirming, q.choice = true, 0
@@ -71,26 +72,29 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 }
 
 func (q *downloadQueue) table(width int) table {
+	viewWidth := min(max(1, width), maxContentWidth)
 	c := &q.tableCache
 	lang := i18n.Current()
-	if c.valid && c.lang == lang && c.width == width && c.rev == q.rev && c.count == len(q.items) {
+	if c.valid && c.lang == lang && c.width == viewWidth && c.rev == q.rev && c.count == len(q.items) {
 		return c.grid
 	}
 	columns := []column{
-		{label: i18n.T("Job", "任务"), min: 6, max: 48},
+		{label: i18n.T("Job", "任务"), min: 6, weight: 100},
 		{label: i18n.T("Status", "状态")},
-		{label: i18n.T("Tracks", "曲目")},
+		{label: i18n.T("Tracks", "曲目"), right: true},
 	}
 	rows := make([][]string, 0, len(q.items))
+	tones := make([][]cellTone, 0, len(q.items))
 	for i, job := range q.items {
 		rows = append(rows, []string{
 			fmt.Sprintf("#%d %s", i+1, job.title),
 			job.label(),
 			fmt.Sprintf("%d/%d", job.finished(), len(job.tracks)),
 		})
+		tones = append(tones, []cellTone{toneDefault, job.tone(), toneMuted})
 	}
-	grid := newTable(width, columns, rows)
-	*c = queueTableCache{valid: true, lang: lang, width: width, rev: q.rev, count: len(q.items), grid: grid}
+	grid := newTable(viewWidth, columns, rows, tones)
+	*c = queueTableCache{valid: true, lang: lang, width: viewWidth, rev: q.rev, count: len(q.items), grid: grid}
 	return grid
 }
 
@@ -107,46 +111,59 @@ func (m *Model) queueHeading(width int) string {
 	return i18n.Tf("S:%d/%d D:%d/%d", "站%d/%d 源%d/%d", site.Active, site.Limit, source.Active, source.Limit)
 }
 
-func (q *downloadQueue) body(width, height int) []string {
+func (q *downloadQueue) body(width, height int, th theme) []string {
 	var lines []string
 	if len(q.items) == 0 {
-		return []string{i18n.T("No download jobs", "暂无下载任务")}
+		return []string{th.mutedText(i18n.T("No download jobs", "暂无下载任务"))}
 	}
 
 	job := &q.items[q.cursor]
 	if q.confirming {
 		track := &job.tracks[q.confirmTrack]
-		lines = append(lines, i18n.T("File already exists", "文件已存在"))
+		lines = append(lines, th.warnText(i18n.T("File already exists", "文件已存在")))
 		lines = append(lines, strings.Split(ansi.Hardwrap(safe(track.conflictPath), width, true), "\n")...)
 		choices := []string{i18n.T("Skip", "跳过"), i18n.T("Overwrite", "覆盖")}
 		for i, choice := range choices {
 			if i == q.choice {
-				lines = append(lines, activeRowMarker+choice)
+				lines = append(lines, th.selectedItem(choice))
 			} else {
 				lines = append(lines, tableGap+choice)
 			}
 		}
-		return append(lines, dim+i18n.T("↑↓ Select · Enter Confirm · x Cancel job · Esc Back", "↑↓ 选择 · Enter 确认 · x 取消任务 · Esc 返回队列")+reset)
+		return lines
 	}
 
 	grid := q.table(width)
-	details := job.details(width, max(0, height-4))
-	help := i18n.T("↑↓ Select · x Cancel · r Retry · Esc Back", "↑↓ 选择 · x 取消 · r 重试 · Esc 返回")
-	if job.pendingConflict() >= 0 {
-		help = i18n.T("Enter Resolve conflict · x Cancel · Esc Back", "Enter 处理同名文件 · x 取消 · Esc 返回")
-	} else if job.state() == needsGrant {
-		help = i18n.T("x Cancel · Esc Back", "x 取消 · Esc 返回")
+	showRule := height >= 12
+	ruleHeight := 0
+	if showRule {
+		ruleHeight = 1
 	}
-	if grid.maxPan(width) > 0 {
-		help = i18n.T("←→ Pan · ", "←→ 横移 · ") + help
+	// Reserve room for at least minRows of the job list so details never starve the table on short screens.
+	minRows := min(len(q.items), max(2, height/2))
+	sepHeight := 1
+	if height >= 14 {
+		sepHeight = 2
 	}
+	detailBudget := max(0, height-1-ruleHeight-minRows-sepHeight)
+	if detailBudget == 0 && height >= 6 {
+		detailBudget = 2
+	}
+	details := job.details(width, detailBudget, th)
 	if len(details) != 0 {
-		details = append([]string{""}, details...)
+		if height >= 14 {
+			detailRuleWidth := grid.width
+			for _, line := range details {
+				detailRuleWidth = max(detailRuleWidth, ansi.StringWidth(line))
+			}
+			details = append([]string{"", th.rule(min(detailRuleWidth, width))}, details...)
+		} else {
+			details = append([]string{""}, details...)
+		}
 	}
-	space := max(1, height-len(details)-2)
-	lines = append(lines, grid.lines(q.cursor, space, width, tableScroll{pan: q.pan})...)
-	lines = append(lines, details...)
-	return append(lines, dim+help+reset)
+	space := max(1, height-len(details)-1-ruleHeight)
+	lines = append(lines, grid.render(q.cursor, space, width, tableScroll{pan: q.pan}, th, showRule)...)
+	return append(lines, details...)
 }
 
 func (j queueItem) pathForDisplay(path string) string {
@@ -231,21 +248,39 @@ func (j queueItem) label() string {
 	}
 }
 
-func (j queueItem) details(width, height int) []string {
+func (j queueItem) tone() cellTone {
+	if j.pendingConflict() >= 0 {
+		return toneWarn
+	}
+	switch j.state() {
+	case completed:
+		return toneOK
+	case downloading:
+		return toneAccent
+	case downloadFailed:
+		return toneDanger
+	case needsGrant, rateLimited:
+		return toneWarn
+	default:
+		return toneMuted
+	}
+}
+
+func (j queueItem) details(width, height int, th theme) []string {
 	if height == 0 {
 		return nil
 	}
-	lines := []string{bold + safe(j.title) + " · " + safe(j.tracks[0].task.Format.Label) + reset}
+	lines := []string{th.heading(safe(j.title) + " · " + safe(j.tracks[0].task.Format.Label))}
 	if j.pendingConflict() >= 0 {
 		if height > 1 {
-			lines = append(lines, yellow+i18n.T("File conflict requires confirmation", "有同名文件待确认")+reset)
+			lines = append(lines, th.warnText(i18n.T("File conflict requires confirmation", "有同名文件待确认")))
 		}
 		return lines
 	}
 	state := j.state()
 	for _, track := range j.tracks {
 		if track.state == state && track.issue != "" && state != canceled {
-			lines = append(lines, yellow+safe(track.issue)+reset)
+			lines = append(lines, th.warnText(safe(track.issue)))
 			break
 		}
 	}
@@ -266,18 +301,18 @@ func (j queueItem) details(width, height int) []string {
 				skipped++
 			}
 		}
-		lines = append(lines, i18n.Tf("Saved %d · Skipped %d", "已保存 %d 首 · 跳过 %d 首", done-skipped, skipped))
+		lines = append(lines, th.mutedText(i18n.Tf("Saved %d · Skipped %d", "已保存 %d 首 · 跳过 %d 首", done-skipped, skipped)))
 		if j.last.Path != "" {
 			lines = append(lines, strings.Split(ansi.Hardwrap(safe(j.last.Path), width, true), "\n")...)
 		}
 		if j.last.Warning != "" {
-			lines = append(lines, yellow+safe(j.last.Warning)+reset)
+			lines = append(lines, th.warnText(safe(j.last.Warning)))
 		}
 	}
 	return lines[:min(height, len(lines))]
 }
 
-func (q *downloadQueue) summary(width int, now time.Time) string {
+func (q *downloadQueue) summaryStyled(width int, now time.Time, th theme) string {
 	var done, failed int
 	var waiting string
 	for _, job := range q.items {
@@ -288,24 +323,58 @@ func (q *downloadQueue) summary(width int, now time.Time) string {
 		case state == downloadFailed:
 			failed++
 		case state == needsGrant:
-			waiting = i18n.T(" · Credential needed", " · 凭证待更新")
+			waiting = i18n.T("Credential needed", "凭证待更新")
 		case job.pendingConflict() >= 0:
-			waiting = i18n.T(" · Conflict pending", " · 同名待确认")
+			waiting = i18n.T("Conflict pending", "同名待确认")
 		}
 	}
 	if retry := q.cooldown(); waiting == "" && retry.After(now) {
 		left := (retry.Sub(now) + time.Second - 1) / time.Second
-		waiting = i18n.Tf(" · Cooldown %02d:%02d", " · 限流 %02d:%02d", left/60, left%60)
+		waiting = i18n.Tf("Cooldown %02d:%02d", "限流 %02d:%02d", left/60, left%60)
 	}
 	speed := speedLabel(q.speed)
-	line := i18n.Tf("Queue · Jobs %d · Done %d · Failed %d · Speed %s%s", "下载队列 · 总任务 %d · 已完成 %d · 已失败 %d · 总速度 %s%s", len(q.items), done, failed, speed, waiting)
-	if ansi.StringWidth(line) > width {
-		line = i18n.Tf("Jobs %d · Done %d · Fail %d · %s%s", "总 %d · 完 %d · 败 %d · %s%s", len(q.items), done, failed, speed, waiting)
+	joinParts := func(parts ...string) string {
+		return strings.Join(parts, th.mutedText(" · "))
 	}
-	if ansi.StringWidth(line) > width {
-		line = i18n.Tf("%d/%d/%d %s", "总%d 完%d 败%d %s", len(q.items), done, failed, speed)
+	failText := func(label string) string {
+		if failed > 0 {
+			return th.dangerText(label)
+		}
+		return th.mutedText(label)
 	}
-	return line
+	build := func(prefix, jobs, doneLbl, failLbl string, includeWaiting bool) (string, int) {
+		parts := []string{
+			th.mutedText(prefix + jobs),
+			th.mutedText(doneLbl),
+			failText(failLbl),
+			th.mutedText(speed),
+		}
+		if includeWaiting && waiting != "" {
+			parts = append(parts, th.warnText(waiting))
+		}
+		out := joinParts(parts...)
+		return out, ansi.StringWidth(out)
+	}
+	if out, w := build(
+		i18n.T("Queue  ", "队列  "),
+		i18n.Tf("Jobs %d", "总任务 %d", len(q.items)),
+		i18n.Tf("Done %d", "已完成 %d", done),
+		i18n.Tf("Failed %d", "已失败 %d", failed),
+		true,
+	); w <= width {
+		return out
+	}
+	if out, w := build(
+		"",
+		i18n.Tf("Jobs %d", "总 %d", len(q.items)),
+		i18n.Tf("Done %d", "完 %d", done),
+		i18n.Tf("Fail %d", "败 %d", failed),
+		true,
+	); w <= width {
+		return out
+	}
+	compact := i18n.Tf("%d/%d/%d %s", "总%d 完%d 败%d %s", len(q.items), done, failed, speed)
+	return th.mutedText(ansi.Truncate(compact, width, "…"))
 }
 
 func speedLabel(speed float64) string {

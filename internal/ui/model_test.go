@@ -126,22 +126,33 @@ func TestHomeSettingsAndShortcutsEachUseOneLine(t *testing.T) {
 	remaining := 98
 	m.remain = &remaining
 	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
-	if !strings.Contains(lines[1], "fd_sp 有效至") || !strings.Contains(lines[1], "下载目录") ||
-		!strings.Contains(lines[1], "剩余解析额度 98") {
-		t.Fatalf("settings split across lines: %q", lines)
+	header := strings.Join(lines[:2], " ")
+	if !strings.Contains(header, "fd_sp 有效至") || !strings.Contains(header, "下载目录") ||
+		!strings.Contains(header, "剩余解析额度 98") {
+		t.Fatalf("settings missing from header: %q", lines)
 	}
-	for _, hint := range []string{"Enter 确认", "q/Ctrl+C 退出"} {
+	for _, hint := range []string{"Enter 确认", "Tab 队列", "q 退出"} {
 		if !strings.Contains(lines[len(lines)-1], hint) {
 			t.Fatalf("shortcut %q missing from footer: %q", hint, lines)
 		}
+	}
+	if strings.Contains(lines[len(lines)-1], "│") {
+		t.Fatalf("unexpected vertical separator in shortcut bar: %q", lines[len(lines)-1])
 	}
 	for _, removed := range []string{"更新凭证", "下载目录"} {
 		if strings.Contains(lines[len(lines)-1], removed) {
 			t.Fatalf("removed shortcut %q still present in footer: %q", removed, lines[len(lines)-1])
 		}
 	}
-	if !strings.HasPrefix(lines[2], "▶ ") {
-		t.Fatalf("the home selection has no prominent arrow: %q", lines[2])
+	foundArrow := false
+	for _, line := range lines {
+		if strings.HasPrefix(line, "▶ ") {
+			foundArrow = true
+			break
+		}
+	}
+	if !foundArrow {
+		t.Fatalf("the home selection has no prominent arrow: %q", lines)
 	}
 }
 
@@ -305,7 +316,7 @@ func TestEnglishLocaleUI(t *testing.T) {
 	m := New(t.Context(), site.NewWithDownloadLimits(nil, 0, cfg.SiteDownloadConcurrency, cfg.SourceDownloadConcurrency), cfg, paths)
 
 	home := ansi.Strip(m.View().Content)
-	for _, want := range []string{"fd_sp not configured", "Output ./downloads", "Qobuz Tracks", "TIDAL Albums", "Top Charts", "Queue · Jobs 0", "Tab Queue"} {
+	for _, want := range []string{"fd_sp not configured", "Output ./downloads", "Qobuz Tracks", "TIDAL Albums", "Top Charts", "Queue  Jobs 0", "Tab Queue"} {
 		if !strings.Contains(home, want) {
 			t.Errorf("English home view missing %q:\n%s", want, home)
 		}

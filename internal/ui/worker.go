@@ -190,6 +190,7 @@ func (m *Model) enqueue(tasks []download.Task, name string) tea.Cmd {
 	}
 	q.items = append(q.items, job)
 	q.rev++
+	m.bodyCache = nil
 	m.note = i18n.Tf("Added to download queue #%d", "已加入下载队列 #%d", len(q.items))
 	return m.startQueued()
 }

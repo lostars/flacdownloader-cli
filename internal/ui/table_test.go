@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image/color"
 	"strings"
 	"testing"
 
@@ -131,5 +132,107 @@ func TestTrackQualityUsesAvailableInformation(t *testing.T) {
 	}
 	if got := trackQuality(site.Track{Lossless: &no}); got != "AAC only" {
 		t.Errorf("EN non-lossless = %q, want AAC only", got)
+	}
+}
+
+func TestResponsiveWideAndShortViewports(t *testing.T) {
+	m := testModel(t, config.Defaults())
+	m.cfg.OutputDir = "./downloads"
+	m.page = menu
+	m.Update(tea.WindowSizeMsg{Width: 240, Height: 30})
+	menuLines := strings.Split(ansi.Strip(m.View().Content), "\n")
+	if !strings.HasPrefix(menuLines[0], "Flac Downloader  ") {
+		t.Fatalf("top bar is not left-aligned: %q", menuLines[0])
+	}
+	menuRuleW := ansi.StringWidth(menuLines[1])
+	if menuRuleW >= maxContentWidth || menuRuleW != ansi.StringWidth(menuLines[len(menuLines)-3]) {
+		t.Fatalf("menu rules did not fit occupied width: top=%d bottom=%d", menuRuleW, ansi.StringWidth(menuLines[len(menuLines)-3]))
+	}
+	maxMenuContent := 0
+	for i, line := range menuLines {
+		if i == 1 || i == len(menuLines)-3 {
+			continue
+		}
+		maxMenuContent = max(maxMenuContent, ansi.StringWidth(line))
+	}
+	if menuRuleW != maxMenuContent {
+		t.Fatalf("menu rule width = %d, want occupied content width %d", menuRuleW, maxMenuContent)
+	}
+
+	longTitle := "Symphony No. 9 in D Minor Op. 125 (Remastered Edition)"
+	m.page = tracks
+	m.source = site.Qobuz
+	m.tracks = []site.Track{
+		{Title: longTitle, Artist: "Berlin Philharmonic", BitDepth: 24, SamplingRate: 96},
+		{Title: "Short Track", Artist: "Solo", BitDepth: 16, SamplingRate: 44.1},
+	}
+	m.catalogRev++
+	m.bodyCache = nil
+
+	// Ultrawide terminal expands naturally up to maxContentWidth (110) without stretching past occupied width.
+	wide := ansi.Strip(m.View().Content)
+	if !strings.Contains(wide, longTitle) {
+		t.Fatalf("wide viewport needlessly truncated title:\n%s", wide)
+	}
+	if !strings.Contains(wide, "1/2") {
+		t.Fatalf("list heading missing position counter:\n%s", wide)
+	}
+	wideLines := strings.Split(wide, "\n")
+	if !strings.HasPrefix(wideLines[0], "Flac Downloader  ") {
+		t.Fatalf("tracks top bar is not left-aligned: %q", wideLines[0])
+	}
+	wantWideRule := m.catalogTable().width
+	if got := ansi.StringWidth(wideLines[1]); got != wantWideRule || got >= maxContentWidth {
+		t.Fatalf("tracks top rule width = %d, want natural table width %d (< %d)", got, wantWideRule, maxContentWidth)
+	}
+	if got := ansi.StringWidth(wideLines[len(wideLines)-3]); got != wantWideRule {
+		t.Fatalf("tracks bottom rule width = %d, want %d", got, wantWideRule)
+	}
+	for _, line := range wideLines {
+		if ansi.StringWidth(line) > maxContentWidth {
+			t.Fatalf("line exceeded maxContentWidth (%d): width=%d %q", maxContentWidth, ansi.StringWidth(line), line)
+		}
+	}
+
+	// Short terminal preserves the page title and table header instead of slicing them off.
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 10})
+	short := ansi.Strip(m.View().Content)
+	if !strings.Contains(short, "Qobuz 曲目") || !strings.Contains(short, "曲名") {
+		t.Fatalf("short viewport dropped title or table header:\n%s", short)
+	}
+	for _, line := range strings.Split(short, "\n") {
+		if ansi.StringWidth(line) > 60 {
+			t.Fatalf("short viewport line wider than 60: %q", line)
+		}
+	}
+}
+
+func TestAdaptiveDarkLightAndNoColorThemes(t *testing.T) {
+	m := testModel(t, config.Defaults())
+	m.page = menu
+
+	m.Update(tea.BackgroundColorMsg{Color: color.White})
+	if m.theme.dark {
+		t.Fatal("white background did not switch to light theme")
+	}
+	lightView := m.View().Content
+	if !strings.Contains(lightView, "\x1b[48;5;254m") || !strings.Contains(lightView, "\x1b[38;5;25m") {
+		t.Fatalf("light theme palette not applied: %q", lightView)
+	}
+
+	m.Update(tea.BackgroundColorMsg{Color: color.Black})
+	if !m.theme.dark {
+		t.Fatal("black background did not switch to dark theme")
+	}
+	darkView := m.View().Content
+	if !strings.Contains(darkView, "\x1b[48;5;236m") || !strings.Contains(darkView, "\x1b[38;5;39m") {
+		t.Fatalf("dark theme palette not applied: %q", darkView)
+	}
+
+	t.Setenv("NO_COLOR", "1")
+	m.Update(tea.BackgroundColorMsg{Color: color.Black})
+	noColorView := m.View().Content
+	if strings.Contains(noColorView, "38;5;") || strings.Contains(noColorView, "48;5;") {
+		t.Fatalf("NO_COLOR view emitted color codes: %q", noColorView)
 	}
 }

@@ -45,6 +45,7 @@ type Model struct {
 	albumMode                  bool
 	topMode                    bool
 	cursor, width, height      int
+	theme                      theme
 	input                      textInput
 	status, note               string
 	maintenance                bool
@@ -52,6 +53,7 @@ type Model struct {
 	catalogRev                 int
 	tableCache                 tableCache
 	bodyCache                  []string
+	bodyWidth                  int
 
 	grantExpiry   time.Time
 	grantRejected bool
@@ -84,7 +86,7 @@ func New(ctx context.Context, client *site.Client, cfg config.Config, paths conf
 	expiry, _ := config.Expiry(cfg.FDSP)
 	return &Model{
 		ctx: ctx, client: client, cfg: cfg, paths: paths,
-		width: 80, height: 24, statusNow: now, grantExpiry: expiry,
+		width: 80, height: 24, theme: defaultTheme(), statusNow: now, grantExpiry: expiry,
 		covers: download.NewCoverCache(0, 0),
 	}
 }
@@ -107,7 +109,7 @@ func (m *Model) Init() tea.Cmd {
 		enabled, err := m.client.Maintenance(ctx)
 		return maintenanceStatus(enabled && err == nil)
 	}
-	return tea.Batch(maintenance, m.statusClock())
+	return tea.Batch(maintenance, tea.RequestBackgroundColor, m.statusClock())
 }
 
 type loaded struct {
@@ -175,6 +177,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+	case tea.BackgroundColorMsg:
+		m.theme = newTheme(msg.IsDark())
 	case tea.PasteMsg:
 		if m.inputPage() {
 			m.insert(msg.Content)
@@ -348,7 +352,7 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 	case "left":
 		m.tableScroll.pan = max(0, m.tableScroll.pan-4)
 	case "right":
-		m.tableScroll.pan = min(m.tableScroll.pan+4, m.catalogTable().maxPan(m.width))
+		m.tableScroll.pan = min(m.tableScroll.pan+4, m.catalogTable().maxPan(m.contentWidth()))
 	case "pgup":
 		m.cursor = max(0, m.cursor-max(1, m.height-8))
 	case "pgdown":

@@ -248,10 +248,10 @@ func TestGlobalStatusChangesOnlyHeaderAndFooter(t *testing.T) {
 	body := &m.bodyCache[0]
 	m.Update(statusTick{m.statusNow.Add(time.Second)})
 	after := strings.Split(ansi.Strip(m.View().Content), "\n")
-	if !strings.Contains(before[1], "00:10") || !strings.Contains(after[1], "00:09") || body != &m.bodyCache[0] {
+	if !strings.Contains(before[0], "00:10") || !strings.Contains(after[0], "00:09") || body != &m.bodyCache[0] {
 		t.Fatal("credential countdown did not update in place")
 	}
-	if !slices.Equal(before[2:len(before)-2], after[2:len(after)-2]) {
+	if !slices.Equal(before[2:len(before)-3], after[2:len(after)-3]) {
 		t.Fatal("clock tick changed the foreground content")
 	}
 	for _, phrase := range []string{"总任务 2", "已完成 1", "已失败 1", "4.0 KiB/s"} {
@@ -259,7 +259,7 @@ func TestGlobalStatusChangesOnlyHeaderAndFooter(t *testing.T) {
 			t.Errorf("footer missing %q: %s", phrase, after[len(after)-2])
 		}
 	}
-	if !strings.Contains(after[len(after)-1], "Tab 下载队列") {
+	if !strings.Contains(after[len(after)-1], "Tab 队列") {
 		t.Fatal("global shortcuts missing on the query page")
 	}
 	paint()
@@ -428,18 +428,19 @@ func TestQueueSeparatesDetailsAndShowsAbsoluteCompletedPaths(t *testing.T) {
 	if view := ansi.Strip(m.View().Content); !strings.Contains(view, wantConflict) || strings.Contains(view, trackPath) {
 		t.Fatalf("file conflict lost the configured path: %s", view)
 	}
-	// Completed single track displays the absolute track file path.
+	// Completed single track displays the absolute track file path (wrapped to content width).
 	m.Update(workerEvent{key: trackKey{job: 0}, id: 1, result: download.Result{Path: trackPath}})
-	singleLines := strings.Split(ansi.Strip(m.View().Content), "\n")
-	if !slices.Contains(singleLines, trackPath) {
-		t.Fatalf("completed single track did not display absolute file path %q: %q", trackPath, singleLines)
+	singleView := ansi.Strip(m.View().Content)
+	if m.queue.items[0].last.Path != trackPath || !strings.Contains(strings.ReplaceAll(singleView, "\n", ""), trackPath) {
+		t.Fatalf("completed single track did not display absolute file path %q: %s", trackPath, singleView)
 	}
-	// Completed album displays the absolute album directory path.
+	// Completed album displays the absolute album directory path (wrapped to content width).
 	m.Update(workerEvent{key: trackKey{job: 1}, id: 2, result: download.Result{Path: trackPath}})
 	m.Update(key(tea.KeyDown))
-	albumLines := strings.Split(ansi.Strip(m.View().Content), "\n")
-	if !slices.Contains(albumLines, albumDir) || slices.Contains(albumLines, trackPath) {
-		t.Fatalf("completed album did not display absolute album directory %q: %q", albumDir, albumLines)
+	albumView := ansi.Strip(m.View().Content)
+	albumJoined := strings.ReplaceAll(albumView, "\n", "")
+	if m.queue.items[1].last.Path != albumDir || !strings.Contains(albumJoined, albumDir) || strings.Contains(albumJoined, trackPath) {
+		t.Fatalf("completed album did not display absolute album directory %q: %s", albumDir, albumView)
 	}
 }
 
