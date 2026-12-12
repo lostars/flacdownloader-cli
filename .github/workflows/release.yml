@@ -42,22 +42,62 @@ jobs:
     concurrency:
       group: release-${{ github.ref }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
           name: release-packages
           path: dist
+      - name: Generate release notes
+        env:
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          notes="${RUNNER_TEMP}/release-notes.md"
+          prev_tag=$(git describe --tags --abbrev=0 --match 'v*' "${TAG}^" 2>/dev/null || true)
+          if [ -n "$prev_tag" ]; then
+            range="${prev_tag}..${TAG}"
+          else
+            range="${TAG}"
+          fi
+          commits=$(git log --no-merges --pretty=tformat:'- %s (%h)' "$range")
+          if [ -z "$commits" ]; then
+            commits=$(git log --pretty=tformat:'- %s (%h)' "$range")
+          fi
+          {
+            echo "## Changes"
+            echo ""
+            if [ -n "$commits" ]; then
+              printf '%s\n' "$commits"
+            else
+              echo "- No new commits"
+            fi
+            if [ -n "$prev_tag" ]; then
+              echo ""
+              echo "**Full Changelog**: https://github.com/${GH_REPO}/compare/${prev_tag}...${TAG}"
+            fi
+          } > "$notes"
+          cat "$notes"
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
+          notes="${RUNNER_TEMP}/release-notes.md"
           (cd dist && sha256sum --check SHA256SUMS)
-          if draft=$(gh release view --json isDraft --jq .isDraft -- "$TAG"); then
+          if info=$(gh release view --json isDraft,body -- "$TAG" 2>/dev/null); then
+            draft=$(printf '%s' "$info" | jq -r .isDraft)
+            body=$(printf '%s' "$info" | jq -r '.body // ""')
             if [ "$draft" = true ]; then
               gh release upload --clobber -- "$TAG" dist/*
-              gh release edit --draft=false -- "$TAG"
+              if [ -z "$body" ]; then
+                gh release edit --draft=false --notes-file "$notes" -- "$TAG"
+              else
+                gh release edit --draft=false -- "$TAG"
+              fi
             fi
           else
-            gh release create --verify-tag --generate-notes -- "$TAG" dist/*
+            gh release create --verify-tag --notes-file "$notes" -- "$TAG" dist/*
           fi
