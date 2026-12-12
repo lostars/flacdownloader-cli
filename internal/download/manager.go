@@ -232,9 +232,6 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 	if ext != task.Format.Extension() {
 		warnings = append(warnings, "实际格式为 "+strings.ToUpper(strings.TrimPrefix(ext, "."))+"（所选 "+task.Format.Label+"）")
 	}
-	if d.quality != "" && state.Job != "" {
-		warnings = append(warnings, "站点队列报告音质 "+d.quality)
-	}
 	observer.Progress(Event{Phase: "写入元数据"})
 	tags := d.tags.WithTrack(task.Track)
 	var cover metadata.Cover

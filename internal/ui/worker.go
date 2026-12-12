@@ -404,7 +404,16 @@ func (m *Model) handleWorker(msg workerEvent) tea.Cmd {
 	if msg.err == nil {
 		track.state, track.skipped = completed, msg.result.Skipped
 		job.last = msg.result
-		job.last.Path = job.pathForDisplay(msg.result.Path)
+		if msg.result.Path != "" {
+			savedPath := msg.result.Path
+			if abs, err := filepath.Abs(savedPath); err == nil {
+				savedPath = abs
+			}
+			if track.task.Album != nil {
+				savedPath = filepath.Dir(savedPath)
+			}
+			job.last.Path = savedPath
+		}
 	} else {
 		var response *site.HTTPError
 		switch {

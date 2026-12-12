@@ -110,6 +110,7 @@ func TestPrepare(t *testing.T) {
 		challenged     bool
 	}{
 		{name: "rejected credential", response: `{"error":"challenge_failed"}`, status: 403, credential: true},
+		{name: "quota exhausted business error", response: `{"error":"quota_exceeded"}`, status: 403, credential: true},
 		{name: "unauthorized", response: `{}`, status: 401, credential: true},
 		{name: "forbidden", response: `<html>blocked</html>`, status: 403},
 		{name: "cloudflare", response: `<html>challenge</html>`, status: 403,
@@ -333,6 +334,90 @@ func TestPrepareWithByPassServerHandlesEmptyTokenAndRejectedUnexpiredGrant(t *te
 		permit, err := c.PrepareWithByPassServer(t.Context(), cfg)
 		if err != nil || permit.Token != "ok-permit" || permit.Grant != fresh || turnstileCalls.Load() != 1 {
 			t.Fatalf("permit=%+v err=%v turnstile=%d", permit, err, turnstileCalls.Load())
+		}
+	})
+
+	t.Run("remaining zero lazily triggers direct bypass refresh on next call", func(t *testing.T) {
+		initial := grant(testNow.Add(time.Hour))
+		fresh := grant(testNow.Add(2 * time.Hour))
+		var oldPrepareCalls, turnstileCalls atomic.Int32
+		c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.String() {
+			case "https://bypass.example/turnstile":
+				turnstileCalls.Add(1)
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"token":"cf-tok","user_agent":"ua"}`))}, nil
+			case mainURL + "/prepare":
+				payload := body(t, r)
+				if payload["renovar"] == true {
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"sp":%q}`, fresh)))}, nil
+				}
+				if payload["sp"] == initial {
+					oldPrepareCalls.Add(1)
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"t":"last-permit","quedan":0}`))}, nil
+				}
+				if payload["sp"] == fresh {
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"t":"fresh-permit","quedan":99}`))}, nil
+				}
+				t.Fatalf("unexpected sp %v", payload["sp"])
+				return nil, nil
+			default:
+				t.Fatalf("unexpected request %s", r.URL)
+				return nil, nil
+			}
+		})}, 0)
+		c.now = func() time.Time { return testNow }
+		cfg := config.Defaults()
+		cfg.FDSP = initial
+		cfg.CFBypassForScrapingServer = "https://bypass.example"
+
+		// Call 1 consumes the last quota (quedan=0) and succeeds.
+		p1, err := c.PrepareWithByPassServer(t.Context(), cfg)
+		if err != nil || p1.Token != "last-permit" || p1.Remaining == nil || *p1.Remaining != 0 || turnstileCalls.Load() != 0 {
+			t.Fatalf("first call = (%+v, %v), turnstile=%d", p1, err, turnstileCalls.Load())
+		}
+		// Call 2 skips calling /prepare with the exhausted grant and refreshes lazily via bypass.
+		p2, err := c.PrepareWithByPassServer(t.Context(), cfg)
+		if err != nil || p2.Token != "fresh-permit" || p2.Grant != fresh || p2.Remaining == nil || *p2.Remaining != 99 ||
+			oldPrepareCalls.Load() != 1 || turnstileCalls.Load() != 1 {
+			t.Fatalf("second call = (%+v, %v), oldPrepares=%d turnstile=%d", p2, err, oldPrepareCalls.Load(), turnstileCalls.Load())
+		}
+	})
+
+	t.Run("403 business error on prepare triggers bypass refresh", func(t *testing.T) {
+		exhausted := grant(testNow.Add(time.Hour))
+		fresh := grant(testNow.Add(2 * time.Hour))
+		var turnstileCalls atomic.Int32
+		c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.String() {
+			case "https://bypass.example/turnstile":
+				turnstileCalls.Add(1)
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"token":"cf-tok","user_agent":"ua"}`))}, nil
+			case mainURL + "/prepare":
+				payload := body(t, r)
+				if payload["renovar"] == true {
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"sp":%q}`, fresh)))}, nil
+				}
+				if payload["sp"] == exhausted {
+					return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(`{"error":"quota_exhausted"}`))}, nil
+				}
+				if payload["sp"] == fresh {
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"t":"fresh-permit","quedan":99}`))}, nil
+				}
+				t.Fatalf("unexpected sp %v", payload["sp"])
+				return nil, nil
+			default:
+				t.Fatalf("unexpected request %s", r.URL)
+				return nil, nil
+			}
+		})}, 0)
+		c.now = func() time.Time { return testNow }
+		cfg := config.Defaults()
+		cfg.FDSP = exhausted
+		cfg.CFBypassForScrapingServer = "https://bypass.example"
+
+		p, err := c.PrepareWithByPassServer(t.Context(), cfg)
+		if err != nil || p.Token != "fresh-permit" || p.Grant != fresh || turnstileCalls.Load() != 1 {
+			t.Fatalf("permit = (%+v, %v), turnstile=%d", p, err, turnstileCalls.Load())
 		}
 	})
 }

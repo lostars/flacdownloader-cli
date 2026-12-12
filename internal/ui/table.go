@@ -102,7 +102,7 @@ func (m *Model) buildCatalogTable() table {
 		rows := make([][]string, 0, len(m.albums))
 		for _, a := range m.albums {
 			count := max(a.TrackCount, len(a.Tracks))
-			rows = append(rows, []string{albumTitle(a), a.Artist, qualityLabel(a.BitDepth, a.SamplingRate, a.Hires, nil),
+			rows = append(rows, []string{albumTitle(a), a.Artist, qualityLabel(a.BitDepth, a.SamplingRate, a.Hires, a.Lossless),
 				positiveNumber(count), releaseYear(a)})
 		}
 		return newTable(m.width, columns, rows)

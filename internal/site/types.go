@@ -122,6 +122,7 @@ type Track struct {
 
 type Album struct {
 	ID           ID      `json:"id"`
+	Source       Source  `json:"source,omitempty"`
 	Title        string  `json:"title"`
 	Artist       string  `json:"artist"`
 	Version      string  `json:"version"`
@@ -133,6 +134,7 @@ type Album struct {
 	TrackCount   int     `json:"tracksCount"`
 	BitDepth     int     `json:"bitDepth"`
 	Hires        bool    `json:"hires"`
+	Lossless     *bool   `json:"lossless,omitempty"`
 	SamplingRate float64 `json:"samplingRate"`
 	Tracks       []Track
 }
@@ -156,6 +158,9 @@ func (f Format) Extension() string {
 }
 
 func (a Album) Formats() []Format {
+	if a.Source == Tidal {
+		return []Format{{"LOSSLESS", "FLAC CD"}}
+	}
 	formats := []Format{{"6", "FLAC CD"}, {"5", "MP3 320"}}
 	if a.Hires {
 		rate := a.SamplingRate

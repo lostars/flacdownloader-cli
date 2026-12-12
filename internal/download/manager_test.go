@@ -232,7 +232,7 @@ func TestDeezerQueueResumesWithoutNewGrant(t *testing.T) {
 			if rateLimited {
 				return jsonResponse(429, ""), nil
 			}
-			return jsonResponse(200, fmt.Sprintf(`{"status":"done","filename":"temp.flac","pretty_name":"Track.flac","size_bytes":%d}`, len(sample))), nil
+			return jsonResponse(200, fmt.Sprintf(`{"status":"done","filename":"temp.flac","pretty_name":"Track.flac","quality":"FLAC","size_bytes":%d}`, len(sample))), nil
 		case "/file/temp.flac":
 			if r.URL.Query().Get("name") != "Track.flac" {
 				t.Fatal(r.URL)
@@ -256,7 +256,7 @@ func TestDeezerQueueResumesWithoutNewGrant(t *testing.T) {
 	// Restarting the process uses a new client but the existing filesystem checkpoint.
 	m.Site = site.New(&http.Client{Transport: request}, 0)
 	got, err := m.Download(t.Context(), task, &listener{})
-	if err != nil || filepath.Base(got.Path) != "Track.flac" || submits != 1 || polls != 2 {
+	if err != nil || filepath.Base(got.Path) != "Track.flac" || submits != 1 || polls != 2 || got.Warning != "" {
 		t.Fatalf("got %+v, err %v, submits %d, polls %d", got, err, submits, polls)
 	}
 }

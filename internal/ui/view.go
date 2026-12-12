@@ -19,7 +19,7 @@ const reset = "\x1b[0m"
 
 const activeRowMarker = bold + cyan + "▶ " + reset
 
-var menuEntries = []string{"Qobuz 曲目", "TIDAL 曲目", "Deezer 曲目", "Qobuz 专辑", "站点榜单"}
+var menuEntries = []string{"Qobuz 曲目", "TIDAL 曲目", "Deezer 曲目", "Qobuz 专辑", "TIDAL 专辑", "站点榜单"}
 
 func safe(value string) string {
 	return strings.Map(func(r rune) rune {
@@ -104,7 +104,7 @@ func (m *Model) bodyView(active page, width, height int) []string {
 	case query:
 		label := m.source.String() + " 曲目"
 		if m.albumMode {
-			label = "Qobuz 专辑"
+			label = m.source.String() + " 专辑"
 		}
 		lines = append(lines, label+" · 搜索关键词或粘贴链接", m.inputView())
 		help = "Enter 搜索  ·  Esc 返回"
@@ -119,7 +119,11 @@ func (m *Model) bodyView(active page, width, height int) []string {
 		lines = append(lines, label)
 		help = listHelp(m.more)
 	case albums:
-		lines = append(lines, "Qobuz 专辑")
+		label := m.source.String() + " 专辑"
+		if m.source == "" {
+			label = "Qobuz 专辑"
+		}
+		lines = append(lines, label)
 		help = listHelp(m.more)
 	case albumTracks:
 		label := safe(albumTitle(m.album))
@@ -131,6 +135,9 @@ func (m *Model) bodyView(active page, width, height int) []string {
 			label = ansi.Truncate(label, max(0, width-ansi.StringWidth(suffix)), "…") + suffix
 		}
 		lines = append(lines, label)
+		if opts := formatSummary(m.albumOptions()); opts != "" {
+			lines = append(lines, dim+"可选音质："+opts+reset)
+		}
 		help = "空格 选曲  ·  a 全选或清空  ·  Enter 选音质  ·  Esc 返回"
 	case formats:
 		lines = append(lines, "音质")
@@ -210,6 +217,19 @@ func globalHelp(active page, width int) string {
 		return short
 	}
 	return ansi.Truncate(tiny, width, "")
+}
+
+func formatSummary(options []site.Format) string {
+	if len(options) == 0 {
+		return ""
+	}
+	labels := make([]string, 0, len(options))
+	for _, f := range options {
+		if label := strings.TrimSpace(safe(f.Label)); label != "" {
+			labels = append(labels, label)
+		}
+	}
+	return strings.Join(labels, " · ")
 }
 
 func listHelp(more bool) string {

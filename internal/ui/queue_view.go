@@ -263,7 +263,7 @@ func (j queueItem) details(width, height int) []string {
 		}
 		lines = append(lines, fmt.Sprintf("已保存 %d 首 · 跳过 %d 首", done-skipped, skipped))
 		if j.last.Path != "" {
-			lines = append(lines, safe(j.last.Path))
+			lines = append(lines, strings.Split(ansi.Hardwrap(safe(j.last.Path), width, true), "\n")...)
 		}
 		if j.last.Warning != "" {
 			lines = append(lines, yellow+safe(j.last.Warning)+reset)

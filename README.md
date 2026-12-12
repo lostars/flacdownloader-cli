@@ -1,6 +1,6 @@
 # Flac Downloader CLI
 
-面向终端的 Flac Downloader 客户端，使用 Go 和 Bubble Tea。支持 Qobuz 曲目与专辑、TIDAL 曲目、Deezer 成品队列及站点榜单。
+面向终端的 Flac Downloader 客户端，使用 Go 和 Bubble Tea。支持 Qobuz 曲目与专辑、TIDAL 曲目与专辑、Deezer 成品队列及站点榜单。
 
 ## 启动
 

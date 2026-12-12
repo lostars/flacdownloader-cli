@@ -2,6 +2,7 @@ package site
 
 import (
 	"errors"
+	"net/http"
 	"net/url"
 	"testing"
 )
@@ -88,16 +89,22 @@ func TestResolve(t *testing.T) {
 }
 
 func TestFormats(t *testing.T) {
-	t.Run("Qobuz formats", func(t *testing.T) {
+	t.Run("Qobuz formats cached", func(t *testing.T) {
 		location := "https://open.qobuz.com/track/42"
 		p := withQuery(mainURL+"/api/qobuz/formats", url.Values{"url": {location}, "bd": {"24"}, "sr": {"192"}})
 		c := script(t, exchange{method: "GET", address: p, reply: `{"formats":[{"id":27,"label":"Hi-Res"},{"id":5,"label":"MP3 320"}]}`})
-		got, err := c.Formats(t.Context(), Track{Source: Qobuz, URL: location, BitDepth: 24, SamplingRate: 192})
+		track := Track{Source: Qobuz, URL: location, BitDepth: 24, SamplingRate: 192}
+		got, err := c.Formats(t.Context(), track)
 		if err != nil || len(got) != 2 || got[0].Extension() != ".flac" || got[1].Extension() != ".mp3" {
 			t.Fatalf("%+v %v", got, err)
 		}
+		// Second call hits the in-memory cache without making another HTTP request.
+		cached, err := c.Formats(t.Context(), track)
+		if err != nil || len(cached) != 2 || cached[0].ID != "27" {
+			t.Fatalf("cached = %+v, err = %v", cached, err)
+		}
 	})
-	t.Run("TIDAL formats", func(t *testing.T) {
+	t.Run("TIDAL formats cached", func(t *testing.T) {
 		lossless := false
 		c := script(t,
 			exchange{method: "GET", address: mainURL + "/api/tidal/formats", reply: `{"formats":[{"id":"LOSSLESS","label":"FLAC"}]}`},
@@ -105,6 +112,11 @@ func TestFormats(t *testing.T) {
 		got, err := c.Formats(t.Context(), Track{Source: Tidal})
 		if err != nil || len(got) != 1 || got[0].ID != "LOSSLESS" {
 			t.Fatalf("%+v %v", got, err)
+		}
+		// Second lossless TIDAL query reuses cached formats with zero extra requests.
+		cached, err := c.Formats(t.Context(), Track{Source: Tidal, ID: "other"})
+		if err != nil || len(cached) != 1 || cached[0].ID != "LOSSLESS" {
+			t.Fatalf("cached = %+v, err = %v", cached, err)
 		}
 		_, err = c.Formats(t.Context(), Track{Source: Tidal, Lossless: &lossless})
 		var h *HTTPError
@@ -132,6 +144,89 @@ func TestAlbum(t *testing.T) {
 	got, err := c.Album(t.Context(), "ab")
 	if err != nil || len(got.Tracks) != 2 || got.Tracks[0].ID != "1" || got.Tracks[0].DiscTotal != 2 || got.Tracks[1].AlbumArtist != "Artist" || got.Tracks[1].URL == "" {
 		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+func TestSearchTidalAlbumsAndKeyRefresh(t *testing.T) {
+	searchURL := withQuery(tidalAPIURL+"/search/albums", url.Values{
+		"countryCode": {"US"}, "limit": {"24"}, "offset": {"0"}, "query": {"Queen"},
+	})
+	c := script(t,
+		exchange{method: "GET", address: mainURL + "/api/tidal/keys",
+			reply: `{"token":"tok1","countryCode":"US","expiresAt":4102444800000}`},
+		exchange{method: "GET", address: searchURL, status: 401, check: func(r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer tok1" {
+				t.Fatalf("auth = %q", r.Header.Get("Authorization"))
+			}
+		}},
+		exchange{method: "GET", address: mainURL + "/api/tidal/keys",
+			reply: `{"token":"tok2","countryCode":"US","expiresAt":4102444800000}`},
+		exchange{method: "GET", address: searchURL, check: func(r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer tok2" {
+				t.Fatalf("auth = %q", r.Header.Get("Authorization"))
+			}
+		}, reply: `{"totalNumberOfItems":30,"items":[{"id":534099001,"title":"The Platinum Collection","releaseDate":"2001-09-18","numberOfTracks":51,"numberOfVolumes":3,"upc":"602527724171","cover":"8e6261c8-e4c2-4637-8432-66444a8eb10c","audioQuality":"LOSSLESS","mediaMetadata":{"tags":["LOSSLESS","HIRES_LOSSLESS"]},"artists":[{"id":8992,"name":"Queen"}]}]}`},
+	)
+	got, err := c.SearchTidalAlbums(t.Context(), "Queen", 0)
+	if err != nil || !got.HasMore || len(got.Albums) != 1 {
+		t.Fatalf("got = %+v, err = %v", got, err)
+	}
+	album := got.Albums[0]
+	if album.Source != Tidal || album.ID != "534099001" || album.Artist != "Queen" || album.Year != "2001" ||
+		album.TrackCount != 51 || album.DiscCount != 3 || !album.Hires || album.Lossless == nil || !*album.Lossless ||
+		album.Cover != "https://resources.tidal.com/images/8e6261c8/e4c2/4637/8432/66444a8eb10c/640x640.jpg" {
+		t.Fatalf("unexpected tidal album: %+v", album)
+	}
+}
+
+func TestTidalAlbumDetailAndMultiPageTracks(t *testing.T) {
+	albumURL := withQuery(tidalAPIURL+"/albums/534099001", url.Values{"countryCode": {"US"}})
+	tracksPage1 := withQuery(tidalAPIURL+"/albums/534099001/tracks", url.Values{"countryCode": {"US"}, "limit": {"50"}, "offset": {"0"}})
+	tracksPage2 := withQuery(tidalAPIURL+"/albums/534099001/tracks", url.Values{"countryCode": {"US"}, "limit": {"50"}, "offset": {"1"}})
+	c := script(t,
+		exchange{method: "GET", address: mainURL + "/api/tidal/keys",
+			reply: `{"token":"tok","countryCode":"US","expiresAt":4102444800000}`},
+		exchange{method: "GET", address: albumURL,
+			reply: `{"id":534099001,"title":"The Platinum Collection","releaseDate":"2001-09-18","copyright":"(P) 2000 Queen","upc":"602527724171","numberOfVolumes":2,"numberOfTracks":2,"cover":"8e6261c8-e4c2-4637-8432-66444a8eb10c","artists":[{"id":8992,"name":"Queen"}]}`},
+		exchange{method: "GET", address: tracksPage1,
+			reply: `{"totalNumberOfItems":2,"items":[{"id":2,"title":"Track D2","duration":200,"trackNumber":1,"volumeNumber":2,"isrc":"ISRC2","audioQuality":"LOSSLESS","mediaMetadata":{"tags":["LOSSLESS"]},"artists":[{"id":8992,"name":"Queen"}]}]}`},
+		exchange{method: "GET", address: tracksPage2,
+			reply: `{"totalNumberOfItems":2,"items":[{"id":1,"title":"Track D1","duration":355,"trackNumber":1,"volumeNumber":1,"isrc":"ISRC1","audioQuality":"LOSSLESS","mediaMetadata":{"tags":["LOSSLESS","HIRES_LOSSLESS"]},"artists":[{"id":8992,"name":"Queen"}]}]}`},
+	)
+	got, err := c.TidalAlbum(t.Context(), "534099001")
+	if err != nil || got.Source != Tidal || len(got.Tracks) != 2 {
+		t.Fatalf("got = %+v, err = %v", got, err)
+	}
+	if got.Tracks[0].ID != "1" || got.Tracks[1].ID != "2" {
+		t.Fatalf("tracks not sorted by disc/track: %+v", got.Tracks)
+	}
+	t0 := got.Tracks[0]
+	if t0.Source != Tidal || t0.URL != "https://tidal.com/browse/track/1" || t0.Album != "The Platinum Collection" ||
+		t0.AlbumArtist != "Queen" || t0.DiscTotal != 2 || t0.TrackTotal != 1 || t0.Barcode != "602527724171" ||
+		t0.Copyright != "(P) 2000 Queen" || t0.DurationMS != 355000 || !t0.Hires || t0.Cover == "" {
+		t.Fatalf("unexpected enriched tidal track: %+v", t0)
+	}
+}
+
+func TestTidalAlbumID(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  ID
+	}{
+		{"534099001", "534099001"},
+		{"https://tidal.com/album/534099001", "534099001"},
+		{"https://tidal.com/browse/album/534099001", "534099001"},
+		{"https://listen.tidal.com/album/534099001/u", "534099001"},
+	} {
+		got, err := TidalAlbumID(tc.input)
+		if err != nil || got != tc.want {
+			t.Errorf("TidalAlbumID(%q) = (%q, %v), want %q", tc.input, got, err, tc.want)
+		}
+	}
+	for _, invalid := range []string{"", "not-a-number", "https://open.qobuz.com/album/abc", "https://tidal.com/track/534099001"} {
+		if got, err := TidalAlbumID(invalid); err == nil {
+			t.Errorf("TidalAlbumID(%q) unexpectedly accepted %q", invalid, got)
+		}
 	}
 }
 

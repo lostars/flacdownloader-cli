@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type Availability struct {
@@ -192,6 +194,22 @@ func (c *Client) Resolve(ctx context.Context, source Source, location string) (T
 	return out, nil
 }
 
+const maxFormatCacheEntries = 256
+
+func formatCacheKey(track Track) string {
+	switch track.Source {
+	case Qobuz:
+		return fmt.Sprintf("qobuz:%s:%d:%g", track.URL, track.BitDepth, track.SamplingRate)
+	case Tidal:
+		if track.Lossless != nil && !*track.Lossless {
+			return "tidal:aac"
+		}
+		return "tidal:lossless"
+	default:
+		return ""
+	}
+}
+
 func (c *Client) Formats(ctx context.Context, track Track) ([]Format, error) {
 	var q url.Values
 	switch track.Source {
@@ -212,6 +230,15 @@ func (c *Client) Formats(ctx context.Context, track Track) ([]Format, error) {
 	default:
 		return nil, errors.New("无法识别音乐来源")
 	}
+	cacheKey := formatCacheKey(track)
+	if cacheKey != "" {
+		c.mu.Lock()
+		cached, ok := c.formatCache[cacheKey]
+		c.mu.Unlock()
+		if ok {
+			return slices.Clone(cached), nil
+		}
+	}
 	path := "/api/" + string(track.Source) + "/formats"
 	var out struct{ Formats []Format }
 	if err := c.json(ctx, mainURL, http.MethodGet, path, path, q, "", nil, &out); err != nil {
@@ -226,6 +253,17 @@ func (c *Client) Formats(ctx context.Context, track Track) ([]Format, error) {
 	if len(supported) == 0 {
 		return nil, errors.New("此曲没有可保存的 FLAC 或 MP3 格式")
 	}
+	if cacheKey != "" {
+		c.mu.Lock()
+		if c.formatCache == nil {
+			c.formatCache = make(map[string][]Format)
+		}
+		if len(c.formatCache) >= maxFormatCacheEntries {
+			clear(c.formatCache)
+		}
+		c.formatCache[cacheKey] = slices.Clone(supported)
+		c.mu.Unlock()
+	}
 	return supported, nil
 }
 
@@ -234,6 +272,9 @@ func (c *Client) SearchAlbums(ctx context.Context, query string, offset int) (Al
 	const path = "/api/qobuz/albums/search"
 	q := url.Values{"q": {query}, "offset": {strconv.Itoa(offset)}}
 	err := c.json(ctx, mainURL, http.MethodGet, path, path, q, "", nil, &out)
+	for i := range out.Albums {
+		out.Albums[i].Source = Qobuz
+	}
 	return out, err
 }
 
@@ -276,8 +317,311 @@ func (c *Client) Album(ctx context.Context, id ID) (Album, error) {
 		}
 		return a.TrackNumber < b.TrackNumber
 	})
+	out.Album.Source = Qobuz
 	out.Album.Tracks = out.Tracks
 	return out.Album, nil
+}
+
+const (
+	tidalAlbumSearchLimit = 24
+	tidalAlbumTrackLimit  = 50
+	tidalAlbumTrackPages  = 20
+)
+
+func (c *Client) tidalKeys(ctx context.Context, forceRefresh bool) (string, string, error) {
+	if !forceRefresh {
+		c.mu.Lock()
+		token, country, expiry := c.tidalToken, c.tidalCountry, c.tidalExpiry
+		c.mu.Unlock()
+		if token != "" && c.now().Add(30*time.Second).Before(expiry) {
+			return token, country, nil
+		}
+	}
+	var out struct {
+		Token       string `json:"token"`
+		CountryCode string `json:"countryCode"`
+		ExpiresAt   int64  `json:"expiresAt"`
+	}
+	const path = "/api/tidal/keys"
+	if err := c.json(ctx, mainURL, http.MethodGet, path, path, nil, "", nil, &out); err != nil {
+		return "", "", err
+	}
+	if out.Token == "" {
+		return "", "", errors.New("站点未返回 TIDAL 访问令牌")
+	}
+	country := out.CountryCode
+	if country == "" {
+		country = "US"
+	}
+	expiry := c.now().Add(3 * time.Hour)
+	if out.ExpiresAt > 0 {
+		expiry = time.UnixMilli(out.ExpiresAt)
+	}
+	c.mu.Lock()
+	c.tidalToken, c.tidalCountry, c.tidalExpiry = out.Token, country, expiry
+	c.mu.Unlock()
+	return out.Token, country, nil
+}
+
+func (c *Client) tidalAPI(ctx context.Context, endpoint, route string, params url.Values, output any) error {
+	for attempt := range 2 {
+		token, country, err := c.tidalKeys(ctx, attempt > 0)
+		if err != nil {
+			return err
+		}
+		q := make(url.Values, len(params)+1)
+		for k, v := range params {
+			q[k] = v
+		}
+		q.Set("countryCode", country)
+		err = c.json(ctx, tidalAPIURL, http.MethodGet, endpoint, route, q, "", nil, output,
+			map[string]string{"Authorization": "Bearer " + token})
+		if err == nil {
+			return nil
+		}
+		var h *HTTPError
+		if attempt == 0 && errors.As(err, &h) && h.Status == http.StatusUnauthorized {
+			continue
+		}
+		return err
+	}
+	return nil
+}
+
+type tidalArtist struct {
+	ID   ID     `json:"id"`
+	Name string `json:"name"`
+}
+
+type tidalMediaMetadata struct {
+	Tags []string `json:"tags"`
+}
+
+type tidalAlbumRaw struct {
+	ID              ID                 `json:"id"`
+	Title           string             `json:"title"`
+	Version         string             `json:"version"`
+	Cover           string             `json:"cover"`
+	ReleaseDate     string             `json:"releaseDate"`
+	StreamStartDate string             `json:"streamStartDate"`
+	UPC             string             `json:"upc"`
+	Copyright       string             `json:"copyright"`
+	NumberOfVolumes int                `json:"numberOfVolumes"`
+	NumberOfTracks  int                `json:"numberOfTracks"`
+	AudioQuality    string             `json:"audioQuality"`
+	MediaMetadata   tidalMediaMetadata `json:"mediaMetadata"`
+	Artist          tidalArtist        `json:"artist"`
+	Artists         []tidalArtist      `json:"artists"`
+}
+
+type tidalTrackRaw struct {
+	ID              ID                 `json:"id"`
+	Title           string             `json:"title"`
+	Version         string             `json:"version"`
+	Duration        int                `json:"duration"`
+	TrackNumber     int                `json:"trackNumber"`
+	VolumeNumber    int                `json:"volumeNumber"`
+	Copyright       string             `json:"copyright"`
+	ISRC            string             `json:"isrc"`
+	Explicit        bool               `json:"explicit"`
+	StreamStartDate string             `json:"streamStartDate"`
+	AudioQuality    string             `json:"audioQuality"`
+	MediaMetadata   tidalMediaMetadata `json:"mediaMetadata"`
+	Artist          tidalArtist        `json:"artist"`
+	Artists         []tidalArtist      `json:"artists"`
+	Album           struct {
+		ID          ID     `json:"id"`
+		Title       string `json:"title"`
+		Cover       string `json:"cover"`
+		ReleaseDate string `json:"releaseDate"`
+	} `json:"album"`
+}
+
+func tidalCoverURL(cover string) string {
+	cover = strings.TrimSpace(cover)
+	if cover == "" {
+		return ""
+	}
+	if strings.HasPrefix(cover, "https://") {
+		return cover
+	}
+	return "https://resources.tidal.com/images/" + strings.ReplaceAll(cover, "-", "/") + "/640x640.jpg"
+}
+
+func tidalArtistNames(artists []tidalArtist, primary tidalArtist) []string {
+	var names []string
+	for _, a := range artists {
+		if name := strings.TrimSpace(a.Name); name != "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		if name := strings.TrimSpace(primary.Name); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func datePrefix(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) >= 10 {
+		return value[:10]
+	}
+	return value
+}
+
+func tidalQualityFlags(audioQuality string, tags []string) (hires bool, lossless *bool) {
+	hires = slices.Contains(tags, "HIRES_LOSSLESS")
+	isLossless := hires || slices.Contains(tags, "LOSSLESS") || strings.EqualFold(audioQuality, "LOSSLESS")
+	return hires, &isLossless
+}
+
+func (r tidalAlbumRaw) album() Album {
+	date := first(datePrefix(r.ReleaseDate), datePrefix(r.StreamStartDate))
+	var year ID
+	if len(date) >= 4 {
+		year = ID(date[:4])
+	}
+	hires, lossless := tidalQualityFlags(r.AudioQuality, r.MediaMetadata.Tags)
+	return Album{
+		ID:         r.ID,
+		Source:     Tidal,
+		Title:      r.Title,
+		Artist:     strings.Join(tidalArtistNames(r.Artists, r.Artist), ", "),
+		Version:    r.Version,
+		Cover:      tidalCoverURL(r.Cover),
+		Date:       date,
+		Year:       year,
+		UPC:        r.UPC,
+		DiscCount:  r.NumberOfVolumes,
+		TrackCount: r.NumberOfTracks,
+		Hires:      hires,
+		Lossless:   lossless,
+	}
+}
+
+func (r tidalTrackRaw) track(album Album, albumCopyright string) Track {
+	artists := tidalArtistNames(r.Artists, r.Artist)
+	hires, lossless := tidalQualityFlags(r.AudioQuality, r.MediaMetadata.Tags)
+	date := first(datePrefix(r.StreamStartDate), datePrefix(r.Album.ReleaseDate), album.Date)
+	t := Track{
+		ID:          r.ID,
+		Source:      Tidal,
+		Title:       r.Title,
+		Artist:      strings.Join(artists, ", "),
+		Artists:     Artists(artists),
+		Album:       first(r.Album.Title, album.Title),
+		AlbumArtist: album.Artist,
+		Version:     r.Version,
+		Cover:       first(tidalCoverURL(r.Album.Cover), album.Cover),
+		Date:        date,
+		ReleaseDate: date,
+		ISRC:        r.ISRC,
+		Barcode:     album.UPC,
+		Copyright:   first(r.Copyright, albumCopyright),
+		DurationMS:  r.Duration * 1000,
+		TrackNumber: r.TrackNumber,
+		DiscNumber:  r.VolumeNumber,
+		Hires:       hires,
+		Explicit:    r.Explicit,
+		Lossless:    lossless,
+	}
+	t.setSource(Tidal)
+	return t
+}
+
+func (c *Client) SearchTidalAlbums(ctx context.Context, query string, offset int) (Albums, error) {
+	var raw struct {
+		Items              []tidalAlbumRaw `json:"items"`
+		TotalNumberOfItems int             `json:"totalNumberOfItems"`
+	}
+	q := url.Values{
+		"query":  {query},
+		"limit":  {strconv.Itoa(tidalAlbumSearchLimit)},
+		"offset": {strconv.Itoa(offset)},
+	}
+	if err := c.tidalAPI(ctx, "TIDAL /search/albums", "/search/albums", q, &raw); err != nil {
+		return Albums{}, err
+	}
+	out := Albums{
+		Albums:  make([]Album, 0, len(raw.Items)),
+		HasMore: len(raw.Items) > 0 && offset+len(raw.Items) < raw.TotalNumberOfItems,
+	}
+	for _, item := range raw.Items {
+		if item.ID == "" {
+			continue
+		}
+		out.Albums = append(out.Albums, item.album())
+	}
+	return out, nil
+}
+
+func (c *Client) TidalAlbum(ctx context.Context, id ID) (Album, error) {
+	var rawAlbum tidalAlbumRaw
+	albumPath := "/albums/" + url.PathEscape(string(id))
+	if err := c.tidalAPI(ctx, "TIDAL /albums/{id}", albumPath, nil, &rawAlbum); err != nil {
+		return Album{}, err
+	}
+	album := rawAlbum.album()
+	if album.ID == "" {
+		album.ID = id
+	}
+	var tracks []Track
+	offset := 0
+	for range tidalAlbumTrackPages {
+		var page struct {
+			Items              []tidalTrackRaw `json:"items"`
+			TotalNumberOfItems int             `json:"totalNumberOfItems"`
+		}
+		q := url.Values{
+			"limit":  {strconv.Itoa(tidalAlbumTrackLimit)},
+			"offset": {strconv.Itoa(offset)},
+		}
+		if err := c.tidalAPI(ctx, "TIDAL /albums/{id}/tracks", albumPath+"/tracks", q, &page); err != nil {
+			return Album{}, err
+		}
+		if len(page.Items) == 0 {
+			break
+		}
+		for _, item := range page.Items {
+			if item.ID == "" {
+				continue
+			}
+			tracks = append(tracks, item.track(album, rawAlbum.Copyright))
+		}
+		offset += len(page.Items)
+		if offset >= page.TotalNumberOfItems {
+			break
+		}
+	}
+	if album.Title == "" || len(tracks) == 0 {
+		return Album{}, errors.New("站点未返回专辑曲目")
+	}
+	discTotal := max(1, album.DiscCount)
+	discCounts := make(map[int]int)
+	for _, t := range tracks {
+		disc := max(1, t.DiscNumber)
+		discTotal = max(discTotal, disc, t.DiscTotal)
+		discCounts[disc]++
+	}
+	for i := range tracks {
+		t := &tracks[i]
+		disc := max(1, t.DiscNumber)
+		t.DiscTotal = discTotal
+		if t.TrackTotal == 0 {
+			t.TrackTotal = discCounts[disc]
+		}
+	}
+	sort.SliceStable(tracks, func(i, j int) bool {
+		a, b := tracks[i], tracks[j]
+		if max(1, a.DiscNumber) != max(1, b.DiscNumber) {
+			return max(1, a.DiscNumber) < max(1, b.DiscNumber)
+		}
+		return a.TrackNumber < b.TrackNumber
+	})
+	album.Tracks = tracks
+	return album, nil
 }
 
 func (c *Client) Top(ctx context.Context) ([]Track, error) {
@@ -337,4 +681,26 @@ func AlbumID(input string) (ID, error) {
 		}
 	}
 	return "", fmt.Errorf("请输入 Qobuz 专辑链接")
+}
+
+func TidalAlbumID(input string) (ID, error) {
+	if !strings.Contains(input, "://") && input != "" && !strings.ContainsAny(input, "/?# \t") {
+		if _, err := strconv.ParseUint(input, 10, 64); err == nil {
+			return ID(input), nil
+		}
+		return "", fmt.Errorf("请输入 TIDAL 专辑链接")
+	}
+	u, err := url.Parse(input)
+	if err == nil && SourceForURL(input) == Tidal {
+		segments := strings.Split(strings.Trim(u.Path, "/"), "/")
+		for i := 0; i < len(segments)-1; i++ {
+			if segments[i] == "album" {
+				id := segments[i+1]
+				if _, err := strconv.ParseUint(id, 10, 64); err == nil {
+					return ID(id), nil
+				}
+			}
+		}
+	}
+	return "", fmt.Errorf("请输入 TIDAL 专辑链接")
 }

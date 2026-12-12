@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	mainURL   = "https://flacdownloader.com"
-	filesURL  = "https://dl.flacdownloader.com"
-	deezerURL = "https://api.deezer.com"
+	mainURL     = "https://flacdownloader.com"
+	filesURL    = "https://dl.flacdownloader.com"
+	deezerURL   = "https://api.deezer.com"
+	tidalAPIURL = "https://api.tidal.com/v1"
 )
 
 var (
@@ -83,9 +84,13 @@ type Client struct {
 	wait          func(context.Context, time.Duration) error
 	mu            sync.Mutex
 	budgets       map[string]budget
+	formatCache   map[string][]Format
 	prepareGate   chan struct{}
 	grant         string
 	rejectedGrant string
+	tidalToken    string
+	tidalCountry  string
+	tidalExpiry   time.Time
 }
 
 func New(httpClient *http.Client, interval time.Duration) *Client {
@@ -110,14 +115,16 @@ func NewWithDownloadLimits(httpClient *http.Client, interval time.Duration, site
 		initial := via[0]
 		if !strings.EqualFold(req.URL.Host, initial.URL.Host) &&
 			(initial.Method != http.MethodGet || initial.Header.Get("X-DL-Token") != "" ||
-				initial.URL.Hostname() == "flacdownloader.com" || initial.URL.Hostname() == "api.deezer.com") {
+				initial.Header.Get("Authorization") != "" ||
+				initial.URL.Hostname() == "flacdownloader.com" || initial.URL.Hostname() == "api.deezer.com" ||
+				initial.URL.Hostname() == "api.tidal.com") {
 			return http.ErrUseLastResponse
 		}
 		req.Header.Del("Referer")
 		return nil
 	}
 	c := &Client{http: &client, interval: interval, now: time.Now, wait: sleep,
-		budgets: make(map[string]budget), prepareGate: make(chan struct{}, 1)}
+		budgets: make(map[string]budget), formatCache: make(map[string][]Format), prepareGate: make(chan struct{}, 1)}
 	audio := client
 	base := client.Transport
 	if base == nil {
@@ -385,7 +392,7 @@ func (c *Client) Prepare(ctx context.Context, grant string) (Permit, error) {
 	err = c.json(ctx, mainURL, http.MethodPost, "/prepare", "/prepare", nil, "",
 		map[string]string{"sp": strings.TrimSpace(grant)}, &out)
 	if err != nil {
-		return Permit{}, protectedError(err)
+		return Permit{}, prepareError(err)
 	}
 	if out.Token == "" {
 		return Permit{}, errors.New("站点未返回下载令牌")
@@ -394,24 +401,38 @@ func (c *Client) Prepare(ctx context.Context, grant string) (Permit, error) {
 	return out, nil
 }
 
+func prepareError(err error) error {
+	err = protectedError(err)
+	if errors.Is(err, ErrCredential) {
+		return err
+	}
+	var h *HTTPError
+	if errors.As(err, &h) && h.Status == http.StatusForbidden && !h.Challenged && h.Code != "" {
+		return fmt.Errorf("%w（%w）", ErrCredential, err)
+	}
+	return err
+}
+
 func (c *Client) SetGrant(grant string) {
+	trimmed := strings.TrimSpace(grant)
 	c.mu.Lock()
 	c.grant = grant
-	if c.rejectedGrant == grant {
+	if strings.TrimSpace(c.rejectedGrant) == trimmed {
 		c.rejectedGrant = ""
 	}
 	c.mu.Unlock()
 }
 
 func (c *Client) invalidateGrant(grant string) {
-	if grant == "" {
+	trimmed := strings.TrimSpace(grant)
+	if trimmed == "" {
 		return
 	}
 	c.mu.Lock()
-	if c.grant == grant {
+	if strings.TrimSpace(c.grant) == trimmed {
 		c.grant = ""
 	}
-	c.rejectedGrant = grant
+	c.rejectedGrant = trimmed
 	c.mu.Unlock()
 }
 
@@ -419,12 +440,12 @@ func (c *Client) selectGrant(fallback string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	if c.grant != "" && c.grant != c.rejectedGrant {
+	if trimmed := strings.TrimSpace(c.grant); trimmed != "" && trimmed != c.rejectedGrant {
 		if exp, err := config.Expiry(c.grant); err == nil && exp.After(now) {
 			return c.grant
 		}
 	}
-	if fallback != "" && fallback != c.rejectedGrant {
+	if trimmed := strings.TrimSpace(fallback); trimmed != "" && trimmed != c.rejectedGrant {
 		if exp, err := config.Expiry(fallback); err == nil && exp.After(now) {
 			return fallback
 		}
@@ -497,6 +518,12 @@ func (c *Client) PrepareWithByPassServer(ctx context.Context, cfg config.Config)
 	}
 
 	permit, err := c.Prepare(ctx, grant)
+	if err == nil {
+		if permit.Remaining != nil && *permit.Remaining <= 0 {
+			c.invalidateGrant(grant)
+		}
+		return permit, nil
+	}
 	if errors.Is(err, ErrCredential) {
 		c.invalidateGrant(grant)
 		if !refreshed {
@@ -506,7 +533,9 @@ func (c *Client) PrepareWithByPassServer(ctx context.Context, cfg config.Config)
 				return Permit{}, refreshErr
 			}
 			permit, err = c.Prepare(ctx, grant)
-			if errors.Is(err, ErrCredential) {
+			if err == nil && permit.Remaining != nil && *permit.Remaining <= 0 {
+				c.invalidateGrant(grant)
+			} else if errors.Is(err, ErrCredential) {
 				c.invalidateGrant(grant)
 			}
 		}

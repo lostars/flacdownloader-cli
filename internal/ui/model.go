@@ -67,12 +67,13 @@ type Model struct {
 	queryText  string
 	offset     int
 	more       bool
-	tracks     []site.Track
-	albums     []site.Album
-	album      site.Album
-	selected   map[int]bool
-	candidates []site.Track
-	formats    []site.Format
+	tracks       []site.Track
+	albums       []site.Album
+	album        site.Album
+	albumFormats []site.Format
+	selected     map[int]bool
+	candidates   []site.Track
+	formats      []site.Format
 
 	covers   *download.CoverCache
 	queue    downloadQueue
@@ -390,9 +391,9 @@ func (m *Model) enter() tea.Cmd {
 	case menu:
 		m.note, m.status = "", ""
 		switch m.cursor {
-		case 0, 1, 2, 3:
-			m.source = []site.Source{site.Qobuz, site.Tidal, site.Deezer, site.Qobuz}[m.cursor]
-			m.albumMode, m.topMode = m.cursor == 3, false
+		case 0, 1, 2, 3, 4:
+			m.source = []site.Source{site.Qobuz, site.Tidal, site.Deezer, site.Qobuz, site.Tidal}[m.cursor]
+			m.albumMode, m.topMode = m.cursor == 3 || m.cursor == 4, false
 			m.page, m.input = query, textInput{}
 			source := m.source
 			if source != site.Deezer {
@@ -403,7 +404,7 @@ func (m *Model) enter() tea.Cmd {
 					return sourceStatus{source, status}
 				}
 			}
-		case 4:
+		case 5:
 			m.albumMode, m.topMode, m.more = false, true, false
 			return m.load(menu, func(ctx context.Context) loaded {
 				results, err := m.client.Top(ctx)
@@ -417,10 +418,15 @@ func (m *Model) enter() tea.Cmd {
 		}
 	case albums:
 		if m.cursor < len(m.albums) {
-			id := m.albums[m.cursor].ID
+			item := m.albums[m.cursor]
+			source := item.Source
+			if source == "" {
+				source = m.source
+			}
+			id := item.ID
 			return m.load(albums, func(ctx context.Context) loaded {
-				album, err := m.client.Album(ctx, id)
-				return loaded{dest: albumTracks, album: album, err: err}
+				album, opts, err := m.fetchAlbum(ctx, source, id)
+				return loaded{dest: albumTracks, album: album, formats: opts, err: err}
 			})
 		}
 	case albumTracks:
@@ -434,7 +440,29 @@ func (m *Model) enter() tea.Cmd {
 			m.status = "请至少选择一首曲目"
 			return nil
 		}
-		m.formats, m.formatBack, m.formatCursor = m.album.Formats(), albumTracks, m.cursor
+		m.formatBack, m.formatCursor = albumTracks, m.cursor
+		if m.album.Source == site.Tidal {
+			sample := m.candidates[0]
+			hasLossless := false
+			for _, t := range m.candidates {
+				if t.Lossless == nil || *t.Lossless {
+					sample = t
+					hasLossless = true
+					break
+				}
+			}
+			if hasLossless && len(m.albumFormats) > 0 {
+				m.formats = m.albumFormats
+				m.page, m.cursor = formats, 0
+				return nil
+			}
+			candidates := append([]site.Track(nil), m.candidates...)
+			return m.load(albumTracks, func(ctx context.Context) loaded {
+				options, err := m.client.Formats(ctx, sample)
+				return loaded{dest: formats, formats: options, tracks: candidates, err: err}
+			})
+		}
+		m.formats = m.albumOptions()
 		m.page, m.cursor = formats, 0
 	case formats:
 		if m.cursor < len(m.formats) && len(m.candidates) != 0 {
@@ -507,20 +535,70 @@ func (m *Model) itemCount() int {
 	}
 }
 
+func (m *Model) albumOptions() []site.Format {
+	if len(m.albumFormats) > 0 {
+		return m.albumFormats
+	}
+	if m.album.Source == site.Tidal {
+		return nil
+	}
+	return m.album.Formats()
+}
+
+func (m *Model) fetchAlbum(ctx context.Context, source site.Source, id site.ID) (site.Album, []site.Format, error) {
+	if source == site.Tidal {
+		album, err := m.client.TidalAlbum(ctx, id)
+		if err != nil {
+			return site.Album{}, nil, err
+		}
+		var opts []site.Format
+		for _, t := range album.Tracks {
+			if t.Lossless == nil || *t.Lossless {
+				if fetched, err := m.client.Formats(ctx, t); err == nil {
+					opts = fetched
+				}
+				break
+			}
+		}
+		return album, opts, nil
+	}
+	album, err := m.client.Album(ctx, id)
+	if err != nil {
+		return site.Album{}, nil, err
+	}
+	return album, album.Formats(), nil
+}
+
 func (m *Model) search(appendPage bool) tea.Cmd {
 	q, offset, source, albumsOnly := m.queryText, m.offset, m.source, m.albumMode
 	previous := m.page
 	return m.load(previous, func(ctx context.Context) loaded {
 		if albumsOnly {
 			if strings.Contains(q, "://") {
-				id, err := site.AlbumID(q)
+				targetSource := source
+				if detected := site.SourceForURL(q); detected == site.Qobuz || detected == site.Tidal {
+					targetSource = detected
+				}
+				var id site.ID
+				var err error
+				if targetSource == site.Tidal {
+					id, err = site.TidalAlbumID(q)
+				} else {
+					id, err = site.AlbumID(q)
+				}
 				if err != nil {
 					return loaded{err: err}
 				}
-				album, err := m.client.Album(ctx, id)
-				return loaded{dest: albumTracks, album: album, err: err}
+				album, opts, err := m.fetchAlbum(ctx, targetSource, id)
+				return loaded{dest: albumTracks, album: album, formats: opts, err: err}
 			}
-			result, err := m.client.SearchAlbums(ctx, q, offset)
+			var result site.Albums
+			var err error
+			if source == site.Tidal {
+				result, err = m.client.SearchTidalAlbums(ctx, q, offset)
+			} else {
+				result, err = m.client.SearchAlbums(ctx, q, offset)
+			}
 			return loaded{dest: albums, albums: result.Albums, err: err, more: result.HasMore, advance: len(result.Albums), appendPage: appendPage}
 		}
 		if strings.Contains(q, "://") {
@@ -589,6 +667,7 @@ func (m *Model) finishLoad(msg loaded) tea.Cmd {
 		m.catalogRev++
 	case albumTracks:
 		m.album = msg.album
+		m.albumFormats = msg.formats
 		m.selected = make(map[int]bool, len(m.album.Tracks))
 		for i := range m.album.Tracks {
 			m.selected[i] = true

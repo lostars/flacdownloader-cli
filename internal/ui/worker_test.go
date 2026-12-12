@@ -195,6 +195,7 @@ func TestProxyFallbackFreesSourceSchedulingSlot(t *testing.T) {
 
 func TestAlbumFileConfirmationStaysOnSelectedTrack(t *testing.T) {
 	m := testModel(t, config.Defaults())
+	m.width = 200
 	m.queue = downloadQueue{
 		items: []queueItem{{tracks: []queueTrack{{state: downloading}, {state: downloading}, {state: downloading}}}},
 		runs:  map[trackKey]downloadRun{{}: {id: 1}, {track: 1}: {id: 2}, {track: 2}: {id: 3}}, runID: 3,
@@ -399,35 +400,47 @@ func TestQueueKeepsCredentialAfterPrepare(t *testing.T) {
 	}
 }
 
-func TestQueueSeparatesDetailsAndUsesConfiguredPath(t *testing.T) {
+func TestQueueSeparatesDetailsAndShowsAbsoluteCompletedPaths(t *testing.T) {
 	t.Chdir(t.TempDir())
 	output := "./downloads"
-	path, err := filepath.Abs(filepath.Join(output, "Album", "song.flac"))
+	trackPath, err := filepath.Abs(filepath.Join(output, "Album", "song.flac"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	albumDir := filepath.Dir(trackPath)
+	album := site.Album{ID: "a1", Title: "Album"}
 	m := testModel(t, config.Defaults())
+	m.width = 200
 	m.queue = downloadQueue{
-		open:  true,
-		items: []queueItem{{title: "Album", output: output, tracks: []queueTrack{{state: downloading}}}},
-		runs:  map[trackKey]downloadRun{{}: {id: 1}},
+		open: true,
+		items: []queueItem{
+			{title: "Single", output: output, tracks: []queueTrack{{state: downloading}}},
+			{title: "Album", output: output, tracks: []queueTrack{{state: downloading, task: download.Task{Album: &album}}}},
+		},
+		runs: map[trackKey]downloadRun{
+			{job: 0}: {id: 1},
+			{job: 1}: {id: 2},
+		},
 	}
-	m.Update(workerEvent{id: 1, path: path, reply: make(chan bool, 1)})
+	m.Update(workerEvent{key: trackKey{job: 0}, id: 1, path: trackPath, reply: make(chan bool, 1)})
 	m.Update(key(tea.KeyEnter))
-	wantPath := output + string(os.PathSeparator) + filepath.Join("Album", "song.flac")
-	if view := ansi.Strip(m.View().Content); !strings.Contains(view, wantPath) || strings.Contains(view, path) {
+	wantConflict := output + string(os.PathSeparator) + filepath.Join("Album", "song.flac")
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, wantConflict) || strings.Contains(view, trackPath) {
 		t.Fatalf("file conflict lost the configured path: %s", view)
 	}
-	m.Update(workerEvent{id: 1, result: download.Result{Path: path}})
-	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
-	for i, line := range lines {
-		if strings.Contains(line, "#1 Album") && i+2 < len(lines) &&
-			lines[i+1] == "" && strings.HasPrefix(lines[i+2], "Album") &&
-			slices.Contains(lines, wantPath) && !slices.Contains(lines, path) {
-			return
-		}
+	// Completed single track displays the absolute track file path.
+	m.Update(workerEvent{key: trackKey{job: 0}, id: 1, result: download.Result{Path: trackPath}})
+	singleLines := strings.Split(ansi.Strip(m.View().Content), "\n")
+	if !slices.Contains(singleLines, trackPath) {
+		t.Fatalf("completed single track did not display absolute file path %q: %q", trackPath, singleLines)
 	}
-	t.Fatalf("queue details lack spacing or the configured path: %q", lines)
+	// Completed album displays the absolute album directory path.
+	m.Update(workerEvent{key: trackKey{job: 1}, id: 2, result: download.Result{Path: trackPath}})
+	m.Update(key(tea.KeyDown))
+	albumLines := strings.Split(ansi.Strip(m.View().Content), "\n")
+	if !slices.Contains(albumLines, albumDir) || slices.Contains(albumLines, trackPath) {
+		t.Fatalf("completed album did not display absolute album directory %q: %q", albumDir, albumLines)
+	}
 }
 
 func TestExitWaitsForActiveTransferToStop(t *testing.T) {

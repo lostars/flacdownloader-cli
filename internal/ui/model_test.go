@@ -3,6 +3,8 @@ package ui
 import (
 	"encoding/base64"
 	"fmt"
+	"io"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -143,8 +145,8 @@ func TestHomeShortcuts(t *testing.T) {
 	m := testModel(t, config.Defaults())
 	m.page = menu
 	m.Update(key(tea.KeyEnd))
-	if m.itemCount() != 5 || m.cursor != 4 {
-		t.Fatal("home menu includes entries other than catalog navigation")
+	if m.itemCount() != 6 || m.cursor != 5 {
+		t.Fatal("home menu includes unexpected entries")
 	}
 	m.Update(key('u'))
 	m.Update(key('d'))
@@ -228,5 +230,61 @@ func TestNarrowViewAndConflictDefault(t *testing.T) {
 	m.Update(key(tea.KeyEnter))
 	if <-answer {
 		t.Fatal("overwriting without explicit choice")
+	}
+}
+
+func TestTidalAlbumEntryDisplaysAndReusesCachedFormats(t *testing.T) {
+	formatRequests := 0
+	m := testModel(t, config.Defaults())
+	m.client = site.New(&http.Client{Transport: audioTestTransport(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/api/tidal/status":
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"search":true,"download":true}`))}, nil
+		case "/api/tidal/formats":
+			formatRequests++
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"formats":[{"id":"LOSSLESS","label":"FLAC CD"}]}`))}, nil
+		default:
+			return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+		}
+	})}, 0)
+
+	// Entry 4 is "TIDAL 专辑".
+	m.page, m.cursor = menu, 4
+	m.Update(key(tea.KeyEnter))
+	if m.page != query || m.source != site.Tidal || !m.albumMode {
+		t.Fatalf("unexpected state after selecting TIDAL album: page=%d source=%s albumMode=%v", m.page, m.source, m.albumMode)
+	}
+	if !strings.Contains(ansi.Strip(m.View().Content), "TIDAL 专辑") {
+		t.Fatalf("query view missing TIDAL 专辑 heading: %s", ansi.Strip(m.View().Content))
+	}
+
+	// Simulate loaded TIDAL album with pre-fetched formats and verify top display + zero extra requests on Enter.
+	lossless := true
+	m.page = loading
+	m.Update(loaded{
+		id:      m.requestID,
+		dest:    albumTracks,
+		formats: []site.Format{{ID: "LOSSLESS", Label: "FLAC CD"}},
+		album: site.Album{
+			ID: "534099001", Source: site.Tidal, Title: "The Platinum Collection", Artist: "Queen",
+			Tracks: []site.Track{
+				{ID: "1", Source: site.Tidal, Title: "Bohemian Rhapsody", Lossless: &lossless},
+				{ID: "2", Source: site.Tidal, Title: "Another One Bites The Dust", Lossless: &lossless},
+			},
+		},
+	})
+	albumView := ansi.Strip(m.View().Content)
+	if !strings.Contains(albumView, "可选音质：FLAC CD") {
+		t.Fatalf("album detail view missing top optional qualities: %s", albumView)
+	}
+
+	// Pressing Enter reuses cached albumFormats without issuing a new /api/tidal/formats request.
+	m.Update(key(tea.KeyEnter))
+	if m.page != formats || formatRequests != 0 || len(m.formats) != 1 || m.formats[0].ID != "LOSSLESS" || len(m.candidates) != 2 {
+		t.Fatalf("TIDAL album Enter did not reuse cached formats: page=%d requests=%d formats=%+v candidates=%d", m.page, formatRequests, m.formats, len(m.candidates))
+	}
+	formatView := ansi.Strip(m.View().Content)
+	if strings.Contains(formatView, "可选音质：") || !strings.Contains(formatView, "FLAC CD") {
+		t.Fatalf("formats view should list options without redundant summary: %s", formatView)
 	}
 }
