@@ -6,10 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"flacdownloader/internal/i18n"
 )
 
-var errSkip = errors.New("已跳过同名文件")
-var errReconfirm = errors.New("目标文件已变更，需重新确认")
+var errSkip = i18n.Error("skipped existing file", "已跳过同名文件")
+var errReconfirm = i18n.Error("target file changed; confirmation required again", "目标文件已变更，需重新确认")
 var publishMu sync.Mutex
 
 func confirm(ctx context.Context, observer observer, root *os.Root, output, target string) (os.FileInfo, error) {
@@ -21,7 +23,7 @@ func confirm(ctx context.Context, observer observer, root *os.Root, output, targ
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, errors.New("目标位置已被目录、链接或特殊文件占用")
+		return nil, i18n.Error("target path is occupied by a directory, symlink, or special file", "目标位置已被目录、链接或特殊文件占用")
 	}
 	yes, err := observer.Overwrite(ctx, filepath.Join(output, target))
 	if err != nil {
@@ -48,7 +50,7 @@ func publish(ctx context.Context, observer observer, root *os.Root, output, stag
 		}
 		return err
 	}
-	return errors.New("提交时目标文件持续变化，请重新下载")
+	return i18n.Error("target file kept changing during publish; please download again", "提交时目标文件持续变化，请重新下载")
 }
 
 func publishChecked(ctx context.Context, root *os.Root, stage, target string, prior os.FileInfo) error {
@@ -66,7 +68,7 @@ func publishChecked(ctx context.Context, root *os.Root, stage, target string, pr
 		return err
 	}
 	if !current.Mode().IsRegular() {
-		return errors.New("目标位置发生变化")
+		return i18n.Error("target path changed unexpectedly", "目标位置发生变化")
 	}
 	if prior == nil || !os.SameFile(prior, current) || prior.Size() != current.Size() ||
 		!prior.ModTime().Equal(current.ModTime()) {

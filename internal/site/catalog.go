@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"flacdownloader/internal/i18n"
 )
 
 type Availability struct {
@@ -77,7 +79,7 @@ func (c *Client) Search(ctx context.Context, source Source, query string, offset
 			return out, err
 		}
 	default:
-		return out, errors.New("无法识别音乐来源")
+		return out, i18n.Error("unrecognized music source", "无法识别音乐来源")
 	}
 	for i := range out.Tracks {
 		out.Tracks[i].setSource(source)
@@ -185,10 +187,10 @@ func (c *Client) Resolve(ctx context.Context, source Source, location string) (T
 			return out, err
 		}
 	default:
-		return out, errors.New("无法识别音乐来源")
+		return out, i18n.Error("unrecognized music source", "无法识别音乐来源")
 	}
 	if out.ID == "" || out.Title == "" {
-		return Track{}, errors.New("站点未找到曲目")
+		return Track{}, i18n.Error("track not found on site", "站点未找到曲目")
 	}
 	out.setSource(source)
 	return out, nil
@@ -228,7 +230,7 @@ func (c *Client) Formats(ctx context.Context, track Track) ([]Format, error) {
 			q = url.Values{"lossless": {"0"}}
 		}
 	default:
-		return nil, errors.New("无法识别音乐来源")
+		return nil, i18n.Error("unrecognized music source", "无法识别音乐来源")
 	}
 	cacheKey := formatCacheKey(track)
 	if cacheKey != "" {
@@ -251,7 +253,7 @@ func (c *Client) Formats(ctx context.Context, track Track) ([]Format, error) {
 		}
 	}
 	if len(supported) == 0 {
-		return nil, errors.New("此曲没有可保存的 FLAC 或 MP3 格式")
+		return nil, i18n.Error("no downloadable FLAC or MP3 format available for this track", "此曲没有可保存的 FLAC 或 MP3 格式")
 	}
 	if cacheKey != "" {
 		c.mu.Lock()
@@ -288,7 +290,7 @@ func (c *Client) Album(ctx context.Context, id ID) (Album, error) {
 		return Album{}, err
 	}
 	if out.Album.Title == "" || len(out.Tracks) == 0 {
-		return Album{}, errors.New("站点未返回专辑曲目")
+		return Album{}, i18n.Error("site returned no album tracks", "站点未返回专辑曲目")
 	}
 	if out.Album.ID == "" {
 		out.Album.ID = id
@@ -347,7 +349,7 @@ func (c *Client) tidalKeys(ctx context.Context, forceRefresh bool) (string, stri
 		return "", "", err
 	}
 	if out.Token == "" {
-		return "", "", errors.New("站点未返回 TIDAL 访问令牌")
+		return "", "", i18n.Error("site did not return a TIDAL access token", "站点未返回 TIDAL 访问令牌")
 	}
 	country := out.CountryCode
 	if country == "" {
@@ -596,7 +598,7 @@ func (c *Client) TidalAlbum(ctx context.Context, id ID) (Album, error) {
 		}
 	}
 	if album.Title == "" || len(tracks) == 0 {
-		return Album{}, errors.New("站点未返回专辑曲目")
+		return Album{}, i18n.Error("site returned no album tracks", "站点未返回专辑曲目")
 	}
 	discTotal := max(1, album.DiscCount)
 	discCounts := make(map[int]int)
@@ -680,27 +682,37 @@ func AlbumID(input string) (ID, error) {
 			}
 		}
 	}
-	return "", fmt.Errorf("请输入 Qobuz 专辑链接")
+	return "", i18n.Error("please enter a Qobuz album URL", "请输入 Qobuz 专辑链接")
 }
 
 func TidalAlbumID(input string) (ID, error) {
+	input = strings.TrimSpace(input)
 	if !strings.Contains(input, "://") && input != "" && !strings.ContainsAny(input, "/?# \t") {
 		if _, err := strconv.ParseUint(input, 10, 64); err == nil {
 			return ID(input), nil
 		}
-		return "", fmt.Errorf("请输入 TIDAL 专辑链接")
+		return "", i18n.Error("please enter a TIDAL album URL", "请输入 TIDAL 专辑链接")
 	}
 	u, err := url.Parse(input)
 	if err == nil && SourceForURL(input) == Tidal {
 		segments := strings.Split(strings.Trim(u.Path, "/"), "/")
 		for i := 0; i < len(segments)-1; i++ {
-			if segments[i] == "album" {
-				id := segments[i+1]
-				if _, err := strconv.ParseUint(id, 10, 64); err == nil {
-					return ID(id), nil
+			if strings.EqualFold(segments[i], "album") {
+				var candidate string
+				for _, part := range segments[i+1:] {
+					lower := strings.ToLower(part)
+					if lower == "u" || lower == "track" || lower == "video" || lower == "playlist" {
+						break
+					}
+					if _, err := strconv.ParseUint(part, 10, 64); err == nil {
+						candidate = part
+					}
+				}
+				if candidate != "" {
+					return ID(candidate), nil
 				}
 			}
 		}
 	}
-	return "", fmt.Errorf("请输入 TIDAL 专辑链接")
+	return "", i18n.Error("please enter a TIDAL album URL", "请输入 TIDAL 专辑链接")
 }

@@ -4,7 +4,7 @@
 
 ## 启动
 
-下载对应系统和架构的发布包，解压后运行 `./flacdownloader`。Windows 使用 `.\flacdownloader.exe`。可用 `--config /path/to/config.yaml` 指定配置文件。
+下载对应系统和架构的发布包，解压后运行 `./flacdownloader`。Windows 使用 `.\flacdownloader.exe`。可用 `--config /path/to/config.yaml` 指定配置文件。界面语言会自动读取系统环境变量（按 `LC_ALL` → `LC_MESSAGES` → `LANG` → `LANGUAGE` 顺序），中文环境（`zh*`）显示中文，其他环境默认显示英文。
 
 各页面都可按 `Ctrl+C` 退出（退出等待时再次按 `Ctrl+C` 可强制退出），非输入页面也可按 `q` 退出。首页顶部显示凭证有效期、剩余解析额度及当前配置的下载目录。站点明确拒绝凭证后，任务会暂停在队列中（可在配置文件中更新 `fd_sp` 后重新启动，或配置下方自动验证服务）。Cloudflare 验证和普通 HTTP 拒绝会在对应任务的详情中显示。
 

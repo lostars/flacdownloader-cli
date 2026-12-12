@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"flacdownloader/internal/config"
+	"flacdownloader/internal/i18n"
 	"flacdownloader/internal/site"
 )
 
@@ -106,7 +107,10 @@ func TestTablePansAndScrollsLongCells(t *testing.T) {
 }
 
 func TestTrackQualityUsesAvailableInformation(t *testing.T) {
+	prev := i18n.Current()
+	t.Cleanup(func() { i18n.Set(prev) })
 	yes, no := true, false
+	i18n.Set(i18n.ZH)
 	for _, test := range []struct {
 		track site.Track
 		want  string
@@ -118,7 +122,14 @@ func TestTrackQualityUsesAvailableInformation(t *testing.T) {
 		{site.Track{Source: site.Deezer}, "—"},
 	} {
 		if got := trackQuality(test.track); got != test.want {
-			t.Errorf("trackQuality() = %q, want %q", got, test.want)
+			t.Errorf("ZH trackQuality() = %q, want %q", got, test.want)
 		}
+	}
+	i18n.Set(i18n.EN)
+	if got := trackQuality(site.Track{Lossless: &yes}); got != "Lossless" {
+		t.Errorf("EN lossless = %q, want Lossless", got)
+	}
+	if got := trackQuality(site.Track{Lossless: &no}); got != "AAC only" {
+		t.Errorf("EN non-lossless = %q, want AAC only", got)
 	}
 }

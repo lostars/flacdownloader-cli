@@ -15,11 +15,15 @@ import (
 
 	"flacdownloader/internal/config"
 	"flacdownloader/internal/download"
+	"flacdownloader/internal/i18n"
 	"flacdownloader/internal/site"
 )
 
 func testModel(t *testing.T, c config.Config) *Model {
 	t.Helper()
+	prev := i18n.Current()
+	i18n.Set(i18n.ZH)
+	t.Cleanup(func() { i18n.Set(prev) })
 	root := t.TempDir()
 	paths := config.Paths{Config: filepath.Join(root, "config.yaml"), State: filepath.Join(root, "state")}
 	c.OutputDir = filepath.Join(root, "out")
@@ -286,5 +290,32 @@ func TestTidalAlbumEntryDisplaysAndReusesCachedFormats(t *testing.T) {
 	formatView := ansi.Strip(m.View().Content)
 	if strings.Contains(formatView, "可选音质：") || !strings.Contains(formatView, "FLAC CD") {
 		t.Fatalf("formats view should list options without redundant summary: %s", formatView)
+	}
+}
+
+func TestEnglishLocaleUI(t *testing.T) {
+	prev := i18n.Current()
+	i18n.Set(i18n.EN)
+	t.Cleanup(func() { i18n.Set(prev) })
+
+	root := t.TempDir()
+	cfg := config.Defaults()
+	cfg.OutputDir = "./downloads"
+	paths := config.Paths{Config: filepath.Join(root, "config.yaml"), State: filepath.Join(root, "state")}
+	m := New(t.Context(), site.NewWithDownloadLimits(nil, 0, cfg.SiteDownloadConcurrency, cfg.SourceDownloadConcurrency), cfg, paths)
+
+	home := ansi.Strip(m.View().Content)
+	for _, want := range []string{"fd_sp not configured", "Output ./downloads", "Qobuz Tracks", "TIDAL Albums", "Top Charts", "Queue · Jobs 0", "Tab Queue"} {
+		if !strings.Contains(home, want) {
+			t.Errorf("English home view missing %q:\n%s", want, home)
+		}
+	}
+
+	m.Update(key(tea.KeyTab))
+	queueView := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Download Queue · Site 0/2 · Source 0/2", "No download jobs"} {
+		if !strings.Contains(queueView, want) {
+			t.Errorf("English queue view missing %q:\n%s", want, queueView)
+		}
 	}
 }

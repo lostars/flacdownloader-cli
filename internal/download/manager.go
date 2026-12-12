@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -16,10 +15,18 @@ import (
 	"time"
 
 	"flacdownloader/internal/config"
+	"flacdownloader/internal/i18n"
 	"flacdownloader/internal/metadata"
 	"flacdownloader/internal/replace"
 	"flacdownloader/internal/site"
 )
+
+func PhaseDownload() string { return i18n.T("Downloading", "下载") }
+func PhaseWaitConn() string { return i18n.T("Waiting for connection", "等待下载连接") }
+func PhaseTagging() string  { return i18n.T("Writing metadata", "写入元数据") }
+func PhasePermit() string   { return i18n.T("Requesting download token", "申请下载令牌") }
+func PhaseResolve() string  { return i18n.T("Resolving download URL", "解析下载地址") }
+func PhaseQueue() string    { return i18n.T("Waiting in site queue", "等待站点队列") }
 
 type Task struct {
 	Track  site.Track
@@ -81,7 +88,7 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 		return Result{}, err
 	}
 	if task.Track.ID == "" || task.Format.Extension() == "" {
-		return Result{}, errors.New("下载任务缺少曲目或音质")
+		return Result{}, i18n.Error("download task is missing track or format", "下载任务缺少曲目或音质")
 	}
 	output, err := filepath.Abs(m.OutputDir)
 	if err != nil {
@@ -125,14 +132,14 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 	}
 	defer func() { _ = lockfile.Close() }()
 	if err := lock(lockfile); err != nil {
-		return Result{}, errors.New("这个下载任务正在另一个进程中处理")
+		return Result{}, i18n.Error("this download task is already running in another process", "这个下载任务正在另一个进程中处理")
 	}
 	state, err := readCheckpoint(statePath)
 	if err != nil {
 		return Result{}, err
 	}
 	if state.QueuePending && state.Job == "" {
-		return Result{}, fmt.Errorf("%w。确认站点未接收后，可手动移除恢复记录 %s 再提交", site.ErrUncertain, statePath)
+		return Result{}, i18n.Errorf("%w. After confirming the site did not accept it, remove %s and retry", "%w。确认站点未接收后，可手动移除恢复记录 %s 再提交", site.ErrUncertain, statePath)
 	}
 
 	var target string
@@ -230,9 +237,9 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 
 	var warnings []string
 	if ext != task.Format.Extension() {
-		warnings = append(warnings, "实际格式为 "+strings.ToUpper(strings.TrimPrefix(ext, "."))+"（所选 "+task.Format.Label+"）")
+		warnings = append(warnings, i18n.Tf("actual format is %s (selected %s)", "实际格式为 %s（所选 %s）", strings.ToUpper(strings.TrimPrefix(ext, ".")), task.Format.Label))
 	}
-	observer.Progress(Event{Phase: "写入元数据"})
+	observer.Progress(Event{Phase: PhaseTagging()})
 	tags := d.tags.WithTrack(task.Track)
 	var cover metadata.Cover
 	if tags.Cover != "" {
@@ -245,7 +252,7 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 			return metadata.ReadCover(data)
 		})
 		if coverErr != nil {
-			warnings = append(warnings, "封面获取或校验失败")
+			warnings = append(warnings, i18n.T("cover fetch or validation failed", "封面获取或校验失败"))
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -264,7 +271,7 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 			if errors.As(tagErr, &fileErr) {
 				return Result{}, tagErr
 			}
-			warnings = append(warnings, "标签写入失败，保留原始音频")
+			warnings = append(warnings, i18n.T("metadata write failed; kept original audio", "标签写入失败，保留原始音频"))
 			if err := errors.Join(raw.Sync(), raw.Close()); err != nil {
 				return Result{}, err
 			}
@@ -295,7 +302,7 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 			if errors.As(tagErr, &fileErr) {
 				return Result{}, tagErr
 			}
-			warnings = append(warnings, "标签写入失败，保留原始音频")
+			warnings = append(warnings, i18n.T("metadata write failed; kept original audio", "标签写入失败，保留原始音频"))
 			if err := errors.Join(raw.Sync(), raw.Close()); err != nil {
 				return Result{}, err
 			}
@@ -328,7 +335,7 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 		_ = m.Site.Done(ackCtx, task.Track.Source, state.Job, receipt)
 		cancel()
 	}
-	return Result{Path: filepath.Join(output, target), Warning: strings.Join(warnings, "；")}, nil
+	return Result{Path: filepath.Join(output, target), Warning: strings.Join(warnings, i18n.T("; ", "；"))}, nil
 }
 
 func tryQueue(ctx context.Context, err error) bool {
@@ -343,10 +350,10 @@ func tryQueue(ctx context.Context, err error) bool {
 }
 
 func (m *Manager) permit(ctx context.Context, observer observer) (site.Permit, error) {
-	observer.Progress(Event{Phase: "申请下载令牌"})
+	observer.Progress(Event{Phase: PhasePermit()})
 	permit, err := m.Site.PrepareWithByPassServer(ctx, m.Cfg)
 	if err == nil {
-		observer.Progress(Event{Phase: "解析下载地址", Remaining: permit.Remaining, Grant: permit.Grant})
+		observer.Progress(Event{Phase: PhaseResolve(), Remaining: permit.Remaining, Grant: permit.Grant})
 	}
 	return permit, err
 }
@@ -393,10 +400,10 @@ func (m *Manager) queue(ctx context.Context, task Task, statePath string, state 
 		}
 		state.QueuePending, state.Job = false, id
 		if err := writeCheckpoint(statePath, *state, true); err != nil {
-			return delivery{}, fmt.Errorf("任务 %s 已提交，恢复状态保存失败: %w", id, err)
+			return delivery{}, i18n.Errorf("job %s submitted, but saving recovery state failed: %w", "任务 %s 已提交，恢复状态保存失败: %w", id, err)
 		}
 	}
-	observer.Progress(Event{Phase: "等待站点队列"})
+	observer.Progress(Event{Phase: PhaseQueue()})
 	pollCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 	var mirrorQuality string
@@ -435,15 +442,15 @@ func (m *Manager) queue(ctx context.Context, task Task, statePath string, state 
 			if err := writeCheckpoint(statePath, *state, false); err != nil {
 				return delivery{}, err
 			}
-			return delivery{}, errors.New("站点队列任务失败")
+			return delivery{}, i18n.Error("site queue job failed", "站点队列任务失败")
 		case "mirror":
 			if job.Mirror != nil {
 				mirrorQuality = string(job.Mirror.Quality)
-				observer.Progress(Event{Phase: fmt.Sprintf("站点镜像 %d/%d · %s", job.Mirror.Attempt, job.Mirror.Total, mirrorQuality)})
+				observer.Progress(Event{Phase: i18n.Tf("Site mirror %d/%d · %s", "站点镜像 %d/%d · %s", job.Mirror.Attempt, job.Mirror.Total, mirrorQuality)})
 			}
 		default:
 			if progress := string(job.Progress); progress != "" {
-				observer.Progress(Event{Phase: "站点队列进度 " + progress + "%"})
+				observer.Progress(Event{Phase: i18n.Tf("Site queue %s%%", "站点队列进度 %s%%", progress)})
 			}
 		}
 	}
@@ -472,7 +479,7 @@ func readCheckpoint(path string) (checkpoint, error) {
 	defer func() { _ = f.Close() }()
 	err = json.NewDecoder(io.LimitReader(f, 16<<10)).Decode(&state)
 	if err != nil {
-		return state, errors.New("下载恢复记录无法读取")
+		return state, i18n.Error("failed to read download recovery checkpoint", "下载恢复记录无法读取")
 	}
 	return state, nil
 }

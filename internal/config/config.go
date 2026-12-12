@@ -3,7 +3,6 @@ package config
 import (
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"flacdownloader/internal/i18n"
 	"flacdownloader/internal/replace"
 )
 
@@ -65,15 +65,15 @@ func Defaults() Config {
 func (c Config) Validate() error {
 	switch {
 	case strings.TrimSpace(c.OutputDir) == "":
-		return errors.New("下载目录不能为空")
+		return i18n.Error("output_dir cannot be empty", "下载目录不能为空")
 	case c.AlbumTrackIntervalMS < 0 || c.AlbumTrackIntervalMS > int(24*time.Hour/time.Millisecond):
-		return errors.New("album_track_interval_ms 必须在 0 到 86400000 之间")
+		return i18n.Error("album_track_interval_ms must be between 0 and 86400000", "album_track_interval_ms 必须在 0 到 86400000 之间")
 	case c.RequestIntervalMS < 1 || c.RequestIntervalMS > int(24*time.Hour/time.Millisecond):
-		return errors.New("request_interval_ms 必须在 1 到 86400000 之间")
+		return i18n.Error("request_interval_ms must be between 1 and 86400000", "request_interval_ms 必须在 1 到 86400000 之间")
 	case c.SiteDownloadConcurrency < 1:
-		return errors.New("site_download_concurrency 必须大于或等于 1")
+		return i18n.Error("site_download_concurrency must be at least 1", "site_download_concurrency 必须大于或等于 1")
 	case c.SourceDownloadConcurrency < 1:
-		return errors.New("source_download_concurrency 必须大于或等于 1")
+		return i18n.Error("source_download_concurrency must be at least 1", "source_download_concurrency 必须大于或等于 1")
 	default:
 		return nil
 	}
@@ -96,7 +96,7 @@ func Load(path string) (Config, error) {
 		err = doc.Decode(&cfg)
 	}
 	if err != nil {
-		return Config{}, fmt.Errorf("读取配置 %s: %w", path, err)
+		return Config{}, i18n.Errorf("read config %s: %w", "读取配置 %s: %w", path, err)
 	}
 	return cfg, cfg.Validate()
 }
@@ -139,7 +139,7 @@ func writePrivate(path string, encode func(io.Writer) error) error {
 func Expiry(grant string) (time.Time, error) {
 	grant = strings.TrimSpace(grant)
 	head, tail, ok := strings.Cut(grant, ".")
-	invalid := errors.New("fd_sp 格式无效")
+	invalid := i18n.Error("invalid fd_sp format", "fd_sp 格式无效")
 	if !ok || head == "" || tail == "" || len(grant) > 4096 || strings.ContainsAny(tail, ". \t\r\n") {
 		return time.Time{}, invalid
 	}

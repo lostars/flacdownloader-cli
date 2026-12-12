@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"flacdownloader/internal/i18n"
 )
 
 const (
@@ -111,7 +113,7 @@ func (c *Client) Queue(ctx context.Context, permit Permit, track Track, format F
 		params = map[string]string{"url": track.URL, "title": track.Title, "artist": track.Artist, "format": string(format.ID)}
 	case Qobuz, Tidal:
 	default:
-		return "", errors.New("无法识别下载来源")
+		return "", i18n.Error("unrecognized download source", "无法识别下载来源")
 	}
 	err := protectedError(c.json(ctx, mainURL, http.MethodPost, path, path, nil, permit.Token, params, &out))
 	if err != nil {
@@ -119,7 +121,7 @@ func (c *Client) Queue(ctx context.Context, permit Permit, track Track, format F
 		if errors.Is(err, ErrCredential) || (errors.As(err, &h) && (h.Challenged || h.Status >= 400 && h.Status < 500)) {
 			return "", err
 		}
-		return "", fmt.Errorf("%w，站点可能已收到任务", ErrUncertain)
+		return "", i18n.Errorf("%w; the site may have received the job", "%w，站点可能已收到任务", ErrUncertain)
 	}
 	if out.JobID != "" {
 		return out.JobID, nil
@@ -127,7 +129,7 @@ func (c *Client) Queue(ctx context.Context, permit Permit, track Track, format F
 	if out.ID != "" {
 		return out.ID, nil
 	}
-	return "", fmt.Errorf("%w，站点未返回任务编号", ErrUncertain)
+	return "", i18n.Errorf("%w; site did not return a job ID", "%w，站点未返回任务编号", ErrUncertain)
 }
 
 func (c *Client) Job(ctx context.Context, source Source, id ID) (Job, error) {
@@ -143,7 +145,7 @@ func (c *Client) Job(ctx context.Context, source Source, id ID) (Job, error) {
 func JobLocation(source Source, job Job) (string, error) {
 	file := job.Object()
 	if file == "" || file == "." || file == ".." || strings.ContainsAny(file, "/\\\x00") {
-		return "", errors.New("队列未提供可用成品名")
+		return "", i18n.Error("queue did not provide a valid output filename", "队列未提供可用成品名")
 	}
 	prefix := "/" + string(source) + "/files/"
 	if source == Deezer {
@@ -185,7 +187,7 @@ func (c *Client) Done(ctx context.Context, source Source, id ID, receipt Receipt
 func (c *Client) Cover(ctx context.Context, location string) ([]byte, error) {
 	u, err := url.Parse(location)
 	if err != nil || !validHTTPS(u) {
-		return nil, errors.New("封面地址无效")
+		return nil, i18n.Error("invalid cover URL", "封面地址无效")
 	}
 	ctx, cancel := context.WithTimeout(ctx, coverTimeout)
 	defer cancel()
@@ -199,7 +201,7 @@ func (c *Client) Cover(ctx context.Context, location string) ([]byte, error) {
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCover+1))
 	if err != nil || len(body) == 0 || len(body) > maxCover {
-		return nil, errors.New("未取得有效大小的封面图像")
+		return nil, i18n.Error("failed to fetch a cover image of valid size", "未取得有效大小的封面图像")
 	}
 	return body, nil
 }

@@ -2,11 +2,12 @@ package config
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"os"
 
 	"go.yaml.in/yaml/v3"
+
+	"flacdownloader/internal/i18n"
 )
 
 func yamlDocument(reader io.Reader) (*yaml.Node, error) {
@@ -19,10 +20,10 @@ func yamlDocument(reader io.Reader) (*yaml.Node, error) {
 		return nil, err
 	}
 	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
-		return nil, errors.New("配置必须是一个 YAML 映射")
+		return nil, i18n.Error("config must be a YAML mapping", "配置必须是一个 YAML 映射")
 	}
 	if err := decoder.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
-		return nil, errors.New("配置必须是单个 YAML 文档")
+		return nil, i18n.Error("config must be a single YAML document", "配置必须是单个 YAML 文档")
 	}
 	return &doc, nil
 }
@@ -41,7 +42,7 @@ func saveYAML(path string, cfg Config) error {
 			err = doc.Decode(new(Config))
 		}
 		if err != nil {
-			return fmt.Errorf("读取配置 %s: %w", path, err)
+			return i18n.Errorf("read config %s: %w", "读取配置 %s: %w", path, err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err

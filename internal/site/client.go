@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"flacdownloader/internal/config"
+	"flacdownloader/internal/i18n"
 )
 
 const (
@@ -27,9 +28,9 @@ const (
 )
 
 var (
-	ErrCredential = errors.New("站点凭证需要更新")
-	ErrDelivery   = errors.New("站点未提供直达资源")
-	ErrUncertain  = errors.New("队列提交结果未知")
+	ErrCredential = i18n.Error("site credential needs renewal", "站点凭证需要更新")
+	ErrDelivery   = i18n.Error("site did not provide a direct asset", "站点未提供直达资源")
+	ErrUncertain  = i18n.Error("queue submission status is uncertain", "队列提交结果未知")
 )
 
 type HTTPError struct {
@@ -43,18 +44,18 @@ type HTTPError struct {
 
 func (e *HTTPError) Error() string {
 	if e.Challenged {
-		return fmt.Sprintf("站点接口 %s 遇到 Cloudflare 验证（HTTP %d）", e.Endpoint, e.Status)
+		return i18n.Tf("site endpoint %s hit a Cloudflare challenge (HTTP %d)", "站点接口 %s 遇到 Cloudflare 验证（HTTP %d）", e.Endpoint, e.Status)
 	}
 	if e.Status == http.StatusTooManyRequests {
-		return fmt.Sprintf("站点限流，可在 %s 后重试", e.RetryAt.Local().Format("15:04:05"))
+		return i18n.Tf("site rate limited; retry after %s", "站点限流，可在 %s 后重试", e.RetryAt.Local().Format("15:04:05"))
 	}
 	if e.Code == "solo_aac" {
-		return "TIDAL 此曲仅提供 AAC"
+		return i18n.T("this TIDAL track is AAC only", "TIDAL 此曲仅提供 AAC")
 	}
 	if e.Is(ErrCredential) {
-		return fmt.Sprintf("站点接口 %s 拒绝凭证（HTTP %d，%s）", e.Endpoint, e.Status, strings.ToLower(e.Code))
+		return i18n.Tf("site endpoint %s rejected credential (HTTP %d, %s)", "站点接口 %s 拒绝凭证（HTTP %d，%s）", e.Endpoint, e.Status, strings.ToLower(e.Code))
 	}
-	return fmt.Sprintf("站点接口 %s 返回 HTTP %d", e.Endpoint, e.Status)
+	return i18n.Tf("site endpoint %s returned HTTP %d", "站点接口 %s 返回 HTTP %d", e.Endpoint, e.Status)
 }
 
 func (e *HTTPError) Is(target error) bool {
@@ -308,7 +309,7 @@ func (c *Client) jsonOnce(ctx context.Context, timeout time.Duration, base, meth
 	}
 	req, err := http.NewRequestWithContext(ctx, method, requestURL, bytes.NewReader(data))
 	if err != nil {
-		return false, fmt.Errorf("无法构造站点请求 %s: %w", endpoint, err)
+		return false, i18n.Errorf("failed to build site request %s: %w", "无法构造站点请求 %s: %w", endpoint, err)
 	}
 	host := budgetHost(req.URL.Hostname())
 	if err := c.take(ctx, host); err != nil {
@@ -341,7 +342,7 @@ func (c *Client) jsonOnce(ctx context.Context, timeout time.Duration, base, meth
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		return true, fmt.Errorf("连接站点接口 %s 失败: %w", endpoint, err)
+		return true, i18n.Errorf("failed to connect to site endpoint %s: %w", "连接站点接口 %s 失败: %w", endpoint, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.Header.Get("Cf-Mitigated") == "challenge" {
@@ -364,7 +365,7 @@ func (c *Client) jsonOnce(ctx context.Context, timeout time.Duration, base, meth
 	}
 	var body json.RawMessage
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&body); err != nil {
-		return false, fmt.Errorf("站点接口 %s 返回无效数据", endpoint)
+		return false, i18n.Errorf("site endpoint %s returned invalid data", "站点接口 %s 返回无效数据", endpoint)
 	}
 	var status struct{ Error string }
 	_ = json.Unmarshal(body, &status)
@@ -372,7 +373,7 @@ func (c *Client) jsonOnce(ctx context.Context, timeout time.Duration, base, meth
 		return false, &HTTPError{Status: resp.StatusCode, Code: status.Error, Endpoint: endpoint}
 	}
 	if err := json.Unmarshal(body, output); err != nil {
-		return false, fmt.Errorf("站点接口 %s 返回未识别的数据结构", endpoint)
+		return false, i18n.Errorf("site endpoint %s returned an unrecognized payload", "站点接口 %s 返回未识别的数据结构", endpoint)
 	}
 	return false, nil
 }
@@ -395,7 +396,7 @@ func (c *Client) Prepare(ctx context.Context, grant string) (Permit, error) {
 		return Permit{}, prepareError(err)
 	}
 	if out.Token == "" {
-		return Permit{}, errors.New("站点未返回下载令牌")
+		return Permit{}, i18n.Error("site did not return a download token", "站点未返回下载令牌")
 	}
 	out.Grant = grant
 	return out, nil
@@ -481,7 +482,7 @@ func (c *Client) refreshGrant(ctx context.Context, cfg config.Config) (string, e
 		return "", protectedError(err)
 	}
 	if tokenOut.Token == "" {
-		return "", errors.New("CF Bypass 服务未返回有效 token")
+		return "", i18n.Error("CF Bypass server did not return a valid token", "CF Bypass 服务未返回有效 token")
 	}
 
 	err = c.json(ctx, mainURL, http.MethodPost, "/prepare", "/prepare", nil, "",
@@ -490,7 +491,7 @@ func (c *Client) refreshGrant(ctx context.Context, cfg config.Config) (string, e
 		return "", protectedError(err)
 	}
 	if out.SP == "" {
-		return "", errors.New("站点未返回新的凭证")
+		return "", i18n.Error("site did not return a new credential", "站点未返回新的凭证")
 	}
 	c.mu.Lock()
 	c.grant = out.SP
@@ -555,11 +556,11 @@ func (c *Client) Media(ctx context.Context, location string, headers http.Header
 func (c *Client) media(ctx context.Context, location string, headers http.Header, audio bool) (*http.Response, error) {
 	u, err := url.Parse(location)
 	if err != nil || !validHTTPS(u) {
-		return nil, errors.New("媒体地址无效")
+		return nil, i18n.Error("invalid media URL", "媒体地址无效")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, location, nil)
 	if err != nil {
-		return nil, errors.New("媒体地址无效")
+		return nil, i18n.Error("invalid media URL", "媒体地址无效")
 	}
 	for _, header := range []string{"Range", "If-Range"} {
 		if value := headers.Get(header); value != "" {
@@ -580,7 +581,7 @@ func (c *Client) media(ctx context.Context, location string, headers http.Header
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("媒体连接失败: %w", err)
+		return nil, i18n.Errorf("media connection failed: %w", "媒体连接失败: %w", err)
 	}
 	if resp.Request != nil {
 		host = budgetHost(resp.Request.URL.Hostname())

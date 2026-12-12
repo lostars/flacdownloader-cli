@@ -4,11 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"io"
 	"strings"
 	"unicode/utf16"
 
+	"flacdownloader/internal/i18n"
 	"flacdownloader/internal/site"
 )
 
@@ -128,7 +128,7 @@ func userTextKey(data []byte) string {
 
 func mp3Tags(version byte, raw []byte, fields []field, m site.Metadata, cover Cover) ([]byte, error) {
 	if version != 3 && version != 4 {
-		return nil, errors.New("保留原有的 ID3 标签版本或标志")
+		return nil, i18n.Error("preserving unsupported ID3 tag version or flags", "保留原有的 ID3 标签版本或标志")
 	}
 	keys := make(map[string]bool, len(fields))
 	var out bytes.Buffer
@@ -179,7 +179,7 @@ func mp3Tags(version byte, raw []byte, fields []field, m site.Metadata, cover Co
 	}
 	for len(raw) > 0 && raw[0] != 0 {
 		if len(raw) < 10 {
-			return nil, errors.New("ID3 帧头不完整")
+			return nil, i18n.Error("incomplete ID3 frame header", "ID3 帧头不完整")
 		}
 		id := string(raw[:4])
 		n, valid := syncSize(raw[4:8])
@@ -188,7 +188,7 @@ func mp3Tags(version byte, raw []byte, fields []field, m site.Metadata, cover Co
 			n, valid = int(size), size <= tagLimit
 		}
 		if !valid || n > len(raw)-10 {
-			return nil, errors.New("ID3 帧长度无效")
+			return nil, i18n.Error("invalid ID3 frame size", "ID3 帧长度无效")
 		}
 		data := raw[10 : 10+n]
 		key := id
@@ -206,7 +206,7 @@ func mp3Tags(version byte, raw []byte, fields []field, m site.Metadata, cover Co
 		raw = raw[10+n:]
 	}
 	if out.Len() > tagLimit {
-		return nil, errors.New("ID3 标签超出大小限制")
+		return nil, i18n.Error("ID3 tag exceeds size limit", "ID3 标签超出大小限制")
 	}
 	return out.Bytes(), nil
 }

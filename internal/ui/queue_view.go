@@ -9,6 +9,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"flacdownloader/internal/download"
+	"flacdownloader/internal/i18n"
 )
 
 func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
@@ -69,10 +72,15 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 
 func (q *downloadQueue) table(width int) table {
 	c := &q.tableCache
-	if c.valid && c.width == width && c.rev == q.rev && c.count == len(q.items) {
+	lang := i18n.Current()
+	if c.valid && c.lang == lang && c.width == width && c.rev == q.rev && c.count == len(q.items) {
 		return c.grid
 	}
-	columns := []column{{label: "任务", min: 6, max: 48}, {label: "状态"}, {label: "曲目"}}
+	columns := []column{
+		{label: i18n.T("Job", "任务"), min: 6, max: 48},
+		{label: i18n.T("Status", "状态")},
+		{label: i18n.T("Tracks", "曲目")},
+	}
 	rows := make([][]string, 0, len(q.items))
 	for i, job := range q.items {
 		rows = append(rows, []string{
@@ -82,35 +90,35 @@ func (q *downloadQueue) table(width int) table {
 		})
 	}
 	grid := newTable(width, columns, rows)
-	*c = queueTableCache{valid: true, width: width, rev: q.rev, count: len(q.items), grid: grid}
+	*c = queueTableCache{valid: true, lang: lang, width: width, rev: q.rev, count: len(q.items), grid: grid}
 	return grid
 }
 
 func (m *Model) queueHeading(width int) string {
 	site, source := m.client.DownloadActivity()
-	counts := fmt.Sprintf("站点 %d/%d · 源站 %d/%d", site.Active, site.Limit, source.Active, source.Limit)
-	heading := "下载队列 · " + counts
+	counts := i18n.Tf("Site %d/%d · Source %d/%d", "站点 %d/%d · 源站 %d/%d", site.Active, site.Limit, source.Active, source.Limit)
+	heading := i18n.T("Download Queue · ", "下载队列 · ") + counts
 	if ansi.StringWidth(heading) <= width {
 		return heading
 	}
 	if ansi.StringWidth(counts) <= width {
 		return counts
 	}
-	return fmt.Sprintf("站%d/%d 源%d/%d", site.Active, site.Limit, source.Active, source.Limit)
+	return i18n.Tf("S:%d/%d D:%d/%d", "站%d/%d 源%d/%d", site.Active, site.Limit, source.Active, source.Limit)
 }
 
 func (q *downloadQueue) body(width, height int) []string {
 	var lines []string
 	if len(q.items) == 0 {
-		return []string{"暂无下载任务"}
+		return []string{i18n.T("No download jobs", "暂无下载任务")}
 	}
 
 	job := &q.items[q.cursor]
 	if q.confirming {
 		track := &job.tracks[q.confirmTrack]
-		lines = append(lines, "文件已存在")
+		lines = append(lines, i18n.T("File already exists", "文件已存在"))
 		lines = append(lines, strings.Split(ansi.Hardwrap(safe(track.conflictPath), width, true), "\n")...)
-		choices := []string{"跳过", "覆盖"}
+		choices := []string{i18n.T("Skip", "跳过"), i18n.T("Overwrite", "覆盖")}
 		for i, choice := range choices {
 			if i == q.choice {
 				lines = append(lines, activeRowMarker+choice)
@@ -118,19 +126,19 @@ func (q *downloadQueue) body(width, height int) []string {
 				lines = append(lines, tableGap+choice)
 			}
 		}
-		return append(lines, dim+"↑↓ 选择 · Enter 确认 · x 取消任务 · Esc 返回队列"+reset)
+		return append(lines, dim+i18n.T("↑↓ Select · Enter Confirm · x Cancel job · Esc Back", "↑↓ 选择 · Enter 确认 · x 取消任务 · Esc 返回队列")+reset)
 	}
 
 	grid := q.table(width)
 	details := job.details(width, max(0, height-4))
-	help := "↑↓ 选择 · x 取消 · r 重试 · Esc 返回"
+	help := i18n.T("↑↓ Select · x Cancel · r Retry · Esc Back", "↑↓ 选择 · x 取消 · r 重试 · Esc 返回")
 	if job.pendingConflict() >= 0 {
-		help = "Enter 处理同名文件 · x 取消 · Esc 返回"
+		help = i18n.T("Enter Resolve conflict · x Cancel · Esc Back", "Enter 处理同名文件 · x 取消 · Esc 返回")
 	} else if job.state() == needsGrant {
-		help = "x 取消 · Esc 返回"
+		help = i18n.T("x Cancel · Esc Back", "x 取消 · Esc 返回")
 	}
 	if grid.maxPan(width) > 0 {
-		help = "←→ 横移 · " + help
+		help = i18n.T("←→ Pan · ", "←→ 横移 · ") + help
 	}
 	if len(details) != 0 {
 		details = append([]string{""}, details...)
@@ -178,14 +186,14 @@ func (j queueItem) pendingConflict() int {
 
 func (j queueItem) label() string {
 	if j.pendingConflict() >= 0 {
-		return "待确认"
+		return i18n.T("Conflict", "待确认")
 	}
 	switch j.state() {
 	case queued:
 		if j.nextAt.After(time.Now()) {
-			return "专辑间隔"
+			return i18n.T("Cooldown", "专辑间隔")
 		}
-		return "等待中"
+		return i18n.T("Queued", "等待中")
 	case downloading:
 		var active int
 		var phase string
@@ -196,30 +204,30 @@ func (j queueItem) label() string {
 			}
 		}
 		if active > 1 {
-			return fmt.Sprintf("进行中 %d 首", active)
+			return i18n.Tf("Active %d", "进行中 %d 首", active)
 		}
 		switch phase {
-		case "下载":
-			return "传输中"
-		case "等待下载连接":
-			return "等连接"
-		case "写入元数据":
-			return "写标签"
+		case download.PhaseDownload():
+			return i18n.T("Downloading", "传输中")
+		case download.PhaseWaitConn():
+			return i18n.T("Connecting", "等连接")
+		case download.PhaseTagging():
+			return i18n.T("Tagging", "写标签")
 		default:
-			return "准备中"
+			return i18n.T("Preparing", "准备中")
 		}
 	case needsGrant:
-		return "待更新凭证"
+		return i18n.T("Needs fd_sp", "待更新凭证")
 	case rateLimited:
-		return "限流等待"
+		return i18n.T("Rate limited", "限流等待")
 	case canceling:
-		return "取消中"
+		return i18n.T("Canceling", "取消中")
 	case completed:
-		return "已完成"
+		return i18n.T("Done", "已完成")
 	case downloadFailed:
-		return "已失败"
+		return i18n.T("Failed", "已失败")
 	default:
-		return "已取消"
+		return i18n.T("Canceled", "已取消")
 	}
 }
 
@@ -230,7 +238,7 @@ func (j queueItem) details(width, height int) []string {
 	lines := []string{bold + safe(j.title) + " · " + safe(j.tracks[0].task.Format.Label) + reset}
 	if j.pendingConflict() >= 0 {
 		if height > 1 {
-			lines = append(lines, yellow+"有同名文件待确认"+reset)
+			lines = append(lines, yellow+i18n.T("File conflict requires confirmation", "有同名文件待确认")+reset)
 		}
 		return lines
 	}
@@ -245,13 +253,10 @@ func (j queueItem) details(width, height int) []string {
 		if track.state == downloading && len(lines) < height {
 			progress := track.progress
 			label := safe(progress.Phase)
-			if progress.Bytes > 0 && len(j.tracks) > 1 {
-				label = progressLine(progress.Bytes, progress.Total, 0)
+			if progress.Bytes > 0 {
+				label = progressLine(progress.Bytes, progress.Total)
 			}
 			lines = append(lines, label+" · "+safe(track.task.Track.Title))
-			if progress.Bytes > 0 && len(j.tracks) == 1 {
-				lines = append(lines, progressLine(progress.Bytes, progress.Total, width))
-			}
 		}
 	}
 	if done := j.finished(); done > 0 && len(lines) < height {
@@ -261,7 +266,7 @@ func (j queueItem) details(width, height int) []string {
 				skipped++
 			}
 		}
-		lines = append(lines, fmt.Sprintf("已保存 %d 首 · 跳过 %d 首", done-skipped, skipped))
+		lines = append(lines, i18n.Tf("Saved %d · Skipped %d", "已保存 %d 首 · 跳过 %d 首", done-skipped, skipped))
 		if j.last.Path != "" {
 			lines = append(lines, strings.Split(ansi.Hardwrap(safe(j.last.Path), width, true), "\n")...)
 		}
@@ -283,22 +288,22 @@ func (q *downloadQueue) summary(width int, now time.Time) string {
 		case state == downloadFailed:
 			failed++
 		case state == needsGrant:
-			waiting = " · 凭证待更新"
+			waiting = i18n.T(" · Credential needed", " · 凭证待更新")
 		case job.pendingConflict() >= 0:
-			waiting = " · 同名待确认"
+			waiting = i18n.T(" · Conflict pending", " · 同名待确认")
 		}
 	}
 	if retry := q.cooldown(); waiting == "" && retry.After(now) {
 		left := (retry.Sub(now) + time.Second - 1) / time.Second
-		waiting = fmt.Sprintf(" · 限流 %02d:%02d", left/60, left%60)
+		waiting = i18n.Tf(" · Cooldown %02d:%02d", " · 限流 %02d:%02d", left/60, left%60)
 	}
 	speed := speedLabel(q.speed)
-	line := fmt.Sprintf("下载队列 · 总任务 %d · 已完成 %d · 已失败 %d · 总速度 %s%s", len(q.items), done, failed, speed, waiting)
+	line := i18n.Tf("Queue · Jobs %d · Done %d · Failed %d · Speed %s%s", "下载队列 · 总任务 %d · 已完成 %d · 已失败 %d · 总速度 %s%s", len(q.items), done, failed, speed, waiting)
 	if ansi.StringWidth(line) > width {
-		line = fmt.Sprintf("总 %d · 完 %d · 败 %d · %s%s", len(q.items), done, failed, speed, waiting)
+		line = i18n.Tf("Jobs %d · Done %d · Fail %d · %s%s", "总 %d · 完 %d · 败 %d · %s%s", len(q.items), done, failed, speed, waiting)
 	}
 	if ansi.StringWidth(line) > width {
-		line = fmt.Sprintf("总%d 完%d 败%d %s", len(q.items), done, failed, speed)
+		line = i18n.Tf("%d/%d/%d %s", "总%d 完%d 败%d %s", len(q.items), done, failed, speed)
 	}
 	return line
 }

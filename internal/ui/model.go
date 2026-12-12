@@ -2,8 +2,6 @@ package ui
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +11,7 @@ import (
 
 	"flacdownloader/internal/config"
 	"flacdownloader/internal/download"
+	"flacdownloader/internal/i18n"
 	"flacdownloader/internal/site"
 )
 
@@ -161,7 +160,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case configSaved:
 		m.savePending = false
 		if msg.err != nil {
-			m.note = "保存站点返回的凭证失败"
+			m.note = i18n.T("Failed to save refreshed credential", "保存站点返回的凭证失败")
 			m.bodyCache = nil
 		}
 		if m.saveDirty {
@@ -191,7 +190,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				ready = msg.status.LoggedIn
 			}
 			if ready != nil && !*ready {
-				m.note = msg.source.String() + " 下载当前可能不可用"
+				m.note = i18n.Tf("%s downloads may currently be unavailable", "%s 下载当前可能不可用", msg.source.String())
 			}
 		}
 	case tableTick:
@@ -437,7 +436,7 @@ func (m *Model) enter() tea.Cmd {
 			}
 		}
 		if len(m.candidates) == 0 {
-			m.status = "请至少选择一首曲目"
+			m.status = i18n.T("Please select at least one track", "请至少选择一首曲目")
 			return nil
 		}
 		m.formatBack, m.formatCursor = albumTracks, m.cursor
@@ -521,7 +520,7 @@ func (m *Model) back() tea.Cmd {
 func (m *Model) itemCount() int {
 	switch m.page {
 	case menu:
-		return len(menuEntries)
+		return len(menuEntries())
 	case tracks:
 		return len(m.tracks)
 	case albums:
@@ -605,7 +604,7 @@ func (m *Model) search(appendPage bool) tea.Cmd {
 			if resolvedSource := site.SourceForURL(q); resolvedSource != "" {
 				source = resolvedSource
 			} else {
-				return loaded{err: errors.New("请输入 Qobuz、TIDAL 或 Deezer 的曲目链接")}
+				return loaded{err: i18n.Error("please enter a Qobuz, TIDAL, or Deezer track URL", "请输入 Qobuz、TIDAL 或 Deezer 的曲目链接")}
 			}
 			t, err := m.client.Resolve(ctx, source, q)
 			return loaded{err: err, resolved: &t}
@@ -681,18 +680,18 @@ func (m *Model) finishLoad(msg loaded) tea.Cmd {
 
 func (m *Model) grantStatus() string {
 	if m.grantExpiry.IsZero() {
-		return "未配置 fd_sp"
+		return i18n.T("fd_sp not configured", "未配置 fd_sp")
 	}
 	if !m.grantExpiry.After(m.statusNow) {
-		return "fd_sp 已过期"
+		return i18n.T("fd_sp expired", "fd_sp 已过期")
 	}
 	if m.grantRejected {
-		return "fd_sp 需更新"
+		return i18n.T("fd_sp needs renewal", "fd_sp 需更新")
 	}
 	left := (m.grantExpiry.Sub(m.statusNow) + time.Second - 1) / time.Second
-	label := fmt.Sprintf("fd_sp 有效至 %s（剩 %02d:%02d）", m.grantExpiry.Local().Format("15:04:05"), left/60, left%60)
+	label := i18n.Tf("fd_sp valid until %s (%02d:%02d left)", "fd_sp 有效至 %s（剩 %02d:%02d）", m.grantExpiry.Local().Format("15:04:05"), left/60, left%60)
 	if m.remain != nil {
-		label += fmt.Sprintf(" · 剩余解析额度 %d", *m.remain)
+		label += i18n.Tf(" · Quota %d left", " · 剩余解析额度 %d", *m.remain)
 	}
 	return label
 }

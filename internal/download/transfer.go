@@ -14,13 +14,14 @@ import (
 	"strings"
 	"time"
 
+	"flacdownloader/internal/i18n"
 	"flacdownloader/internal/site"
 )
 
-var errMedia = errors.New("媒体传输失败")
-var errChanged = errors.New("媒体对象已变化")
-var errForbidden = errors.New("媒体地址已失效或拒绝访问")
-var errContinue = errors.New("媒体服务仅返回了部分区间")
+var errMedia = i18n.Error("media transfer failed", "媒体传输失败")
+var errChanged = i18n.Error("media object changed", "媒体对象已变化")
+var errForbidden = i18n.Error("media URL expired or access denied", "媒体地址已失效或拒绝访问")
+var errContinue = i18n.Error("media server returned only a partial range", "媒体服务仅返回了部分区间")
 
 const maxAudio = 4 << 30
 
@@ -46,7 +47,7 @@ func (m *meter) Write(p []byte) (int, error) {
 func (m *meter) flush() {
 	if m.received > 0 {
 		m.last = time.Now()
-		m.emit(Event{Phase: "下载", Bytes: m.offset, Total: m.total, Received: m.received})
+		m.emit(Event{Phase: PhaseDownload(), Bytes: m.offset, Total: m.total, Received: m.received})
 		m.received = 0
 	}
 }
@@ -77,7 +78,7 @@ func (m *Manager) transfer(ctx context.Context, d delivery, root *os.Root, part,
 	last := errMedia
 	for _, location := range d.locations {
 		if u, err := url.Parse(location); err == nil {
-			emit(Event{Phase: "等待下载连接", MediaHost: u.Hostname()})
+			emit(Event{Phase: PhaseWaitConn(), MediaHost: u.Hostname()})
 		}
 		if d.origin == "server" {
 			state.Transport = ""
@@ -151,7 +152,7 @@ func (m *Manager) transferOnce(ctx context.Context, location string, expected in
 	info, err := root.Lstat(part)
 	if err == nil {
 		if !info.Mode().IsRegular() {
-			return errors.New("下载暂存路径已被占用")
+			return i18n.Error("staging path is occupied", "下载暂存路径已被占用")
 		}
 		offset = info.Size()
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -183,7 +184,7 @@ func (m *Manager) transferOnce(ctx context.Context, location string, expected in
 	etag := strongETag(resp.Header.Get("ETag"))
 	encoding := resp.Header.Get("Content-Encoding")
 	if encoding != "" && !strings.EqualFold(encoding, "identity") {
-		return errors.New("媒体响应使用了无法续传的内容编码")
+		return i18n.Error("media response uses a non-resumable content encoding", "媒体响应使用了无法续传的内容编码")
 	}
 
 	total := resp.ContentLength
@@ -216,7 +217,7 @@ func (m *Manager) transferOnce(ctx context.Context, location string, expected in
 	}
 	if total == 0 || total > maxAudio || total < offset && total != -1 ||
 		(total > 0 && expected > 0 && total != expected) {
-		return fmt.Errorf("媒体响应长度无效: %w", errChanged)
+		return i18n.Errorf("invalid media content length: %w", "媒体响应长度无效: %w", errChanged)
 	}
 	flags := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
 	if offset > 0 {

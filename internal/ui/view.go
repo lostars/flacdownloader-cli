@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"flacdownloader/internal/i18n"
 	"flacdownloader/internal/site"
 )
 
@@ -19,7 +20,16 @@ const reset = "\x1b[0m"
 
 const activeRowMarker = bold + cyan + "▶ " + reset
 
-var menuEntries = []string{"Qobuz 曲目", "TIDAL 曲目", "Deezer 曲目", "Qobuz 专辑", "TIDAL 专辑", "站点榜单"}
+func menuEntries() []string {
+	return []string{
+		i18n.T("Qobuz Tracks", "Qobuz 曲目"),
+		i18n.T("TIDAL Tracks", "TIDAL 曲目"),
+		i18n.T("Deezer Tracks", "Deezer 曲目"),
+		i18n.T("Qobuz Albums", "Qobuz 专辑"),
+		i18n.T("TIDAL Albums", "TIDAL 专辑"),
+		i18n.T("Top Charts", "站点榜单"),
+	}
+}
 
 func safe(value string) string {
 	return strings.Map(func(r rune) rune {
@@ -55,7 +65,7 @@ func (m *Model) View() tea.View {
 	active := m.displayPage()
 	grant := safe(m.grantStatus())
 	if active == menu {
-		grant += "  ·  下载目录 " + safe(m.cfg.OutputDir)
+		grant += i18n.T("  ·  Output ", "  ·  下载目录 ") + safe(m.cfg.OutputDir)
 	}
 	lines := []string{bold + cyan + ansi.Truncate("Flac Downloader", width, "…") + reset, dim + ansi.Truncate(grant, width, "…") + reset}
 	bodyHeight := max(1, m.height-4)
@@ -79,7 +89,7 @@ func (m *Model) View() tea.View {
 	}
 	queueSummary := m.queue.summary(width, m.statusNow)
 	if m.quitting {
-		queueSummary = "正在结束下载，保留暂存文件…"
+		queueSummary = i18n.T("Stopping downloads, keeping partial files…", "正在结束下载，保留暂存文件…")
 	}
 	lines = append(lines, dim+ansi.Truncate(queueSummary, width, "…")+reset, dim+globalHelp(active, width)+reset)
 	v := tea.NewView(strings.Join(lines, "\n"))
@@ -93,35 +103,35 @@ func (m *Model) bodyView(active page, width, height int) []string {
 	}
 	var lines []string
 	if m.maintenance {
-		lines = append(lines, yellow+"站点维护中"+reset)
+		lines = append(lines, yellow+i18n.T("Site under maintenance", "站点维护中")+reset)
 	}
 	var entries []string
-	help := "Esc 返回"
+	help := i18n.T("Esc Back", "Esc 返回")
 	switch active {
 	case menu:
-		entries = menuEntries
+		entries = menuEntries()
 		help = ""
 	case query:
-		label := m.source.String() + " 曲目"
+		label := m.source.String() + i18n.T(" Tracks", " 曲目")
 		if m.albumMode {
-			label = m.source.String() + " 专辑"
+			label = m.source.String() + i18n.T(" Albums", " 专辑")
 		}
-		lines = append(lines, label+" · 搜索关键词或粘贴链接", m.inputView())
-		help = "Enter 搜索  ·  Esc 返回"
+		lines = append(lines, label+i18n.T(" · Search keywords or paste URL", " · 搜索关键词或粘贴链接"), m.inputView())
+		help = i18n.T("Enter Search  ·  Esc Back", "Enter 搜索  ·  Esc 返回")
 	case loading:
-		lines = append(lines, "正在查询站点…")
-		help = "Esc 取消"
+		lines = append(lines, i18n.T("Querying site…", "正在查询站点…"))
+		help = i18n.T("Esc Cancel", "Esc 取消")
 	case tracks:
-		label := m.source.String() + " 曲目"
+		label := m.source.String() + i18n.T(" Tracks", " 曲目")
 		if m.topMode {
-			label = "站点榜单"
+			label = i18n.T("Top Charts", "站点榜单")
 		}
 		lines = append(lines, label)
 		help = listHelp(m.more)
 	case albums:
-		label := m.source.String() + " 专辑"
+		label := m.source.String() + i18n.T(" Albums", " 专辑")
 		if m.source == "" {
-			label = "Qobuz 专辑"
+			label = i18n.T("Qobuz Albums", "Qobuz 专辑")
 		}
 		lines = append(lines, label)
 		help = listHelp(m.more)
@@ -136,27 +146,27 @@ func (m *Model) bodyView(active page, width, height int) []string {
 		}
 		lines = append(lines, label)
 		if opts := formatSummary(m.albumOptions()); opts != "" {
-			lines = append(lines, dim+"可选音质："+opts+reset)
+			lines = append(lines, dim+i18n.T("Formats: ", "可选音质：")+opts+reset)
 		}
-		help = "空格 选曲  ·  a 全选或清空  ·  Enter 选音质  ·  Esc 返回"
+		help = i18n.T("Space Toggle  ·  a Select/Clear all  ·  Enter Formats  ·  Esc Back", "空格 选曲  ·  a 全选或清空  ·  Enter 选音质  ·  Esc 返回")
 	case formats:
-		lines = append(lines, "音质")
+		lines = append(lines, i18n.T("Quality", "音质"))
 		if len(m.candidates) == 1 {
 			lines = append(lines, title(m.candidates[0]))
 		} else {
-			lines = append(lines, fmt.Sprintf("已选择 %d 首", len(m.candidates)))
+			lines = append(lines, i18n.Tf("%d tracks selected", "已选择 %d 首", len(m.candidates)))
 		}
 		for _, f := range m.formats {
 			entries = append(entries, safe(f.Label))
 		}
-		help = "↑↓ 选择  ·  Enter 加入下载队列  ·  Esc 返回"
+		help = i18n.T("↑↓ Select  ·  Enter Enqueue  ·  Esc Back", "↑↓ 选择  ·  Enter 加入下载队列  ·  Esc 返回")
 	}
 	var grid table
 	if active == m.page {
 		grid = m.catalogTable()
 	}
 	if grid.maxPan(width) > 0 {
-		help = "←→ 横移表格\n" + help
+		help = i18n.T("←→ Pan table\n", "←→ 横移表格\n") + help
 	}
 	var helpLines []string
 	if help != "" {
@@ -183,7 +193,7 @@ func (m *Model) bodyView(active page, width, height int) []string {
 			lines = append(lines, marker+entries[i])
 		}
 	} else if active == albums || active == tracks {
-		lines = append(lines, "没有找到结果")
+		lines = append(lines, i18n.T("No results found", "没有找到结果"))
 	}
 	if status != "" {
 		lines = append(lines, yellow+safe(status)+reset)
@@ -197,17 +207,17 @@ func (m *Model) bodyView(active page, width, height int) []string {
 }
 
 func globalHelp(active page, width int) string {
-	long := "Tab 下载队列 · q/Ctrl+C 退出"
-	short := "Tab 队列 · q/^C 退出"
+	long := i18n.T("Tab Queue · q/Ctrl+C Quit", "Tab 下载队列 · q/Ctrl+C 退出")
+	short := i18n.T("Tab Queue · q/^C Quit", "Tab 队列 · q/^C 退出")
 	tiny := "Tab q/^C"
 	switch active {
 	case menu:
-		long = "↑↓ 选择 · Enter 确认 · Tab 队列 · q/Ctrl+C 退出"
-		short = "Tab 队列 · q/^C 退出"
+		long = i18n.T("↑↓ Select · Enter Confirm · Tab Queue · q/Ctrl+C Quit", "↑↓ 选择 · Enter 确认 · Tab 队列 · q/Ctrl+C 退出")
+		short = i18n.T("Tab Queue · q/^C Quit", "Tab 队列 · q/^C 退出")
 		tiny = "Tab q/^C"
 	case query:
-		long = "Tab 下载队列 · Ctrl+C 退出"
-		short = "Tab 队列 · ^C 退出"
+		long = i18n.T("Tab Queue · Ctrl+C Quit", "Tab 下载队列 · Ctrl+C 退出")
+		short = i18n.T("Tab Queue · ^C Quit", "Tab 队列 · ^C 退出")
 		tiny = "Tab ^C"
 	}
 	if ansi.StringWidth(long) <= width {
@@ -234,22 +244,16 @@ func formatSummary(options []site.Format) string {
 
 func listHelp(more bool) string {
 	if more {
-		return "↑↓ 选择  ·  Enter 打开  ·  n 加载下一页  ·  Esc 返回"
+		return i18n.T("↑↓ Select  ·  Enter Open  ·  n Next page  ·  Esc Back", "↑↓ 选择  ·  Enter 打开  ·  n 加载下一页  ·  Esc 返回")
 	}
-	return "↑↓ 选择  ·  Enter 打开  ·  Esc 返回"
+	return i18n.T("↑↓ Select  ·  Enter Open  ·  Esc Back", "↑↓ 选择  ·  Enter 打开  ·  Esc 返回")
 }
 
-func progressLine(bytes, total int64, width int) string {
+func progressLine(bytes, total int64) string {
 	const mib = 1 << 20
 	if total <= 0 {
 		return fmt.Sprintf("%.1f MiB", float64(bytes)/mib)
 	}
 	fraction := min(1, float64(bytes)/float64(total))
-	if width < 36 {
-		return fmt.Sprintf("%.0f%%  %.1f MiB", 100*fraction, float64(bytes)/mib)
-	}
-	size := min(30, width-28)
-	filled := int(fraction * float64(size))
-	return cyan + strings.Repeat("━", filled) + dim + strings.Repeat("─", size-filled) + reset +
-		fmt.Sprintf("  %.1f / %.1f MiB", float64(bytes)/mib, float64(total)/mib)
+	return fmt.Sprintf("%.0f%%  %.1f / %.1f MiB", 100*fraction, float64(bytes)/mib, float64(total)/mib)
 }

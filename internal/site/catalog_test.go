@@ -217,13 +217,18 @@ func TestTidalAlbumID(t *testing.T) {
 		{"https://tidal.com/album/534099001", "534099001"},
 		{"https://tidal.com/browse/album/534099001", "534099001"},
 		{"https://listen.tidal.com/album/534099001/u", "534099001"},
+		{"https://tidal.com/album/speak-now/35633893", "35633893"},
+		{"https://tidal.com/album/speak-now/35633893/u", "35633893"},
+		{"https://tidal.com/browse/album/speak-now/35633893", "35633893"},
+		{"https://tidal.com/album/1989/12345678", "12345678"},
+		{"https://tidal.com/album/35633893/track/35633894", "35633893"},
 	} {
 		got, err := TidalAlbumID(tc.input)
 		if err != nil || got != tc.want {
 			t.Errorf("TidalAlbumID(%q) = (%q, %v), want %q", tc.input, got, err, tc.want)
 		}
 	}
-	for _, invalid := range []string{"", "not-a-number", "https://open.qobuz.com/album/abc", "https://tidal.com/track/534099001"} {
+	for _, invalid := range []string{"", "not-a-number", "https://open.qobuz.com/album/abc", "https://tidal.com/track/534099001", "https://tidal.com/album/speak-now/track/35633894"} {
 		if got, err := TidalAlbumID(invalid); err == nil {
 			t.Errorf("TidalAlbumID(%q) unexpectedly accepted %q", invalid, got)
 		}

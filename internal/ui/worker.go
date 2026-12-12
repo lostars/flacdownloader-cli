@@ -3,7 +3,6 @@ package ui
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"path/filepath"
 	"time"
@@ -11,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"flacdownloader/internal/download"
+	"flacdownloader/internal/i18n"
 	"flacdownloader/internal/site"
 )
 
@@ -99,6 +99,7 @@ type downloadQueue struct {
 
 type queueTableCache struct {
 	valid bool
+	lang  i18n.Lang
 	width int
 	rev   int
 	count int
@@ -189,7 +190,7 @@ func (m *Model) enqueue(tasks []download.Task, name string) tea.Cmd {
 	}
 	q.items = append(q.items, job)
 	q.rev++
-	m.note = fmt.Sprintf("已加入下载队列 #%d", len(q.items))
+	m.note = i18n.Tf("Added to download queue #%d", "已加入下载队列 #%d", len(q.items))
 	return m.startQueued()
 }
 
@@ -310,7 +311,7 @@ func (m *Model) startTrack(key trackKey, group int) tea.Cmd {
 	track := q.track(key)
 	task := track.task
 	track.state, track.issue = downloading, ""
-	track.progress = download.Event{Phase: "准备下载"}
+	track.progress = download.Event{Phase: i18n.T("Preparing download", "准备下载")}
 	parent := m.ctx
 	ctx, cancel := context.WithCancel(parent)
 	events := make(chan workerEvent, 8)

@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"errors"
 	"hash/crc32"
 	"image"
 	_ "image/jpeg"
@@ -13,6 +12,7 @@ import (
 	"io"
 	"strings"
 
+	"flacdownloader/internal/i18n"
 	"flacdownloader/internal/site"
 )
 
@@ -29,7 +29,7 @@ func ReadCover(data []byte) (Cover, error) {
 	if err != nil || (format != "jpeg" && format != "png") ||
 		cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 12000 || cfg.Height > 12000 ||
 		int64(cfg.Width)*int64(cfg.Height) > 40_000_000 || len(data) > 8<<20 {
-		return Cover{}, errors.New("封面须为有效的 JPEG 或 PNG")
+		return Cover{}, i18n.Error("cover must be a valid JPEG or PNG", "封面须为有效的 JPEG 或 PNG")
 	}
 	var valid bool
 	switch format {
@@ -39,7 +39,7 @@ func ReadCover(data []byte) (Cover, error) {
 		valid = validJPEG(data)
 	}
 	if !valid {
-		return Cover{}, errors.New("封面图像不完整")
+		return Cover{}, i18n.Error("cover image is incomplete", "封面图像不完整")
 	}
 	depth := 24
 	if format == "png" && len(data) > 25 {
@@ -198,7 +198,7 @@ func fields(m site.Metadata) []field {
 	return list
 }
 
-var ErrAudio = errors.New("文件不是完整的 FLAC 或 MP3 音频")
+var ErrAudio = i18n.Error("file is not a valid FLAC or MP3 audio stream", "文件不是完整的 FLAC 或 MP3 音频")
 
 func Detect(r io.ReadSeeker) (string, error) {
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
@@ -246,7 +246,7 @@ func TryWriteFLACInPlace(ctx context.Context, f io.ReadWriteSeeker, m site.Metad
 	needed := 4
 	for _, block := range newBlocks {
 		if len(block.data) >= 1<<24 {
-			return false, errors.New("FLAC 标签块超过格式大小限制")
+			return false, i18n.Error("FLAC metadata block exceeds format size limit", "FLAC 标签块超过格式大小限制")
 		}
 		needed += 4 + len(block.data)
 	}
@@ -294,11 +294,11 @@ func TryWriteFLACInPlace(ctx context.Context, f io.ReadWriteSeeker, m site.Metad
 
 func verifyFLACBlocks(actual, expected []flacBlock) error {
 	if len(actual) != len(expected) {
-		return errors.New("FLAC 标签块数量不一致")
+		return i18n.Error("FLAC metadata block count mismatch", "FLAC 标签块数量不一致")
 	}
 	for i := range actual {
 		if actual[i].kind != expected[i].kind || !bytes.Equal(actual[i].data, expected[i].data) {
-			return errors.New("FLAC 标签读回与写入不一致")
+			return i18n.Error("FLAC metadata verification mismatch", "FLAC 标签读回与写入不一致")
 		}
 	}
 	return nil
@@ -351,7 +351,7 @@ func Write(ctx context.Context, src io.ReadSeeker, dst io.ReadWriteSeeker, ext s
 				return err
 			}
 			if version != v || !bytes.Equal(actual, tags) {
-				return errors.New("ID3 标签读回与写入不一致")
+				return i18n.Error("ID3 metadata verification mismatch", "ID3 标签读回与写入不一致")
 			}
 			return nil
 		}

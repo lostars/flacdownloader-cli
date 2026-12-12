@@ -4,9 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"io"
 	"strings"
+
+	"flacdownloader/internal/i18n"
 )
 
 type flacBlock struct {
@@ -58,7 +59,7 @@ func readFLACWithSize(r *bufio.Reader) ([]flacBlock, int, error) {
 
 func comments(data []byte) (string, []string, error) {
 	if len(data) < 8 {
-		return "", nil, errors.New("无效的 Vorbis Comment")
+		return "", nil, i18n.Error("invalid Vorbis Comment", "无效的 Vorbis Comment")
 	}
 	r := bytes.NewReader(data)
 	read := func() (string, bool) {
@@ -73,13 +74,13 @@ func comments(data []byte) (string, []string, error) {
 	vendor, ok := read()
 	var count uint32
 	if !ok || binary.Read(r, binary.LittleEndian, &count) != nil || count > 65536 || int64(count)*4 > int64(r.Len()) {
-		return "", nil, errors.New("无效的 Vorbis Comment")
+		return "", nil, i18n.Error("invalid Vorbis Comment", "无效的 Vorbis Comment")
 	}
 	out := make([]string, 0, count)
 	for range count {
 		v, ok := read()
 		if !ok {
-			return "", nil, errors.New("无效的 Vorbis Comment")
+			return "", nil, i18n.Error("invalid Vorbis Comment", "无效的 Vorbis Comment")
 		}
 		out = append(out, v)
 	}
@@ -162,7 +163,7 @@ func writeFLAC(w io.Writer, blocks []flacBlock) error {
 	for i, block := range blocks {
 		n := len(block.data)
 		if n >= 1<<24 {
-			return errors.New("FLAC 标签块超过格式大小限制")
+			return i18n.Error("FLAC metadata block exceeds format size limit", "FLAC 标签块超过格式大小限制")
 		}
 		h := [4]byte{block.kind, byte(n >> 16), byte(n >> 8), byte(n)}
 		if i == len(blocks)-1 {

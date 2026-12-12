@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"flacdownloader/internal/i18n"
 )
 
 type Source string
@@ -44,7 +46,7 @@ func (id *ID) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	if _, err := strconv.ParseUint(string(data), 10, 64); err != nil {
-		return fmt.Errorf("无效的数字 ID")
+		return i18n.Error("invalid numeric ID", "无效的数字 ID")
 	}
 	*id = ID(data)
 	return nil

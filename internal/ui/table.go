@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"flacdownloader/internal/i18n"
 	"flacdownloader/internal/site"
 )
 
@@ -45,6 +46,7 @@ type table struct {
 
 type tableCache struct {
 	valid   bool
+	lang    i18n.Lang
 	page    page
 	width   int
 	rev     int
@@ -66,27 +68,28 @@ func (m *Model) catalogTable() table {
 		return table{}
 	}
 	c := &m.tableCache
-	if c.valid && c.page == m.page && c.width == m.width && c.rev == m.catalogRev &&
+	lang := i18n.Current()
+	if c.valid && c.lang == lang && c.page == m.page && c.width == m.width && c.rev == m.catalogRev &&
 		c.topMode == m.topMode && c.rows == rowCount {
 		return c.grid
 	}
 	grid := m.buildCatalogTable()
 	*c = tableCache{
-		valid: true, page: m.page, width: m.width,
+		valid: true, lang: lang, page: m.page, width: m.width,
 		rev: m.catalogRev, topMode: m.topMode, rows: rowCount, grid: grid,
 	}
 	return grid
 }
 
 func (m *Model) buildCatalogTable() table {
-	artist := column{label: "艺人", min: 6, max: 22}
-	quality := column{label: "音质"}
-	trackName := column{label: "曲名", min: 12, max: 46}
+	artist := column{label: i18n.T("Artist", "艺人"), min: 6, max: 22}
+	quality := column{label: i18n.T("Quality", "音质")}
+	trackName := column{label: i18n.T("Title", "曲名"), min: 12, max: 46}
 	switch m.page {
 	case tracks:
 		columns := []column{trackName, artist, quality}
 		if m.topMode {
-			columns = append(columns, column{label: "来源"})
+			columns = append(columns, column{label: i18n.T("Source", "来源")})
 		}
 		rows := make([][]string, 0, len(m.tracks))
 		for _, t := range m.tracks {
@@ -98,7 +101,13 @@ func (m *Model) buildCatalogTable() table {
 		}
 		return newTable(m.width, columns, rows)
 	case albums:
-		columns := []column{{label: "专辑", min: 12, max: 46}, artist, quality, {label: "曲数"}, {label: "年份"}}
+		columns := []column{
+			{label: i18n.T("Album", "专辑"), min: 12, max: 46},
+			artist,
+			quality,
+			{label: i18n.T("Tracks", "曲数")},
+			{label: i18n.T("Year", "年份")},
+		}
 		rows := make([][]string, 0, len(m.albums))
 		for _, a := range m.albums {
 			count := max(a.TrackCount, len(a.Tracks))
@@ -107,7 +116,13 @@ func (m *Model) buildCatalogTable() table {
 		}
 		return newTable(m.width, columns, rows)
 	case albumTracks:
-		columns := []column{{label: "选"}, {label: "曲序"}, trackName, artist, quality}
+		columns := []column{
+			{label: i18n.T("Sel", "选")},
+			{label: i18n.T("#", "曲序")},
+			trackName,
+			artist,
+			quality,
+		}
 		rows := make([][]string, 0, len(m.album.Tracks))
 		for i, t := range m.album.Tracks {
 			marker := "[ ]"
@@ -269,9 +284,9 @@ func qualityLabel(depth int, rate float64, hires bool, lossless *bool) string {
 	case hires:
 		return "Hi-Res"
 	case lossless != nil && *lossless:
-		return "无损"
+		return i18n.T("Lossless", "无损")
 	case lossless != nil:
-		return "仅 AAC"
+		return i18n.T("AAC only", "仅 AAC")
 	default:
 		return "—"
 	}

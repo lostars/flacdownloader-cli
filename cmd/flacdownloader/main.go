@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"flacdownloader/internal/config"
+	"flacdownloader/internal/i18n"
 	"flacdownloader/internal/site"
 	"flacdownloader/internal/ui"
 )
@@ -17,8 +18,8 @@ import (
 var version = "dev"
 
 func main() {
-	configPath := flag.String("config", "", "path to the configuration file")
-	showVersion := flag.Bool("version", false, "print version and exit")
+	configPath := flag.String("config", "", i18n.T("path to the configuration file", "配置文件路径"))
+	showVersion := flag.Bool("version", false, i18n.T("print version and exit", "输出版本并退出"))
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version)
