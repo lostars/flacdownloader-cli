@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,6 +69,7 @@ type checkpoint struct {
 	Quality      string         `json:"quality,omitempty"`
 	Origin       string         `json:"origin,omitempty"`
 	Transport    string         `json:"transport,omitempty"`
+	Key          string         `json:"key,omitempty"`
 	Tags         *site.Metadata `json:"tags,omitempty"`
 }
 
@@ -76,6 +78,7 @@ type delivery struct {
 	name, quality, origin string
 	size                  int64
 	tags                  site.Metadata
+	key                   string
 }
 
 type observer interface {
@@ -168,12 +171,42 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 			complete = true
 		}
 	}
-	d := delivery{name: state.Name, quality: state.Quality, size: state.Total, origin: state.Origin}
+	d := delivery{name: state.Name, quality: state.Quality, size: state.Total, origin: state.Origin, key: state.Key}
 	if state.Tags != nil {
 		d.tags = *state.Tags
 	}
 	if state.Job != "" {
 		d.origin = "server"
+		d.key = ""
+	}
+	var decPath string
+	defer func() {
+		if decPath != "" {
+			_ = root.Remove(decPath)
+		}
+	}()
+	prepareDecrypted := func(keyHex string) error {
+		if decPath != "" {
+			_ = root.Remove(decPath)
+			decPath = ""
+		}
+		candidate := filepath.Join(dir, ".flacdownloader-"+rand.Text()+".tmp")
+		if err := decryptDeezerPart(ctx, root, part, candidate, keyHex); err != nil {
+			return err
+		}
+		f, err := root.Open(candidate)
+		if err != nil {
+			_ = root.Remove(candidate)
+			return err
+		}
+		_, detectErr := metadata.Detect(f)
+		_ = f.Close()
+		if detectErr != nil {
+			_ = root.Remove(candidate)
+			return detectErr
+		}
+		decPath = candidate
+		return nil
 	}
 	if !complete {
 		get := func(media delivery) (delivery, error) {
@@ -181,13 +214,25 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 			if err := ensureTarget(d.name, mediaExtension(d.name, task.Format)); err != nil {
 				return d, err
 			}
-			state.Name, state.Quality, state.Origin = d.name, d.quality, d.origin
+			state.Name, state.Quality, state.Origin, state.Key = d.name, d.quality, d.origin, d.key
 			resumableTags := d.tags
 			resumableTags.Cover = ""
 			state.Tags = &resumableTags
-			return d, m.transfer(ctx, d, root, part, statePath, &state, observer.Progress)
+			if err := m.transfer(ctx, d, root, part, statePath, &state, observer.Progress); err != nil {
+				return d, err
+			}
+			if d.key != "" {
+				if err := prepareDecrypted(d.key); err != nil {
+					if ctx.Err() != nil {
+						return d, ctx.Err()
+					}
+					_ = resetPart(root, part, statePath, &state)
+					return d, errMedia
+				}
+			}
+			return d, nil
 		}
-		if task.Track.Source != site.Deezer && state.Job == "" {
+		if state.Job == "" {
 			var directErr error
 			for attempt := range 2 {
 				media, err := m.direct(ctx, task, observer)
@@ -206,12 +251,21 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 			}
 		}
 		if !complete {
+			if decPath != "" {
+				_ = root.Remove(decPath)
+				decPath = ""
+			}
 			media, err := m.queue(ctx, task, statePath, &state, observer)
 			if err != nil {
 				return Result{}, err
 			}
 			d, err = get(media)
 			if err != nil {
+				if task.Track.Source == site.Deezer && state.Job != "" && !errors.Is(err, errSkip) && ctx.Err() == nil {
+					ackCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+					_ = m.Site.Done(ackCtx, site.Deezer, state.Job, site.Receipt{OK: false})
+					cancel()
+				}
 				return skipped(output, target, err)
 			}
 		}
@@ -220,7 +274,19 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	raw, err := root.OpenFile(part, os.O_RDWR, 0600)
+	if d.key != "" && decPath == "" {
+		if err := prepareDecrypted(d.key); err != nil {
+			if ctx.Err() == nil {
+				_ = resetPart(root, part, statePath, &state)
+			}
+			return Result{}, err
+		}
+	}
+	sourcePath := part
+	if decPath != "" {
+		sourcePath = decPath
+	}
+	raw, err := root.OpenFile(sourcePath, os.O_RDWR, 0600)
 	if err != nil {
 		return Result{}, err
 	}
@@ -259,7 +325,7 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 		return Result{}, err
 	}
 
-	stage := part
+	stage := sourcePath
 	inPlace := false
 	if ext == ".flac" {
 		ok, tagErr := metadata.TryWriteFLACInPlace(ctx, raw, tags, cover)
@@ -306,7 +372,7 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 			if err := errors.Join(raw.Sync(), raw.Close()); err != nil {
 				return Result{}, err
 			}
-			stage = part
+			stage = sourcePath
 		} else {
 			_ = raw.Close()
 			if err := errors.Join(tagged.Sync(), tagged.Close()); err != nil {
@@ -322,7 +388,19 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 	_ = root.Remove(part)
 	_ = os.Remove(statePath)
 	pruneStaleLocks(stateDir, key+".lock")
-	receipt := site.Receipt{OK: true, URL: task.Track.URL, Title: task.Track.Title, Artist: task.Track.Artist,
+	receiptURL := task.Track.URL
+	if task.Track.Source == site.Deezer && state.Job == "" && d.tags.SourceID != "" {
+		receiptURL = "https://www.deezer.com/track/" + url.PathEscape(string(d.tags.SourceID))
+	}
+	receiptTitle := task.Track.Title
+	if d.tags.Title != "" {
+		receiptTitle = d.tags.Title
+	}
+	receiptArtist := task.Track.Artist
+	if d.tags.Artist != "" {
+		receiptArtist = d.tags.Artist
+	}
+	receipt := site.Receipt{OK: true, URL: receiptURL, Title: receiptTitle, Artist: receiptArtist,
 		Quality: d.quality, Filename: d.name, Size: state.Total, Origin: d.origin}
 	if task.Track.Source == site.Qobuz {
 		receipt.Transport = state.Transport
@@ -344,7 +422,10 @@ func tryQueue(ctx context.Context, err error) bool {
 	}
 	var failed *site.HTTPError
 	if errors.As(err, &failed) {
-		return !failed.Challenged && failed.Status != 429 && failed.Code != "solo_aac"
+		return !failed.Challenged && failed.Status != 429 &&
+			failed.Code != "solo_aac" &&
+			failed.Code != "flac_unavailable" &&
+			failed.Code != "quality_unavailable"
 	}
 	return errors.Is(err, errMedia) || errors.Is(err, errForbidden) || errors.Is(err, site.ErrDelivery)
 }
@@ -375,7 +456,15 @@ func (m *Manager) direct(ctx context.Context, task Task, observer observer) (del
 	if task.Track.Source == site.Tidal && origin == "" {
 		origin = "direct"
 	}
-	return delivery{locations, asset.Name, string(asset.Quality), origin, asset.Size, asset.Metadata}, nil
+	return delivery{
+		locations: locations,
+		name:      asset.Name,
+		quality:   string(asset.Quality),
+		origin:    origin,
+		size:      asset.Size,
+		tags:      asset.Metadata,
+		key:       asset.Key,
+	}, nil
 }
 
 func (m *Manager) queue(ctx context.Context, task Task, statePath string, state *checkpoint, observer observer) (delivery, error) {
@@ -428,7 +517,14 @@ func (m *Manager) queue(ctx context.Context, task Task, statePath string, state 
 			if quality == "" {
 				quality = mirrorQuality
 			}
-			return delivery{[]string{location}, job.Name(), quality, "server", job.Size, job.Metadata}, nil
+			return delivery{
+				locations: []string{location},
+				name:      job.Name(),
+				quality:   quality,
+				origin:    "server",
+				size:      job.Size,
+				tags:      job.Metadata,
+			}, nil
 		case "error", "failed", "cancelled", "expired":
 			if task.Track.Source == site.Tidal {
 				ackCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -441,6 +537,9 @@ func (m *Manager) queue(ctx context.Context, task Task, statePath string, state 
 			state.Job = ""
 			if err := writeCheckpoint(statePath, *state, false); err != nil {
 				return delivery{}, err
+			}
+			if job.ErrorType == "structural" || job.Error == "no_disponible" {
+				return delivery{}, i18n.Error("this track is unavailable in the server region", "此曲在当前服务区域不可用")
 			}
 			return delivery{}, i18n.Error("site queue job failed", "站点队列任务失败")
 		case "mirror":

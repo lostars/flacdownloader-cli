@@ -41,12 +41,13 @@ type column struct {
 }
 
 type table struct {
-	header []string
-	rows   [][]string
-	tones  [][]cellTone
-	widths []int
-	right  []bool
-	width  int
+	header  []string
+	rows    [][]string
+	tones   [][]cellTone
+	widths  []int
+	weights []int
+	right   []bool
+	width   int
 }
 
 type tableCache struct {
@@ -155,10 +156,11 @@ func (m *Model) buildCatalogTable(width int) table {
 func newTable(width int, columns []column, rows [][]string, tones ...[][]cellTone) table {
 	viewWidth := min(max(1, width), maxContentWidth)
 	t := table{
-		rows:   rows,
-		header: make([]string, len(columns)),
-		widths: make([]int, len(columns)),
-		right:  make([]bool, len(columns)),
+		rows:    rows,
+		header:  make([]string, len(columns)),
+		widths:  make([]int, len(columns)),
+		weights: make([]int, len(columns)),
+		right:   make([]bool, len(columns)),
 	}
 	if len(tones) > 0 {
 		t.tones = tones[0]
@@ -170,6 +172,7 @@ func newTable(width int, columns []column, rows [][]string, tones ...[][]cellTon
 	hasWeighted := false
 	for i, col := range columns {
 		t.header[i] = col.label
+		t.weights[i] = col.weight
 		t.right[i] = col.right
 		w := ansi.StringWidth(col.label)
 		for _, row := range rows {
@@ -266,6 +269,45 @@ func newTable(width int, columns []column, rows [][]string, tones ...[][]cellTon
 
 func (t table) maxPan(width int) int {
 	return max(0, t.width-width)
+}
+
+func (t table) expandTo(minWidth int) table {
+	if len(t.widths) == 0 || minWidth <= t.width {
+		return t
+	}
+	extra := minWidth - t.width
+	totalWeight := 0
+	for _, w := range t.weights {
+		if w > 0 {
+			totalWeight += w
+		}
+	}
+	if totalWeight == 0 {
+		return t
+	}
+	out := t
+	out.widths = append([]int(nil), t.widths...)
+	for extra > 0 {
+		distributed := 0
+		for i, w := range out.weights {
+			if extra <= 0 || w <= 0 {
+				continue
+			}
+			share := (extra * w) / totalWeight
+			if share == 0 {
+				share = 1
+			}
+			add := min(share, extra)
+			out.widths[i] += add
+			extra -= add
+			distributed += add
+		}
+		if distributed == 0 {
+			break
+		}
+	}
+	out.width = minWidth - extra
+	return out
 }
 
 func (t table) overflow(row int) int {
@@ -372,7 +414,7 @@ func (t table) render(cursor, rows, width int, scroll tableScroll, th theme, sho
 
 	lines := []string{th.mutedText(tableGap + plainLine(t.header, 0, false))}
 	if showRule {
-		lines = append(lines, th.rule(min(t.width, viewWidth)))
+		lines = append(lines, ruleMarker)
 	}
 	start := max(0, min(cursor-rows+1, len(t.rows)-rows))
 	for i := start; i < min(len(t.rows), start+rows); i++ {

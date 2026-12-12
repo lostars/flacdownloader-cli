@@ -2,6 +2,8 @@ package site
 
 import (
 	"context"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,10 +24,41 @@ type Asset struct {
 	URL       string   `json:"u"`
 	Name      string   `json:"n"`
 	Size      int64    `json:"s"`
+	Key       string   `json:"k"`
+	Format    string   `json:"fmt"`
 	Metadata  Metadata `json:"m"`
 	Quality   ID       `json:"q"`
 	TagFormat string   `json:"tagfmt"`
 	Origin    string   `json:"origin"`
+}
+
+func (a *Asset) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		URL       flexText  `json:"u"`
+		Name      flexText  `json:"n"`
+		Size      flexInt64 `json:"s"`
+		Key       flexText  `json:"k"`
+		Format    flexText  `json:"fmt"`
+		Metadata  Metadata  `json:"m"`
+		Quality   flexText  `json:"q"`
+		TagFormat flexText  `json:"tagfmt"`
+		Origin    flexText  `json:"origin"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*a = Asset{
+		URL:       string(raw.URL),
+		Name:      string(raw.Name),
+		Size:      int64(raw.Size),
+		Key:       string(raw.Key),
+		Format:    string(raw.Format),
+		Metadata:  raw.Metadata,
+		Quality:   ID(raw.Quality),
+		TagFormat: string(raw.TagFormat),
+		Origin:    string(raw.Origin),
+	}
+	return nil
 }
 
 type Job struct {
@@ -36,6 +69,7 @@ type Job struct {
 	Size       int64     `json:"size_bytes"`
 	Quality    ID        `json:"quality"`
 	Error      string    `json:"error"`
+	ErrorType  string    `json:"error_type"`
 	Metadata   Metadata  `json:"m"`
 	Progress   tagNumber `json:"progress"`
 	Mirror     *struct {
@@ -85,17 +119,37 @@ func protectedError(err error) error {
 
 func (c *Client) Asset(ctx context.Context, permit Permit, track Track, format Format, album bool) (Asset, error) {
 	var out Asset
-	if track.Source != Qobuz && track.Source != Tidal {
+	var path string
+	var params any
+	switch track.Source {
+	case Deezer:
+		path = "/asset"
+		params = map[string]any{
+			"url":             track.URL,
+			"title":           track.Title,
+			"artist":          track.Artist,
+			"format":          string(format.ID),
+			"accept_fallback": false,
+		}
+	case Qobuz, Tidal:
+		path = "/" + string(track.Source) + "-asset"
+		params = assetParams(track, format, album)
+	default:
 		return out, ErrDelivery
 	}
-	path := "/" + string(track.Source) + "-asset"
-	err := c.json(ctx, mainURL, http.MethodPost, path, path, nil, permit.Token, assetParams(track, format, album), &out)
+	err := c.json(ctx, mainURL, http.MethodPost, path, path, nil, permit.Token, params, &out)
 	if err != nil {
 		return out, protectedError(err)
 	}
 	u, err := url.Parse(out.URL)
 	if err != nil || !validHTTPS(u) || out.Name == "" {
 		return Asset{}, ErrDelivery
+	}
+	if track.Source == Deezer {
+		key, err := hex.DecodeString(out.Key)
+		if err != nil || len(key) < 1 || len(key) > 56 {
+			return Asset{}, ErrDelivery
+		}
 	}
 	return out, nil
 }
@@ -168,7 +222,7 @@ type Receipt struct {
 	Quality   string `json:"quality"`
 	Filename  string `json:"filename"`
 	Size      int64  `json:"size"`
-	Origin    string `json:"origin"`
+	Origin    string `json:"origin,omitempty"`
 	Transport string `json:"transporte,omitempty"`
 	From      string `json:"fuente,omitempty"`
 	Error     string `json:"error,omitempty"`
@@ -178,8 +232,12 @@ func (c *Client) Done(ctx context.Context, source Source, id ID, receipt Receipt
 	path := "/" + string(source) + "-asset-done"
 	var body any = receipt
 	if source == Deezer {
-		path = "/api/deezer/download-done"
-		body = map[string]any{"job_id": id, "ok": receipt.OK}
+		if id == "" {
+			path = "/asset-done"
+		} else {
+			path = "/api/deezer/download-done"
+			body = map[string]any{"job_id": id, "ok": receipt.OK}
+		}
 	}
 	return c.json(ctx, mainURL, http.MethodPost, path, path, nil, "", body, nil)
 }

@@ -236,3 +236,57 @@ func TestAdaptiveDarkLightAndNoColorThemes(t *testing.T) {
 		t.Fatalf("NO_COLOR view emitted color codes: %q", noColorView)
 	}
 }
+
+func TestAllDividersMatchWidestContent(t *testing.T) {
+	checkAligned := func(t *testing.T, view string, wantCount int) {
+		t.Helper()
+		lines := strings.Split(ansi.Strip(view), "\n")
+		var ruleWidths []int
+		maxContent := 0
+		selectedW := -1
+		for _, line := range lines {
+			if line != "" && strings.Trim(line, "─") == "" {
+				ruleWidths = append(ruleWidths, ansi.StringWidth(line))
+				continue
+			}
+			w := ansi.StringWidth(line)
+			maxContent = max(maxContent, w)
+			if strings.HasPrefix(line, "▶ ") {
+				selectedW = w
+			}
+		}
+		if len(ruleWidths) != wantCount {
+			t.Fatalf("rule count = %d, want %d:\n%s", len(ruleWidths), wantCount, ansi.Strip(view))
+		}
+		for i, rw := range ruleWidths {
+			if rw != maxContent {
+				t.Fatalf("rule[%d] width = %d, want widest content width %d:\n%s", i, rw, maxContent, ansi.Strip(view))
+			}
+		}
+		if selectedW != maxContent {
+			t.Fatalf("selected list row width = %d, want widest content width %d:\n%s", selectedW, maxContent, ansi.Strip(view))
+		}
+	}
+
+	// Home menu: selected highlight bar and top/bottom dividers align to widest chrome width.
+	m := testModel(t, config.Defaults())
+	m.cfg.OutputDir = "./downloads"
+	m.page = menu
+	m.Update(tea.WindowSizeMsg{Width: 160, Height: 24})
+	checkAligned(t, m.View().Content, 2)
+
+	// Short search table where footer is wider than the table: table rows, selection bar, and all 3 dividers align.
+	m.page = tracks
+	m.source = site.Deezer
+	m.tracks = []site.Track{{Title: "Hi", Artist: "A"}}
+	m.bodyCache = nil
+	checkAligned(t, m.View().Content, 3)
+
+	// Queue view where job table is narrower than queue heading / footer: job table, selection bar, and all 4 dividers align.
+	m.queue = downloadQueue{
+		open:  true,
+		items: []queueItem{{title: "Hi", tracks: []queueTrack{{state: completed}}}},
+	}
+	m.bodyCache = nil
+	checkAligned(t, m.View().Content, 4)
+}

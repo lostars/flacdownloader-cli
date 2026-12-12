@@ -111,7 +111,7 @@ func (m *Model) queueHeading(width int) string {
 	return i18n.Tf("S:%d/%d D:%d/%d", "站%d/%d 源%d/%d", site.Active, site.Limit, source.Active, source.Limit)
 }
 
-func (q *downloadQueue) body(width, height int, th theme) []string {
+func (q *downloadQueue) body(width, height, minWidth int, th theme) []string {
 	var lines []string
 	if len(q.items) == 0 {
 		return []string{th.mutedText(i18n.T("No download jobs", "暂无下载任务"))}
@@ -152,15 +152,18 @@ func (q *downloadQueue) body(width, height int, th theme) []string {
 	details := job.details(width, detailBudget, th)
 	if len(details) != 0 {
 		if height >= 14 {
-			detailRuleWidth := grid.width
-			for _, line := range details {
-				detailRuleWidth = max(detailRuleWidth, ansi.StringWidth(line))
-			}
-			details = append([]string{"", th.rule(min(detailRuleWidth, width))}, details...)
+			details = append([]string{"", ruleMarker}, details...)
 		} else {
 			details = append([]string{""}, details...)
 		}
 	}
+	tableMinWidth := minWidth
+	for _, line := range details {
+		if line != ruleMarker {
+			tableMinWidth = max(tableMinWidth, ansi.StringWidth(line))
+		}
+	}
+	grid = grid.expandTo(min(tableMinWidth, width))
 	space := max(1, height-len(details)-1-ruleHeight)
 	lines = append(lines, grid.render(q.cursor, space, width, tableScroll{pan: q.pan}, th, showRule)...)
 	return append(lines, details...)

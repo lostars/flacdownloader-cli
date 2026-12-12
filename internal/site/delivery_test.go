@@ -40,6 +40,47 @@ func TestAsset(t *testing.T) {
 			}
 		})
 	}
+	t.Run("Deezer direct asset", func(t *testing.T) {
+		raw := "https://e-cdns-proxy-a.dzcdn.net/mobile/1/example"
+		keyHex := "0123456789abcdef0123456789abcdef"
+		track := Track{Source: Deezer, ID: "42", URL: "https://www.deezer.com/track/42", Title: "Title", Artist: "Artist"}
+		c := script(t, exchange{method: "POST", address: mainURL + "/asset", token: "permit",
+			reply: `{"u":"` + raw + `","k":"` + keyHex + `","n":"Artist - Title.flac","q":"FLAC","fmt":"flac","s":"1234","m":{"title":"Tagged","genre":["Pop","Dance"],"composer":["A","B"],"explicit":1,"duration":230.5,"bpm":186.23,"source_id":42}}`,
+			check: func(r *http.Request) {
+				input := body(t, r)
+				if input["url"] != track.URL || input["title"] != "Title" || input["artist"] != "Artist" ||
+					input["format"] != "flac" || input["accept_fallback"] != false {
+					t.Fatalf("Deezer asset body = %v", input)
+				}
+			}})
+		got, err := c.Asset(t.Context(), Permit{Token: "permit"}, track, Format{ID: "flac", Label: "FLAC"}, false)
+		if err != nil || got.URL != raw || got.Key != keyHex || got.Format != "flac" || got.Size != 1234 ||
+			got.Metadata.SourceID != "42" || got.Metadata.Genre != "Pop, Dance" || got.Metadata.Composer != "A, B" ||
+			got.Metadata.Explicit == nil || !*got.Metadata.Explicit {
+			t.Fatalf("%+v %v", got, err)
+		}
+	})
+	t.Run("Deezer missing key rejected", func(t *testing.T) {
+		c := script(t, exchange{method: "POST", address: mainURL + "/asset", reply: `{"u":"https://media.example/a","n":"Track.flac"}`})
+		if _, err := c.Asset(t.Context(), Permit{}, Track{Source: Deezer}, Format{ID: "flac"}, false); !errors.Is(err, ErrDelivery) {
+			t.Fatal(err)
+		}
+	})
+	t.Run("Deezer 409 quality unavailable", func(t *testing.T) {
+		c := script(t,
+			exchange{method: "POST", address: mainURL + "/asset", status: 409, reply: `{"error":"flac_unavailable"}`},
+			exchange{method: "POST", address: mainURL + "/asset", status: 409, reply: `{"error":"quality_unavailable","asked":"flac","available":"mp3_320"}`},
+		)
+		_, err := c.Asset(t.Context(), Permit{}, Track{Source: Deezer}, Format{ID: "flac"}, false)
+		var h *HTTPError
+		if !errors.As(err, &h) || h.Status != 409 || h.Code != "flac_unavailable" {
+			t.Fatalf("got %v", err)
+		}
+		_, err = c.Asset(t.Context(), Permit{}, Track{Source: Deezer}, Format{ID: "flac"}, false)
+		if !errors.As(err, &h) || h.Status != 409 || h.Code != "quality_unavailable" || h.Asked != "flac" || h.Available != "mp3_320" {
+			t.Fatalf("got %v", err)
+		}
+	})
 	t.Run("missing asset", func(t *testing.T) {
 		c := script(t, exchange{method: "POST", address: mainURL + "/qobuz-asset", reply: `{"n":"Track.flac"}`})
 		if _, err := c.Asset(t.Context(), Permit{}, Track{Source: Qobuz}, Format{}, false); !errors.Is(err, ErrDelivery) {
@@ -97,7 +138,7 @@ func TestJobs(t *testing.T) {
 			c := script(t,
 				exchange{method: "GET", address: location, reply: `{"status":"waiting","progress":12}`},
 				exchange{method: "GET", address: location, reply: `{"status":"done","` + tc.fileKey + `":"file.flac","pretty_name":"音乐.flac","size_bytes":42,"quality":"flac"}`},
-				exchange{method: "GET", address: location, reply: `{"status":"error","error":"no_disponible"}`})
+				exchange{method: "GET", address: location, reply: `{"status":"error","error":"no_disponible","error_type":"structural"}`})
 			got, err := c.Job(t.Context(), tc.source, "a/b")
 			if err != nil || got.Status != "waiting" {
 				t.Fatalf("%+v %v", got, err)
@@ -107,7 +148,7 @@ func TestJobs(t *testing.T) {
 				t.Fatalf("%+v %v", got, err)
 			}
 			got, err = c.Job(t.Context(), tc.source, "a/b")
-			if err != nil || got.Status != "error" || got.Error != "no_disponible" {
+			if err != nil || got.Status != "error" || got.Error != "no_disponible" || got.ErrorType != "structural" {
 				t.Fatalf("%+v %v", got, err)
 			}
 		})
@@ -172,6 +213,21 @@ func TestReceipts(t *testing.T) {
 			}
 		})
 	}
+	t.Run("Deezer direct asset-done", func(t *testing.T) {
+		c := script(t, exchange{method: "POST", address: mainURL + "/asset-done", status: 204, check: func(r *http.Request) {
+			input := body(t, r)
+			if input["ok"] != true || input["url"] != "https://www.deezer.com/track/42" ||
+				input["quality"] != "FLAC" || input["filename"] != "曲.flac" || input["size"] != float64(27) {
+				t.Fatal(input)
+			}
+		}})
+		if err := c.Done(t.Context(), Deezer, "", Receipt{
+			OK: true, URL: "https://www.deezer.com/track/42", Title: "曲", Artist: "艺人",
+			Quality: "FLAC", Filename: "曲.flac", Size: 27,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestDirectAndProxy(t *testing.T) {

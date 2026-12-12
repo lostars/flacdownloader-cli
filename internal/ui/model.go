@@ -54,6 +54,7 @@ type Model struct {
 	tableCache                 tableCache
 	bodyCache                  []string
 	bodyWidth                  int
+	bodyMinWidth               int
 
 	grantExpiry   time.Time
 	grantRejected bool

@@ -36,10 +36,25 @@ var (
 type HTTPError struct {
 	Status     int
 	Code       string
+	Asked      string
+	Available  string
 	Endpoint   string
 	Host       string
 	RetryAt    time.Time
 	Challenged bool
+}
+
+func deezerQualityLabel(code string) string {
+	switch strings.ToLower(strings.TrimSpace(code)) {
+	case "flac":
+		return "FLAC"
+	case "mp3_320", "mp3":
+		return "MP3 320"
+	case "mp3_128":
+		return "MP3 128"
+	default:
+		return code
+	}
 }
 
 func (e *HTTPError) Error() string {
@@ -49,8 +64,17 @@ func (e *HTTPError) Error() string {
 	if e.Status == http.StatusTooManyRequests {
 		return i18n.Tf("site rate limited; retry after %s", "站点限流，可在 %s 后重试", e.RetryAt.Local().Format("15:04:05"))
 	}
-	if e.Code == "solo_aac" {
+	switch e.Code {
+	case "solo_aac":
 		return i18n.T("this TIDAL track is AAC only", "TIDAL 此曲仅提供 AAC")
+	case "flac_unavailable":
+		return i18n.T("FLAC is not available for this Deezer track (try MP3 320)", "Deezer 此曲无 FLAC 音源（可改选 MP3 320）")
+	case "quality_unavailable":
+		if e.Asked != "" && e.Available != "" {
+			return i18n.Tf("requested quality %s is unavailable on Deezer (available: %s)", "Deezer 此曲无所选音质 %s（可用：%s）",
+				deezerQualityLabel(e.Asked), deezerQualityLabel(e.Available))
+		}
+		return i18n.T("requested quality is unavailable for this Deezer track", "Deezer 此曲不提供所选音质")
 	}
 	if e.Is(ErrCredential) {
 		return i18n.Tf("site endpoint %s rejected credential (HTTP %d, %s)", "站点接口 %s 拒绝凭证（HTTP %d，%s）", e.Endpoint, e.Status, strings.ToLower(e.Code))
@@ -354,9 +378,20 @@ func (c *Client) jsonOnce(ctx context.Context, timeout time.Duration, base, meth
 		return false, &HTTPError{Status: resp.StatusCode, Endpoint: endpoint, Host: host, RetryAt: c.rateLimited(host, resp.Header.Get("Retry-After"))}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var body struct{ Error string }
+		var body struct {
+			Error     string
+			Asked     string
+			Available string
+		}
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 16384)).Decode(&body)
-		return resp.StatusCode >= 500, &HTTPError{Status: resp.StatusCode, Code: body.Error, Endpoint: endpoint, Host: host}
+		return resp.StatusCode >= 500, &HTTPError{
+			Status:    resp.StatusCode,
+			Code:      body.Error,
+			Asked:     body.Asked,
+			Available: body.Available,
+			Endpoint:  endpoint,
+			Host:      host,
+		}
 	}
 	c.resetBackoff(host)
 	if output == nil {
@@ -373,7 +408,7 @@ func (c *Client) jsonOnce(ctx context.Context, timeout time.Duration, base, meth
 		return false, &HTTPError{Status: resp.StatusCode, Code: status.Error, Endpoint: endpoint}
 	}
 	if err := json.Unmarshal(body, output); err != nil {
-		return false, i18n.Errorf("site endpoint %s returned an unrecognized payload", "站点接口 %s 返回未识别的数据结构", endpoint)
+		return false, i18n.Errorf("site endpoint %s returned an unrecognized payload: %v", "站点接口 %s 返回未识别的数据结构: %v", endpoint, err)
 	}
 	return false, nil
 }

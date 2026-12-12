@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -224,6 +225,8 @@ func TestDeezerQueueResumesWithoutNewGrant(t *testing.T) {
 		switch r.URL.Path {
 		case "/prepare":
 			return jsonResponse(200, `{"t":"permit"}`), nil
+		case "/asset":
+			return jsonResponse(503, ""), nil
 		case "/download":
 			submits++
 			return jsonResponse(200, `{"job_id":"q1"}`), nil
@@ -267,6 +270,9 @@ func TestAmbiguousQueueIsNotSubmittedAgain(t *testing.T) {
 		if r.URL.Path == "/prepare" {
 			return jsonResponse(200, `{"t":"permit"}`), nil
 		}
+		if r.URL.Path == "/asset" {
+			return jsonResponse(503, ""), nil
+		}
 		if r.URL.Path != "/download" {
 			t.Fatal(r.URL)
 		}
@@ -281,6 +287,181 @@ func TestAmbiguousQueueIsNotSubmittedAgain(t *testing.T) {
 	}
 	if submits != 1 {
 		t.Fatalf("got %d submissions", submits)
+	}
+}
+
+func largeFLACFixture(t *testing.T) []byte {
+	t.Helper()
+	base := fixture(t)
+	tmp := filepath.Join(t.TempDir(), "large.flac")
+	f, err := os.Create(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = metadata.Write(t.Context(), bytes.NewReader(base), f, ".flac",
+		site.Metadata{Title: strings.Repeat("x", 2600)}, metadata.Cover{})
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) <= deezerChunkSize {
+		t.Fatalf("fixture too small for Blowfish chunk encryption: %d", len(data))
+	}
+	return data
+}
+
+func TestDeezerDirectDownloadsDecryptsAndReportsAssetDone(t *testing.T) {
+	plain := largeFLACFixture(t)
+	const keyHex = "0123456789abcdef0123456789abcdef"
+	const mediaURL = "https://e-cdns-proxy-a.dzcdn.net/mobile/1/example?exp=1"
+	encrypted := encryptDeezerBytes(t, plain, keyHex)
+	if bytes.HasPrefix(encrypted, []byte("fLaC")) {
+		t.Fatal("encrypted stream still starts with fLaC")
+	}
+
+	var doneBody map[string]any
+	m := testManager(t, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/prepare":
+			return jsonResponse(200, `{"t":"permit"}`), nil
+		case "/asset":
+			if r.Header.Get("X-DL-Token") != "permit" {
+				t.Fatalf("missing token: %q", r.Header.Get("X-DL-Token"))
+			}
+			return jsonResponse(200, fmt.Sprintf(
+				`{"u":%q,"k":%q,"n":"Art - 曲名.flac","q":"FLAC","fmt":"flac","s":%d,"m":{"title":"Tagged","artist":"Art","source_id":"12"}}`,
+				mediaURL, keyHex, len(encrypted),
+			)), nil
+		case "/cdn":
+			if r.URL.Host != "dl.flacdownloader.com" || r.URL.Query().Get("url") != mediaURL {
+				t.Fatalf("unexpected proxy URL: %s", r.URL)
+			}
+			return response(200, http.Header{"Etag": {`"dz1"`}}, encrypted, int64(len(encrypted))), nil
+		case "/asset-done":
+			if err := json.NewDecoder(r.Body).Decode(&doneBody); err != nil {
+				t.Fatal(err)
+			}
+			return jsonResponse(204, ""), nil
+		default:
+			t.Fatalf("unexpected request: %s", r.URL)
+			return nil, nil
+		}
+	})
+	task := exampleTask(site.Deezer)
+	task.Format = site.Format{ID: "flac", Label: "FLAC"}
+	got, err := m.Download(t.Context(), task, &listener{})
+	if err != nil {
+		t.Fatalf("Deezer direct download failed: %v", err)
+	}
+	if filepath.Base(got.Path) != "Art - 曲名.flac" || got.Warning != "" {
+		t.Fatalf("got %+v", got)
+	}
+	f, err := os.Open(got.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if ext, err := metadata.Detect(f); err != nil || ext != ".flac" {
+		t.Fatalf("decrypted output is not valid FLAC: ext=%q err=%v", ext, err)
+	}
+	if doneBody["ok"] != true || doneBody["url"] != "https://www.deezer.com/track/12" ||
+		doneBody["title"] != "Tagged" || doneBody["quality"] != "FLAC" || doneBody["filename"] != "Art - 曲名.flac" {
+		t.Fatalf("unexpected /asset-done payload: %v", doneBody)
+	}
+	// Verify no leftover .part or .tmp staging files remain.
+	leftovers, _ := filepath.Glob(filepath.Join(m.OutputDir, ".flacdownloader-*"))
+	if len(leftovers) != 0 {
+		t.Fatalf("leftover staging files: %v", leftovers)
+	}
+}
+
+func TestDeezerDirect409StopsWithoutQueueFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, wantCode string
+	}{
+		{"flac unavailable", `{"error":"flac_unavailable"}`, "flac_unavailable"},
+		{"quality unavailable", `{"error":"quality_unavailable","asked":"flac","available":"mp3_320"}`, "quality_unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			queueCalls := 0
+			m := testManager(t, func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Path {
+				case "/prepare":
+					return jsonResponse(200, `{"t":"permit"}`), nil
+				case "/asset":
+					return jsonResponse(409, tc.body), nil
+				case "/download":
+					queueCalls++
+					return jsonResponse(200, `{"job_id":"should-not-run"}`), nil
+				default:
+					t.Fatalf("unexpected request: %s", r.URL)
+					return nil, nil
+				}
+			})
+			task := exampleTask(site.Deezer)
+			task.Format = site.Format{ID: "flac", Label: "FLAC"}
+			_, err := m.Download(t.Context(), task, &listener{})
+			var h *site.HTTPError
+			if !errors.As(err, &h) || h.Status != 409 || h.Code != tc.wantCode {
+				t.Fatalf("got err=%v, want 409 %s", err, tc.wantCode)
+			}
+			if queueCalls != 0 {
+				t.Fatalf("409 %s fell back to queue %d times", tc.wantCode, queueCalls)
+			}
+		})
+	}
+}
+
+func TestDeezerDirectCorruptFallsBackToQueueAndReportsFailedTransfer(t *testing.T) {
+	const keyHex = "0123456789abcdef0123456789abcdef"
+	const mediaURL = "https://e-cdns-proxy-a.dzcdn.net/mobile/1/corrupt"
+	garbage := bytes.Repeat([]byte("not-audio!"), 300)
+	var reportedOK *bool
+	m := testManager(t, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/prepare":
+			return jsonResponse(200, `{"t":"permit"}`), nil
+		case "/asset":
+			return jsonResponse(200, fmt.Sprintf(`{"u":%q,"k":%q,"n":"Track.flac","q":"FLAC","s":%d}`, mediaURL, keyHex, len(garbage))), nil
+		case "/cdn":
+			return response(200, nil, garbage, int64(len(garbage))), nil
+		case "/download":
+			return jsonResponse(200, `{"job_id":"q9"}`), nil
+		case "/status/q9":
+			return jsonResponse(200, `{"status":"done","filename":"q9.flac","pretty_name":"Track.flac","size_bytes":165}`), nil
+		case "/file/q9.flac":
+			return response(502, nil, nil, 0), nil
+		case "/api/deezer/download-done":
+			var body struct {
+				JobID string `json:"job_id"`
+				OK    bool   `json:"ok"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if body.JobID != "q9" {
+				t.Fatalf("job_id = %q", body.JobID)
+			}
+			reportedOK = &body.OK
+			return jsonResponse(204, ""), nil
+		default:
+			t.Fatalf("unexpected request: %s", r.URL)
+			return nil, nil
+		}
+	})
+	task := exampleTask(site.Deezer)
+	task.Format = site.Format{ID: "flac", Label: "FLAC"}
+	if _, err := m.Download(t.Context(), task, &listener{}); err == nil {
+		t.Fatal("expected queue transfer failure")
+	}
+	if reportedOK == nil || *reportedOK {
+		t.Fatalf("expected /api/deezer/download-done ok=false, got %v", reportedOK)
 	}
 }
 

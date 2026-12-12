@@ -209,6 +209,131 @@ func (n *tagNumber) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+type flexInt64 int64
+
+func (v *flexInt64) UnmarshalJSON(data []byte) error {
+	s := strings.TrimSpace(string(data))
+	if s == "" || s == "null" {
+		*v = 0
+		return nil
+	}
+	if s[0] == '"' {
+		var raw string
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return err
+		}
+		s = strings.TrimSpace(raw)
+		if s == "" {
+			*v = 0
+			return nil
+		}
+	}
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		*v = flexInt64(n)
+		return nil
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return err
+	}
+	*v = flexInt64(f)
+	return nil
+}
+
+type flexText string
+
+func (v *flexText) UnmarshalJSON(data []byte) error {
+	s := strings.TrimSpace(string(data))
+	if s == "" || s == "null" {
+		*v = ""
+		return nil
+	}
+	switch s[0] {
+	case '"':
+		var raw string
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return err
+		}
+		*v = flexText(raw)
+		return nil
+	case '[':
+		var items []json.RawMessage
+		if err := json.Unmarshal(data, &items); err != nil {
+			return err
+		}
+		var parts []string
+		seen := make(map[string]struct{}, len(items))
+		for _, item := range items {
+			var elem flexText
+			if err := json.Unmarshal(item, &elem); err != nil {
+				continue
+			}
+			text := strings.TrimSpace(string(elem))
+			if text == "" {
+				continue
+			}
+			if _, ok := seen[text]; !ok {
+				seen[text] = struct{}{}
+				parts = append(parts, text)
+			}
+		}
+		*v = flexText(strings.Join(parts, ", "))
+		return nil
+	case '{':
+		var obj struct {
+			Name  flexText `json:"name"`
+			Title flexText `json:"title"`
+		}
+		if err := json.Unmarshal(data, &obj); err != nil {
+			return err
+		}
+		*v = flexText(first(string(obj.Name), string(obj.Title)))
+		return nil
+	default:
+		*v = flexText(s)
+		return nil
+	}
+}
+
+type flexBool struct {
+	ptr *bool
+}
+
+func (v *flexBool) UnmarshalJSON(data []byte) error {
+	s := strings.TrimSpace(string(data))
+	if s == "" || s == "null" {
+		v.ptr = nil
+		return nil
+	}
+	if s[0] == '"' {
+		var raw string
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return err
+		}
+		s = strings.ToLower(strings.TrimSpace(raw))
+		if s == "" {
+			v.ptr = nil
+			return nil
+		}
+	}
+	switch s {
+	case "true", "1", "yes":
+		b := true
+		v.ptr = &b
+		return nil
+	case "false", "0", "no":
+		b := false
+		v.ptr = &b
+		return nil
+	default:
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			b := f != 0
+			v.ptr = &b
+		}
+		return nil
+	}
+}
+
 type Metadata struct {
 	Title       string    `json:"title"`
 	Artist      string    `json:"artist"`
@@ -235,6 +360,72 @@ type Metadata struct {
 	Source      string    `json:"source"`
 	SourceID    ID        `json:"source_id"`
 	Explicit    *bool     `json:"explicit"`
+}
+
+func (m *Metadata) UnmarshalJSON(data []byte) error {
+	s := strings.TrimSpace(string(data))
+	if s == "" || s == "null" || s[0] == '[' {
+		*m = Metadata{}
+		return nil
+	}
+	var raw struct {
+		Title       flexText `json:"title"`
+		Artist      flexText `json:"artist"`
+		Artists     Artists  `json:"artists"`
+		Album       flexText `json:"album"`
+		AlbumArtist flexText `json:"album_artist"`
+		Cover       flexText `json:"cover"`
+		Date        flexText `json:"date"`
+		Year        flexText `json:"year"`
+		Track       flexText `json:"track"`
+		TrackTotal  flexText `json:"track_total"`
+		Disc        flexText `json:"disk"`
+		DiscTotal   flexText `json:"disk_total"`
+		Duration    flexText `json:"duration"`
+		BPM         flexText `json:"bpm"`
+		Genre       flexText `json:"genre"`
+		Label       flexText `json:"label"`
+		ISRC        flexText `json:"isrc"`
+		Barcode     flexText `json:"barcode"`
+		Copyright   flexText `json:"copyright"`
+		Composer    flexText `json:"composer"`
+		Producer    flexText `json:"producer"`
+		Work        flexText `json:"work"`
+		Source      flexText `json:"source"`
+		SourceID    flexText `json:"source_id"`
+		Explicit    flexBool `json:"explicit"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*m = Metadata{
+		Title:       string(raw.Title),
+		Artist:      string(raw.Artist),
+		Artists:     raw.Artists,
+		Album:       string(raw.Album),
+		AlbumArtist: string(raw.AlbumArtist),
+		Cover:       string(raw.Cover),
+		Date:        string(raw.Date),
+		Year:        ID(raw.Year),
+		Track:       ID(raw.Track),
+		TrackTotal:  ID(raw.TrackTotal),
+		Disc:        ID(raw.Disc),
+		DiscTotal:   ID(raw.DiscTotal),
+		Duration:    ID(raw.Duration),
+		BPM:         tagNumber(raw.BPM),
+		Genre:       string(raw.Genre),
+		Label:       string(raw.Label),
+		ISRC:        string(raw.ISRC),
+		Barcode:     ID(raw.Barcode),
+		Copyright:   string(raw.Copyright),
+		Composer:    string(raw.Composer),
+		Producer:    string(raw.Producer),
+		Work:        string(raw.Work),
+		Source:      string(raw.Source),
+		SourceID:    ID(raw.SourceID),
+		Explicit:    raw.Explicit.ptr,
+	}
+	return nil
 }
 
 func first(values ...string) string {

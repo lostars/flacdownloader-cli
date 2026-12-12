@@ -12,6 +12,8 @@ import (
 	"flacdownloader/internal/site"
 )
 
+const ruleMarker = "\x00rule"
+
 func (m *Model) contentWidth() int {
 	return min(max(1, m.width), maxContentWidth)
 }
@@ -81,34 +83,38 @@ func (m *Model) View() tea.View {
 	}
 	bodyHeight := max(1, m.height-headerRows-footerRows)
 
-	if m.bodyCache == nil {
-		body := m.bodyView(active, width, bodyHeight)
+	chromeWidth := 0
+	for _, line := range header {
+		chromeWidth = max(chromeWidth, ansi.StringWidth(line))
+	}
+	if queueHeading != "" {
+		chromeWidth = max(chromeWidth, ansi.StringWidth(queueHeading))
+	}
+	for _, line := range footer {
+		chromeWidth = max(chromeWidth, ansi.StringWidth(line))
+	}
+	chromeWidth = min(chromeWidth, width)
+
+	if m.bodyCache == nil || m.bodyMinWidth != chromeWidth {
+		body := m.bodyView(active, width, bodyHeight, chromeWidth)
 		if len(body) > bodyHeight {
 			body = body[:bodyHeight]
 		}
 		bodyWidth := 0
 		for i, line := range body {
+			if line == ruleMarker {
+				continue
+			}
 			body[i] = ansi.Truncate(line, width, "…")
 			bodyWidth = max(bodyWidth, ansi.StringWidth(body[i]))
 		}
 		m.bodyCache = body
 		m.bodyWidth = bodyWidth
+		m.bodyMinWidth = chromeWidth
 	}
 
-	rule := ""
-	if showRules {
-		occupied := m.bodyWidth
-		for _, line := range header {
-			occupied = max(occupied, ansi.StringWidth(line))
-		}
-		if queueHeading != "" {
-			occupied = max(occupied, ansi.StringWidth(queueHeading))
-		}
-		for _, line := range footer {
-			occupied = max(occupied, ansi.StringWidth(line))
-		}
-		rule = m.theme.rule(min(max(1, occupied), width))
-	}
+	occupied := max(chromeWidth, m.bodyWidth)
+	rule := m.theme.rule(min(max(1, occupied), width))
 
 	lines := make([]string, 0, m.height)
 	lines = append(lines, header...)
@@ -118,7 +124,13 @@ func (m *Model) View() tea.View {
 	if queueHeading != "" {
 		lines = append(lines, queueHeading)
 	}
-	lines = append(lines, m.bodyCache...)
+	for _, line := range m.bodyCache {
+		if line == ruleMarker {
+			lines = append(lines, rule)
+		} else {
+			lines = append(lines, line)
+		}
+	}
 	for len(lines) < m.height-footerRows {
 		lines = append(lines, "")
 	}
@@ -158,10 +170,10 @@ func (m *Model) footerLines(active page, width int) []string {
 	return []string{summary, m.shortcutBar(active, width)}
 }
 
-func (m *Model) bodyView(active page, width, height int) []string {
+func (m *Model) bodyView(active page, width, height, minWidth int) []string {
 	th := m.theme
 	if active == queuePage {
-		return m.queue.body(width, height, th)
+		return m.queue.body(width, height, minWidth, th)
 	}
 	var lines []string
 	if m.maintenance {
@@ -262,14 +274,26 @@ func (m *Model) bodyView(active page, width, height int) []string {
 	if len(grid.rows) > 0 {
 		space = max(1, space-1-ruleHeight)
 	}
+	listMinWidth := minWidth
+	for _, line := range lines {
+		listMinWidth = max(listMinWidth, ansi.StringWidth(line))
+	}
+	if status != "" {
+		listMinWidth = max(listMinWidth, ansi.StringWidth(safe(status)))
+	} else if note != "" {
+		listMinWidth = max(listMinWidth, ansi.StringWidth(safe(note)))
+	}
+	listMinWidth = min(listMinWidth, width)
+
 	if len(grid.rows) > 0 {
+		grid = grid.expandTo(listMinWidth)
 		lines = append(lines, grid.render(m.cursor, space, width, m.tableScroll, th, showRule)...)
 	} else if len(entries) > 0 {
 		maxEntry := 0
 		for _, entry := range entries {
 			maxEntry = max(maxEntry, ansi.StringWidth(entry))
 		}
-		padWidth := min(maxEntry, max(0, width-tablePrefix))
+		padWidth := min(max(maxEntry, listMinWidth-tablePrefix), max(0, width-tablePrefix))
 		start := max(0, min(m.cursor-space+1, len(entries)-space))
 		for i := start; i < min(len(entries), start+space); i++ {
 			if i == m.cursor {

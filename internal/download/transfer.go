@@ -270,7 +270,7 @@ func resetPart(root *os.Root, part, statePath string, state *checkpoint) error {
 	if err := root.Remove(part); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	state.ETag, state.Total, state.Complete, state.Object = "", 0, false, ""
+	state.ETag, state.Total, state.Complete, state.Object, state.Key = "", 0, false, "", ""
 	if err := writeCheckpoint(statePath, *state, false); err != nil {
 		return err
 	}
