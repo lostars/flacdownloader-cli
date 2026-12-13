@@ -127,9 +127,15 @@ func TestHomeSettingsAndShortcutsEachUseOneLine(t *testing.T) {
 	m.remain = &remaining
 	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
 	header := strings.Join(lines[:2], " ")
-	if !strings.Contains(header, "fd_sp 有效至") || !strings.Contains(header, "下载目录") ||
-		!strings.Contains(header, "剩余解析额度 98") {
-		t.Fatalf("settings missing from header: %q", lines)
+	if !strings.Contains(header, "下载目录") || strings.Contains(header, "fd_sp") || strings.Contains(header, "剩余解析额度") {
+		t.Fatalf("default header should show only output dir, got: %q", lines[:2])
+	}
+	m.SetDebug(true)
+	debugLines := strings.Split(ansi.Strip(m.View().Content), "\n")
+	debugHeader := strings.Join(debugLines[:2], " ")
+	if !strings.Contains(debugHeader, "fd_sp 有效至") || !strings.Contains(debugHeader, "下载目录") ||
+		!strings.Contains(debugHeader, "剩余解析额度 98") {
+		t.Fatalf("debug settings missing from header: %q", debugLines)
 	}
 	for _, hint := range []string{"Enter 确认", "Tab 队列", "q 退出"} {
 		if !strings.Contains(lines[len(lines)-1], hint) {
@@ -316,9 +322,19 @@ func TestEnglishLocaleUI(t *testing.T) {
 	m := New(t.Context(), site.NewWithDownloadLimits(nil, 0, cfg.SiteDownloadConcurrency, cfg.SourceDownloadConcurrency), cfg, paths)
 
 	home := ansi.Strip(m.View().Content)
-	for _, want := range []string{"fd_sp not configured", "Output ./downloads", "Qobuz Tracks", "TIDAL Albums", "Top Charts", "Queue  Jobs 0", "Tab Queue"} {
+	if strings.Contains(home, "fd_sp") {
+		t.Errorf("default English home view should hide fd_sp status:\n%s", home)
+	}
+	for _, want := range []string{"Output ./downloads", "Qobuz Tracks", "TIDAL Albums", "Top Charts", "Queue  Jobs 0", "Tab Queue"} {
 		if !strings.Contains(home, want) {
 			t.Errorf("English home view missing %q:\n%s", want, home)
+		}
+	}
+	m.SetDebug(true)
+	debugHome := ansi.Strip(m.View().Content)
+	for _, want := range []string{"fd_sp not configured", "Output ./downloads"} {
+		if !strings.Contains(debugHome, want) {
+			t.Errorf("debug English home view missing %q:\n%s", want, debugHome)
 		}
 	}
 

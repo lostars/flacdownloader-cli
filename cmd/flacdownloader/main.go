@@ -20,6 +20,10 @@ var version = "dev"
 func main() {
 	configPath := flag.String("config", "", i18n.T("path to the configuration file", "配置文件路径"))
 	showVersion := flag.Bool("version", false, i18n.T("print version and exit", "输出版本并退出"))
+	var debug bool
+	debugUsage := i18n.T("enable debug mode (show fd_sp status and quota)", "启用调试模式（顶部显示 fd_sp 状态与剩余额度）")
+	flag.BoolVar(&debug, "d", false, debugUsage)
+	flag.BoolVar(&debug, "debug", false, debugUsage)
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version)
@@ -29,13 +33,13 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := run(*configPath); err != nil {
+	if err := run(*configPath, debug); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(configPath string) error {
+func run(configPath string, debug bool) error {
 	paths, err := config.Locate(configPath)
 	if err != nil {
 		return err
@@ -48,6 +52,8 @@ func run(configPath string) error {
 	defer cancel()
 	client := site.NewWithDownloadLimits(nil, time.Duration(cfg.RequestIntervalMS)*time.Millisecond,
 		cfg.SiteDownloadConcurrency, cfg.SourceDownloadConcurrency)
-	_, err = tea.NewProgram(ui.New(ctx, client, cfg, paths), tea.WithContext(ctx)).Run()
+	model := ui.New(ctx, client, cfg, paths)
+	model.SetDebug(debug)
+	_, err = tea.NewProgram(model, tea.WithContext(ctx)).Run()
 	return err
 }

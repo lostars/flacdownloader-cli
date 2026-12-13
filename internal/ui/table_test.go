@@ -56,7 +56,14 @@ func TestAlbumDetailKeepsYearVisibleWithLongTitle(t *testing.T) {
 	m := testModel(t, config.Defaults())
 	m.page, m.width = albumTracks, 30
 	m.album = site.Album{Title: strings.Repeat("长专辑", 12), Artist: "艺人", Date: "2025-11-30"}
-	header := strings.Split(ansi.Strip(m.View().Content), "\n")[2]
+	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+	header := ""
+	for i, line := range lines {
+		if line != "" && strings.Trim(line, "─") == "" && i+1 < len(lines) {
+			header = lines[i+1]
+			break
+		}
+	}
 	if !strings.HasSuffix(header, "2025") || ansi.StringWidth(header) > m.width {
 		t.Fatalf("album detail header = %q", header)
 	}

@@ -146,16 +146,21 @@ func (m *Model) View() tea.View {
 func (m *Model) headerLines(active page, width int) []string {
 	th := m.theme
 	brand := "Flac Downloader"
-	grant := safe(m.grantStatus())
-	if active == menu {
-		grant += i18n.T(" · Output ", " · 下载目录 ") + safe(m.cfg.OutputDir)
+	var meta string
+	if m.debug {
+		meta = safe(m.grantStatus())
+		if active == menu {
+			meta += i18n.T(" · Output ", " · 下载目录 ") + safe(m.cfg.OutputDir)
+		}
+	} else {
+		meta = i18n.T("Output ", "下载目录 ") + safe(m.cfg.OutputDir)
 	}
-	if ansi.StringWidth(brand)+2+ansi.StringWidth(grant) <= width {
-		return []string{th.title(brand) + "  " + th.mutedText(grant)}
+	if ansi.StringWidth(brand)+2+ansi.StringWidth(meta) <= width {
+		return []string{th.title(brand) + "  " + th.mutedText(meta)}
 	}
 	return []string{
 		th.title(ansi.Truncate(brand, width, "…")),
-		th.mutedText(ansi.Truncate(grant, width, "…")),
+		th.mutedText(ansi.Truncate(meta, width, "…")),
 	}
 }
 

@@ -218,6 +218,7 @@ func TestAlbumFileConfirmationStaysOnSelectedTrack(t *testing.T) {
 
 func TestGlobalStatusChangesOnlyHeaderAndFooter(t *testing.T) {
 	m := testModel(t, config.Defaults())
+	m.SetDebug(true)
 	m.page = query
 	m.source = site.Qobuz
 	m.grantExpiry = m.statusNow.Add(10 * time.Second)

@@ -38,6 +38,7 @@ type Model struct {
 	client *site.Client
 	cfg    config.Config
 	paths  config.Paths
+	debug  bool
 
 	page, previous, formatBack page
 	formatCursor               int
@@ -90,6 +91,11 @@ func New(ctx context.Context, client *site.Client, cfg config.Config, paths conf
 		width: 80, height: 24, theme: defaultTheme(), statusNow: now, grantExpiry: expiry,
 		covers: download.NewCoverCache(0, 0),
 	}
+}
+
+func (m *Model) SetDebug(enabled bool) {
+	m.debug = enabled
+	m.bodyCache = nil
 }
 
 type maintenanceStatus bool
@@ -704,7 +710,7 @@ func (m *Model) grantStatus() string {
 type statusTick struct{ now time.Time }
 
 func (m *Model) statusClock() tea.Cmd {
-	grantValid := m.grantExpiry.After(m.statusNow)
+	grantValid := m.debug && m.grantExpiry.After(m.statusNow)
 	if m.statusPending || m.quitting || (!grantValid && len(m.queue.runs) == 0 && m.queue.cooldown().IsZero()) {
 		return nil
 	}
