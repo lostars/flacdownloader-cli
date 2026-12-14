@@ -171,7 +171,7 @@ func (m *Model) previewPane(active page, width, height int) []string {
 				title:    albumTitle(m.album),
 				subtitle: m.album.Artist,
 				fields: []previewField{
-					{label: i18n.T("Formats", "可选音质"), value: formatSummary(m.albumOptions()), tone: toneAccent},
+					{label: i18n.T("Formats", "可选音质"), value: formatSummary(m.albumOptions())},
 				},
 			}
 		} else {
@@ -180,7 +180,6 @@ func (m *Model) previewPane(active page, width, height int) []string {
 				card.fields = append(card.fields, previewField{
 					label: i18n.T("Formats", "可选音质"),
 					value: opts,
-					tone:  toneAccent,
 				})
 			}
 		}
@@ -225,7 +224,7 @@ func trackPreviewCard(t site.Track) previewCard {
 		fields: []previewField{
 			{label: i18n.T("Artist", "艺人"), value: t.Artist},
 			{label: i18n.T("Album", "专辑"), value: t.Album},
-			{label: i18n.T("Quality", "音质"), value: trackQuality(t), tone: qualityTone(t.BitDepth, t.SamplingRate, t.Hires, t.Lossless)},
+			{label: i18n.T("Quality", "音质"), value: trackQuality(t)},
 			{label: i18n.T("Duration", "时长"), value: formatDuration(t.DurationMS)},
 			{label: i18n.T("Date", "日期"), value: date},
 			{label: i18n.T("Track", "曲序"), value: discTrack},
@@ -264,7 +263,7 @@ func albumPreviewCard(a site.Album) previewCard {
 		subtitle: a.Version,
 		fields: []previewField{
 			{label: i18n.T("Artist", "艺人"), value: a.Artist},
-			{label: i18n.T("Quality", "音质"), value: qualityLabel(a.BitDepth, a.SamplingRate, a.Hires, a.Lossless), tone: qualityTone(a.BitDepth, a.SamplingRate, a.Hires, a.Lossless)},
+			{label: i18n.T("Quality", "音质"), value: qualityLabel(a.BitDepth, a.SamplingRate, a.Hires, a.Lossless)},
 			{label: i18n.T("Date", "日期"), value: date},
 			{label: i18n.T("Tracks", "曲目"), value: tracksText},
 			{label: i18n.T("Genre", "流派"), value: a.Genre},

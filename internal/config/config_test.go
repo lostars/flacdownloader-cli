@@ -177,3 +177,35 @@ func TestWritePrivateFailureKeepsDestination(t *testing.T) {
 		}
 	}
 }
+
+func TestEnsureDefaultCreatesValidConfigOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "config.yaml")
+
+	created, err := EnsureDefault(path)
+	if err != nil || !created {
+		t.Fatalf("first EnsureDefault = (%v, %v), want (true, nil)", created, err)
+	}
+	cfg, err := Load(path)
+	if err != nil || cfg != Defaults() || cfg.OutputDir != "./downloads" {
+		t.Fatalf("loaded default config = %+v, err=%v", cfg, err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != 0600 {
+			t.Fatalf("default config permissions = %v, err=%v", info.Mode(), err)
+		}
+	}
+
+	// Existing file must not be overwritten.
+	if err := os.WriteFile(path, []byte("output_dir: ./custom\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	created, err = EnsureDefault(path)
+	if err != nil || created {
+		t.Fatalf("second EnsureDefault = (%v, %v), want (false, nil)", created, err)
+	}
+	cfg, err = Load(path)
+	if err != nil || cfg.OutputDir != "./custom" {
+		t.Fatalf("EnsureDefault overwrote existing config: %+v, err=%v", cfg, err)
+	}
+}

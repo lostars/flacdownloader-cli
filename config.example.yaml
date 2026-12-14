@@ -1,4 +1,4 @@
-# 在浏览器中取得的站点下载凭证。留空可在 CLI 内按 u 输入。
+# 在浏览器中取得的站点下载凭证。
 fd_sp: ""
 
 cf_bypass_for_scraping_server: ""

@@ -111,7 +111,7 @@ func (m *Model) buildCatalogTable(width int) table {
 			}
 			t := m.tracks[idx]
 			row := []string{t.Title, t.Artist, trackQuality(t)}
-			rowTones := []cellTone{toneDefault, toneDefault, qualityTone(t.BitDepth, t.SamplingRate, t.Hires, t.Lossless)}
+			rowTones := []cellTone{toneDefault, toneDefault, toneDefault}
 			if m.topMode {
 				row = append(row, t.Source.String())
 				rowTones = append(rowTones, toneMuted)
@@ -143,7 +143,7 @@ func (m *Model) buildCatalogTable(width int) table {
 			countTracks := max(a.TrackCount, len(a.Tracks))
 			rows = append(rows, []string{albumTitle(a), a.Artist, qualityLabel(a.BitDepth, a.SamplingRate, a.Hires, a.Lossless),
 				positiveNumber(countTracks), releaseYear(a)})
-			tones = append(tones, []cellTone{toneDefault, toneDefault, qualityTone(a.BitDepth, a.SamplingRate, a.Hires, a.Lossless), toneMuted, toneMuted})
+			tones = append(tones, []cellTone{toneDefault, toneDefault, toneDefault, toneMuted, toneMuted})
 		}
 		return newTable(width, columns, rows, tones)
 	case albumTracks:
@@ -172,7 +172,7 @@ func (m *Model) buildCatalogTable(width int) table {
 			}
 			rows = append(rows, []string{marker, fmt.Sprintf("%d-%02d", max(1, t.DiscNumber), t.TrackNumber),
 				t.Title, t.Artist, trackQuality(t)})
-			tones = append(tones, []cellTone{markerTone, toneMuted, toneDefault, toneDefault, qualityTone(t.BitDepth, t.SamplingRate, t.Hires, t.Lossless)})
+			tones = append(tones, []cellTone{markerTone, toneMuted, toneDefault, toneDefault, toneDefault})
 		}
 		return newTable(width, columns, rows, tones)
 	default:
@@ -531,19 +531,6 @@ func qualityLabel(depth int, rate float64, hires bool, lossless *bool) string {
 		return i18n.T("AAC only", "仅 AAC")
 	default:
 		return "—"
-	}
-}
-
-func qualityTone(depth int, rate float64, hires bool, lossless *bool) cellTone {
-	switch {
-	case hires || depth >= 24 || rate > 48:
-		return toneAccent
-	case lossless != nil && !*lossless:
-		return toneWarn
-	case depth == 0 && rate == 0 && lossless == nil:
-		return toneMuted
-	default:
-		return toneDefault
 	}
 }
 

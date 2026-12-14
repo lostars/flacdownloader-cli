@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -45,6 +46,11 @@ func run(configPath string, debug bool) error {
 	paths, err := config.Locate(configPath)
 	if err != nil {
 		return err
+	}
+	if strings.TrimSpace(configPath) == "" {
+		if _, err := config.EnsureDefault(paths.Config); err != nil {
+			return err
+		}
 	}
 	cfg, err := paths.LoadConfig()
 	if err != nil {
