@@ -97,6 +97,18 @@ func (m *Model) renderPageBody(target page, l uiLayout, bodyHeight int) []string
 		return out
 	}
 
+	if target == detailPage {
+		lines := m.previewPane(m.detailBack, l.innerWidth, bodyHeight)
+		if len(lines) > bodyHeight {
+			lines = lines[:bodyHeight]
+		}
+		out := make([]string, len(lines))
+		for i, line := range lines {
+			out[i] = padStr + ansi.Truncate(line, l.innerWidth, "…")
+		}
+		return out
+	}
+
 	left := m.leftBodyView(target, l.leftWidth, bodyHeight, l.split)
 	if len(left) > bodyHeight {
 		left = left[:bodyHeight]
@@ -209,6 +221,11 @@ func (m *Model) pageCrumb(active page, maxW int) string {
 			return ansi.Truncate(label, max(0, maxW-ansi.StringWidth(suffix)), "…") + suffix
 		}
 		return ansi.Truncate(label, maxW, "…")
+	case detailPage:
+		if m.detailBack == albums {
+			return i18n.T("Album Details", "专辑详情")
+		}
+		return i18n.T("Track Details", "曲目详情")
 	case queuePage:
 		return m.queueHeading(maxW)
 	default:
@@ -277,6 +294,8 @@ func (m *Model) modePill(active page) (string, cellTone) {
 		return i18n.T("CONFIRM", "确认"), toneDanger
 	case active == queuePage:
 		return i18n.T("QUEUE", "队列"), toneQueue
+	case active == detailPage:
+		return i18n.T("DETAIL", "详情"), toneAccent
 	case m.formatOpen:
 		return i18n.T("QUALITY", "音质"), toneWarn
 	case m.visualMode:
@@ -416,6 +435,11 @@ func (m *Model) positionTag(active page) string {
 			return "0/0"
 		}
 		return fmt.Sprintf("%d/%d", min(max(m.cursor+1, 1), total), total)
+	case detailPage:
+		if m.detailBack == albums {
+			return i18n.T("Album Details", "专辑详情")
+		}
+		return i18n.T("Track Details", "曲目详情")
 	case queuePage:
 		total := m.visibleCount(queuePage)
 		if total == 0 {
@@ -680,6 +704,9 @@ func (m *Model) shortcutBar(active page, width int) string {
 		}
 	case tracks, albums:
 		add("Enter", "Open", "打开", true)
+		if m.canOpenDetail() {
+			add("i", "Info", "详情", true)
+		}
 		if active == tracks && m.topMode && len(m.topTabs) > 1 {
 			add("←/→", "Chart", "切榜", true)
 		} else if m.filterQuery == "" && m.hasPrevPage() && m.hasNextPage() {
@@ -700,10 +727,19 @@ func (m *Model) shortcutBar(active page, width int) string {
 			add("Esc", "Cancel", "取消", true)
 		} else {
 			add("Space", "Toggle", "选曲", true)
-			add("v", "Visual", "框选", false)
+			if m.canOpenDetail() {
+				add("i", "Info", "详情", true)
+			} else {
+				add("v", "Visual", "框选", false)
+			}
 			add("Enter", "Quality", "选音质", true)
 			add("?", "Help", "帮助", false)
 		}
+	case detailPage:
+		add("i/Esc", "Back", "返回", true)
+		add("Tab", "Queue", "队列", true)
+		add("s", "Search", "搜索", false)
+		add("?", "Help", "帮助", false)
 	case queuePage:
 		q := &m.queue
 		if len(q.items) > 0 {

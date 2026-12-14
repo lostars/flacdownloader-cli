@@ -546,12 +546,22 @@ func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
 			entries = append(entries,
 				helpEntry{"/", i18n.T("Live local filter", "页内实时筛选")},
 			)
+			if !m.layout().split {
+				entries = append(entries, helpEntry{"i", i18n.T("Show details", "查看详情")})
+			}
 		case albumTracks:
 			entries = append(entries,
 				helpEntry{"Space", i18n.T("Toggle track & advance", "选曲并下移")},
 				helpEntry{"v", i18n.T("Visual range select", "区间连续选曲")},
 				helpEntry{"a / u", i18n.T("Toggle all / Clear all", "全选切换 / 清空")},
 				helpEntry{"/", i18n.T("Live local filter", "页内实时筛选")},
+			)
+			if !m.layout().split {
+				entries = append(entries, helpEntry{"i", i18n.T("Show details", "查看详情")})
+			}
+		case detailPage:
+			entries = append(entries,
+				helpEntry{"i / Esc", i18n.T("Back to list", "返回列表")},
 			)
 		case queuePage:
 			entries = append(entries,

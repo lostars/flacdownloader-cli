@@ -65,6 +65,7 @@ When a credential is rejected, affected jobs pause in the download queue without
 | `←` / `→` | Previous / next page (search results) or switch region / source (Top Charts) |
 | `1`–`9` | Switch chart tab directly (Top Charts) or pick quality immediately (Quality popup) |
 | `/` | Live local filter |
+| `i` | Open full-page track/album details when terminal is too narrow for split preview (`i` / `Esc` to return) |
 | `Space` / `v` / `a` / `u` | Toggle track & advance / visual range select / toggle all / clear all (Album detail) |
 
 ### Download Queue & Global

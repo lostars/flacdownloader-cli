@@ -26,6 +26,7 @@ const (
 	tracks
 	albums
 	albumTracks
+	detailPage
 	queuePage
 )
 
@@ -42,6 +43,7 @@ type Model struct {
 	debug  bool
 
 	page            page
+	detailBack      page
 	formatOpen      bool
 	formatFromAlbum bool
 	formatCursor    int
@@ -298,6 +300,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		if m.page == detailPage && m.layout().split {
+			m.page = m.detailBack
+			m.detailBack = query
+		}
 		cmd = m.syncActiveCover(false)
 	case tea.BackgroundColorMsg:
 		m.theme = newTheme(msg.IsDark())
@@ -793,7 +799,11 @@ func (m *Model) openGlobalSearch() tea.Cmd {
 		statusCmd = m.applySearchTarget(0)
 	}
 
-	if !fromQueue && !m.topMode && (fromPage == tracks || fromPage == albums || fromPage == albumTracks) && m.queryText != "" {
+	originPage := fromPage
+	if originPage == detailPage {
+		originPage = m.detailBack
+	}
+	if !fromQueue && !m.topMode && (originPage == tracks || originPage == albums || originPage == albumTracks) && m.queryText != "" {
 		runes := []rune(m.queryText)
 		m.input = textInput{value: runes, at: len(runes)}
 	} else {
@@ -915,6 +925,9 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 			m.queryPick = false
 			return nil
 		}
+		if m.page == detailPage {
+			return m.back()
+		}
 		if m.visualMode {
 			m.exitVisual(false)
 			return nil
@@ -948,6 +961,12 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 	}
 	if m.queue.open {
 		return m.queueKey(key)
+	}
+	if m.page == detailPage {
+		if k == "i" {
+			return m.back()
+		}
+		return nil
 	}
 	halfPage := max(1, (m.height-4)/2)
 	count := m.itemCount()
@@ -999,6 +1018,12 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 			m.filterActive = true
 			runes := []rune(m.filterQuery)
 			m.filterInput = textInput{value: runes, at: len(runes)}
+		}
+	case "i":
+		if m.canOpenDetail() {
+			m.detailBack = m.page
+			m.page = detailPage
+			return m.syncActiveCover(false)
 		}
 	case "left":
 		if m.page == tracks && m.topMode {
@@ -1238,7 +1263,26 @@ func (m *Model) confirmFormat() tea.Cmd {
 	return m.enqueue(tasks, name)
 }
 
+func (m *Model) canOpenDetail() bool {
+	if m.layout().split || m.visualMode || m.queue.open {
+		return false
+	}
+	switch m.page {
+	case tracks, albums:
+		return m.visibleCount(m.page) > 0
+	case albumTracks:
+		return true
+	default:
+		return false
+	}
+}
+
 func (m *Model) back() tea.Cmd {
+	if m.page == detailPage {
+		m.page = m.detailBack
+		m.detailBack = query
+		return m.syncActiveCover(false)
+	}
 	m.cancelLoad()
 	m.status, m.note = "", ""
 	m.exitVisual(false)
@@ -1257,6 +1301,10 @@ func (m *Model) back() tea.Cmd {
 		}
 		if m.queryReturnPage != query {
 			m.page = m.queryReturnPage
+			if m.page == detailPage && m.layout().split {
+				m.page = m.detailBack
+				m.detailBack = query
+			}
 			m.cursor = m.queryReturnCursor
 			m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
 			return nil
@@ -1615,7 +1663,11 @@ func (m *Model) finishLoad(msg loaded) tea.Cmd {
 }
 
 func (m *Model) activeCoverURL() string {
-	switch m.displayPage() {
+	target := m.displayPage()
+	if target == detailPage {
+		target = m.detailBack
+	}
+	switch target {
 	case albumTracks:
 		return strings.TrimSpace(m.album.Cover)
 	case albums:
@@ -1628,6 +1680,18 @@ func (m *Model) activeCoverURL() string {
 		}
 	}
 	return ""
+}
+
+func (m *Model) coverViewport() (width, height int, ok bool) {
+	l := m.layout()
+	rightH := max(1, l.height-5)
+	if l.split {
+		return l.rightWidth, rightH, true
+	}
+	if m.displayPage() == detailPage {
+		return l.innerWidth, rightH, true
+	}
+	return 0, 0, false
 }
 
 func (m *Model) hasCachedPreviewCover(coverURL string) bool {
@@ -1668,9 +1732,9 @@ func (m *Model) syncActiveCover(debounce bool) tea.Cmd {
 		m.cancelCoverFetch()
 		return m.clearKittyCover()
 	}
-	if !m.layout().split {
+	if _, _, ok := m.coverViewport(); !ok {
 		m.cancelCoverFetch()
-		return nil
+		return m.clearKittyCover()
 	}
 	if m.cover.url == target && m.cover.img != nil {
 		m.cover.debounceSeq++
@@ -1776,7 +1840,7 @@ func (m *Model) fetchCover(coverURL string) tea.Cmd {
 		return nil
 	}
 	mode := m.coverMode()
-	if mode == coverNone || !m.layout().split {
+	if _, _, ok := m.coverViewport(); mode == coverNone || !ok {
 		return nil
 	}
 	if m.cover.url == coverURL && m.cover.img != nil {
@@ -1843,7 +1907,7 @@ func (m *Model) prefetchNeighborCovers() tea.Cmd {
 		return nil
 	}
 	mode := m.coverMode()
-	if mode == coverNone || !m.layout().split {
+	if _, _, ok := m.coverViewport(); mode == coverNone || !ok {
 		return nil
 	}
 	urls := m.neighborCoverURLs()
@@ -1883,13 +1947,12 @@ func (m *Model) syncCoverRender() tea.Cmd {
 	if mode == coverNone {
 		return m.clearKittyCover()
 	}
-	l := m.layout()
-	if !l.split {
+	viewW, viewH, ok := m.coverViewport()
+	if !ok {
 		return nil
 	}
-	rightH := max(1, l.height-5)
 	b := m.cover.img.Bounds()
-	cols, rows := coverBox(l.rightWidth, rightH, b.Dx(), b.Dy(), terminalCellAspect())
+	cols, rows := coverBox(viewW, viewH, b.Dx(), b.Dy(), terminalCellAspect())
 	if cols == 0 || rows == 0 {
 		return nil
 	}

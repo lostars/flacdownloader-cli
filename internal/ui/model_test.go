@@ -925,3 +925,97 @@ func TestDeezerQualityModalOpensImmediately(t *testing.T) {
 		}
 	}
 }
+
+func TestNarrowDetailPageShortcut(t *testing.T) {
+	m := testModel(t, config.Defaults())
+	// Wide screen (split pane visible): i is ignored.
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	m.page = tracks
+	m.cursor = 1
+	m.tracks = []site.Track{
+		{ID: "1", Source: site.Qobuz, Title: "First", Artist: "A", Album: "Alb1", Label: "Label1"},
+		{ID: "2", Source: site.Qobuz, Title: "Nocturne", Artist: "Jay Chou", Album: "Chopin", Label: "JVR", ISRC: "TWK970500903", Cover: "https://covers.example/chopin.jpg"},
+	}
+	m.Update(key('i'))
+	if m.page != tracks {
+		t.Fatalf("i should do nothing when split pane is visible, got page=%d", m.page)
+	}
+
+	// Narrow screen (split pane hidden): i opens dedicated detail page (not popup) with metadata & cover fetch.
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	if m.layout().split {
+		t.Fatal("expected narrow 80x24 layout to collapse split pane")
+	}
+	m.Update(key('i'))
+	if m.page != detailPage || m.detailBack != tracks || m.cursor != 1 {
+		t.Fatalf("i on narrow tracks did not open detailPage: page=%d back=%d cursor=%d", m.page, m.detailBack, m.cursor)
+	}
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, i18n.T("Track Details", "曲目详情")) || !strings.Contains(view, "Nocturne") || !strings.Contains(view, "TWK970500903") || strings.Contains(view, "┌") {
+		t.Fatalf("detailPage should render full-page metadata without popup box:\n%s", view)
+	}
+	// j/k on detailPage must not corrupt underlying cursor.
+	m.Update(key('j'))
+	m.Update(key('k'))
+	if m.cursor != 1 {
+		t.Fatalf("j/k on detailPage altered underlying cursor: %d", m.cursor)
+	}
+	// Pressing i returns to tracks at the exact same cursor.
+	m.Update(key('i'))
+	if m.page != tracks || m.cursor != 1 {
+		t.Fatalf("second i did not return to tracks(1): page=%d cursor=%d", m.page, m.cursor)
+	}
+	// Esc from detailPage returns to filtered list without clearing filterQuery.
+	m.filterQuery = "nocturne"
+	m.cursor = 0
+	m.Update(key('i'))
+	if m.page != detailPage {
+		t.Fatalf("i on filtered tracks did not open detailPage: page=%d", m.page)
+	}
+	m.Update(key(tea.KeyEsc))
+	if m.page != tracks || m.filterQuery != "nocturne" || m.cursor != 0 {
+		t.Fatalf("esc from detailPage should preserve filter: page=%d filter=%q cursor=%d", m.page, m.filterQuery, m.cursor)
+	}
+	m.clearFilter()
+
+	// Also works on albums and auto-exits when resized wide.
+	m.page = albums
+	m.cursor = 0
+	m.albums = []site.Album{{ID: "a1", Source: site.Qobuz, Title: "Discovery", Artist: "Daft Punk", UPC: "724384960629"}}
+	m.Update(key('i'))
+	albView := ansi.Strip(m.View().Content)
+	if m.page != detailPage || !strings.Contains(albView, i18n.T("Album Details", "专辑详情")) || !strings.Contains(albView, "724384960629") {
+		t.Fatalf("albums detailPage missing metadata: page=%d\n%s", m.page, albView)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	if m.page != albums {
+		t.Fatalf("resizing to wide should auto-return from detailPage to albums, got page=%d", m.page)
+	}
+
+	// Also works on albumTracks.
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.page = albumTracks
+	m.album = site.Album{
+		ID: "a1", Source: site.Qobuz, Title: "Discovery", Artist: "Daft Punk",
+		Tracks: []site.Track{{ID: "t1", Source: site.Qobuz, Title: "One More Time", Artist: "Daft Punk", ISRC: "GBDUW0000053"}},
+	}
+	m.cursor = 0
+	m.Update(key('i'))
+	atView := ansi.Strip(m.View().Content)
+	if m.page != detailPage || !strings.Contains(atView, "One More Time") || !strings.Contains(atView, "GBDUW0000053") {
+		t.Fatalf("albumTracks detailPage missing metadata: page=%d\n%s", m.page, atView)
+	}
+	m.Update(key(tea.KeyEsc))
+	if m.page != albumTracks {
+		t.Fatalf("esc from albumTracks detailPage did not return: page=%d", m.page)
+	}
+
+	// Does not trigger on queuePage.
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.queue.open = true
+	m.queue.items = []queueItem{{title: "Job 1", tracks: []queueTrack{{state: completed}}}}
+	m.Update(key('i'))
+	if m.displayPage() != queuePage || m.page == detailPage {
+		t.Fatalf("i should not open detailPage on queue: display=%d page=%d", m.displayPage(), m.page)
+	}
+}
