@@ -1,42 +1,113 @@
 # Flac Downloader CLI
 
-面向终端的 Flac Downloader 客户端，使用 Go 和 Bubble Tea。支持 Qobuz 曲目与专辑、TIDAL 曲目与专辑、Deezer 成品队列及站点榜单。
+English | [简体中文](README.zh-CN.md)
 
-## 启动
+A terminal client for Flac Downloader built with Go and Bubble Tea v2. Supports Qobuz tracks & albums, TIDAL tracks & albums, Deezer direct & queued downloads, and regional/platform Top Charts.
 
-下载对应系统和架构的发布包，解压后运行 `./flacdownloader`。Windows 使用 `.\flacdownloader.exe`。可用 `--config /path/to/config.yaml` 指定配置文件。界面语言会自动读取系统环境变量（按 `LC_ALL` → `LC_MESSAGES` → `LANG` → `LANGUAGE` 顺序），中文环境（`zh*`）显示中文，其他环境默认显示英文。
+## Features
 
-各页面都可按 `Ctrl+C` 退出（退出等待时再次按 `Ctrl+C` 可强制退出），非输入页面也可按 `q` 退出。首页顶部显示凭证有效期、剩余解析额度及当前配置的下载目录。站点明确拒绝凭证后，任务会暂停在队列中（可在配置文件中更新 `fd_sp` 后重新启动，或配置下方自动验证服务）。Cloudflare 验证和普通 HTTP 拒绝会在对应任务的详情中显示。
+- **Multi-source Search & Direct Links**: Search or paste track/album URLs for **Qobuz**, **TIDAL**, and **Deezer**; browse regional and platform **Top Charts** (`Ctrl+T`).
+- **Responsive Terminal UI**: Adapts cleanly to terminal size and light/dark themes, with wide-screen split-pane metadata & cover previews and unified inline popups (global search, quality selector, keybindings help).
+- **Terminal Cover Art**: Renders album art via the Kitty Graphics Protocol in Ghostty and Kitty (including over SSH via `XTVERSION` detection and automatic TrueColor upgrade), with automatic Unicode half-block fallback in Termux and other terminals.
+- **Metadata & High-Res Cover Embedding**: Writes FLAC Vorbis Comments / MP3 ID3v2 tags and embeds artwork automatically (original `_org.jpg` for Qobuz, automatic `origin.jpg` → `1280x1280.jpg` → `640x640.jpg` upgrade for TIDAL, `cover_xl` for Deezer).
+- **Resumable Background Queue**: Concurrent site/source download slots, per-album track pacing, HTTP 429 `Retry-After` handling, conflict resolution (Skip / Overwrite), and persistent resume state across restarts.
+- **Bilingual UI**: Automatically detects system locale (`LC_ALL` → `LC_MESSAGES` → `LANG` → `LANGUAGE`); displays Simplified Chinese on `zh*` locales and defaults to English otherwise.
+- **Android / Termux Ready**: Static `CGO_ENABLED=0` `linux-arm64` binaries natively resolve DNS through Android `dnsproxyd` and detect Termux / Android CA certificate stores.
 
-`flacdownloader-cli` 需要网站存在 `localStorage` 的 `fd_sp` 凭证。
-或者自行配置 [CloudflareBypassForScraping](https://github.com/sarperavci/CloudflareBypassForScraping) 服务。
+## Quick Start
 
-在主页选择音乐来源，输入关键词或粘贴链接，选定曲目和音质。选中行中的长文字会自动滚动，窄终端可按左右方向键查看其余列。专辑详情默认全选，空格切换当前曲目，`a` 全选或清空。确认音质后加入后台队列，每次确认算一条任务，专辑内的所选曲目按配置间隔启动。下载期间可以继续搜索和选曲。
-
-按 `Tab` 从任意页面打开或关闭下载队列。选中任务后按 `x` 取消，按 `r` 重试已取消或失败的任务。取消保留已有暂存文件，重试时按资源校验结果续传。遇到同名文件时，在队列中选中对应任务并按 Enter，默认跳过，也可以确认覆盖。队列保留本次 CLI 会话的任务状态，关闭程序后可重新提交歌曲或专辑，以读取磁盘上的恢复记录。
-
-## 配置
-
-默认配置位置为 `$XDG_CONFIG_HOME/flacdownloader/config.yaml`，未设置绝对 XDG 路径时使用 `~/.config/flacdownloader/config.yaml`，配置文件采用 YAML 格式。下载恢复记录默认位于 `$XDG_STATE_HOME/flacdownloader/downloads`，回退至 `~/.local/state/flacdownloader/downloads`。
-
-可将完整样例复制到默认配置位置，也可用 `--config /path/to/config.yaml` 指定副本位置。默认下载目录 `./downloads` 相对于启动目录。[配置文件样例](config.example.yaml)
-
-样例中的 `fd_sp` 为空，CLI 在保存凭证时写入该字段。`album_track_interval_ms` 控制同一专辑相邻曲目启动的最短间隔，默认 1200 毫秒。设为 0 可取消这段额外等待，通用请求间隔 `request_interval_ms` 仍然生效，默认 1000 毫秒。
-
-FlacDownloader 域名及其子域名的音频下载受 `site_download_concurrency` 限制，直连其他流媒体域名受 `source_download_concurrency` 限制，两项独立配置，默认各为 2，最小值都为 1。队列顶部的「站点 0/2 · 源站 0/2」显示两类正在请求的音频连接数及各自上限。代理、队列成品和跳转到站点域名的下载都使用站点名额。专辑在队列中占一条，曲目可以同时下载，并与其他任务共享这两类名额。
-
-站点返回 HTTP 429 时，后台按 `Retry-After` 等待并重试，也可在队列中取消等待。传输断开时，只有服务器确认同一资源和字节范围才会续写。队列提交结果不明时，界面会显示恢复记录路径并暂停重复提交。
-
-## 开发
-
-使用 Go 1.26 或更新版本。
+Download the release archive for your OS and architecture, extract it, and run:
 
 ```sh
-make dev
-make run
-make check
-make ci
-make release VERSION=v0.1.0
+./flacdownloader
 ```
 
-`make dev` 准备依赖并构建当前平台。`make check` 离线测试站点端点、续传、配置和标签，并运行 `go vet`。`make ci` 额外交叉编译 Linux、macOS、Windows 的 amd64 与 arm64。发布打包使用 POSIX shell、`tar`、`zip` 与系统 SHA-256 工具。推送 tag 时，GitHub Actions 使用同一套 Make 规则生成发布包及 `SHA256SUMS`。
+On Windows:
+
+```powershell
+.\flacdownloader.exe
+```
+
+### CLI Flags
+
+| Flag | Description |
+| :--- | :--- |
+| `--config <path>` | Path to the YAML configuration file |
+| `-d`, `--debug` | Enable debug mode (shows `fd_sp` expiry countdown, remaining quota, and cover preview diagnostics) |
+| `--version` | Print version and exit |
+
+## Authentication
+
+Downloads require either:
+1. A valid `fd_sp` credential from the site's browser `localStorage` configured in `config.yaml`, **or**
+2. A running [CloudflareBypassForScraping](https://github.com/sarperavci/CloudflareBypassForScraping) instance (`cf_bypass_for_scraping_server` and optional `cf_bypass_for_scraping_server_token`) for automatic lazy renewal when `fd_sp` expires or quota reaches `0`.
+
+When a credential is rejected, affected jobs pause in the download queue without interrupting browsing; Cloudflare challenges and HTTP errors are shown in the job details pane.
+
+## Keybindings
+
+### Home & Search
+
+| Key | Action |
+| :--- | :--- |
+| `Enter` | Search keywords or resolve pasted track/album URL |
+| `Ctrl+S` | Toggle source / target picker (`1`–`6` to pick directly) |
+| `Ctrl+T` | Open Top Charts |
+| `↑` / `↓` | Browse recent search history |
+| `Esc` | Close picker, clear input, return to previous view, or quit on empty home |
+
+### Lists, Albums & Popups
+
+| Key | Action |
+| :--- | :--- |
+| `↑` / `↓` / `j` / `k` | Move cursor (`gg` / `G` top/bottom, `Ctrl+u` / `Ctrl+d` half-page, `PgUp` / `PgDn`, `Home` / `End`) |
+| `Enter` | Open album or open quality selection popup |
+| `←` / `→` | Previous / next page (search results) or switch region / source (Top Charts) |
+| `1`–`9` | Switch chart tab directly (Top Charts) or pick quality immediately (Quality popup) |
+| `/` | Live local filter |
+| `Space` / `v` / `a` / `u` | Toggle track & advance / visual range select / toggle all / clear all (Album detail) |
+
+### Download Queue & Global
+
+| Key | Action |
+| :--- | :--- |
+| `Tab` | Toggle download queue from any view |
+| `Enter` | Resolve file conflict in queue (`s` Skip / `o` Overwrite) |
+| `x` / `r` | Cancel job (keeps partial files) / retry failed or canceled job |
+| `s` | Open global search popup (from non-input views) |
+| `?` | Show keybindings help popup |
+| `Esc` | Close popup, clear filter, cancel loading, or go back |
+| `q` / `Ctrl+C` | Quit (`Ctrl+C` twice while stopping downloads forces immediate exit) |
+
+## Configuration
+
+Default paths follow XDG conventions:
+- **Config file**: `$XDG_CONFIG_HOME/flacdownloader/config.yaml` (fallback: `~/.config/flacdownloader/config.yaml`)
+- **Resume state**: `$XDG_STATE_HOME/flacdownloader/downloads` (fallback: `~/.local/state/flacdownloader/downloads`)
+
+See [config.example.yaml](config.example.yaml) for a full template.
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `fd_sp` | `""` | Site download credential; updated automatically on renewal |
+| `cf_bypass_for_scraping_server` | `""` | Optional CloudflareBypassForScraping server URL |
+| `cf_bypass_for_scraping_server_token` | `""` | Optional bearer token for the bypass server |
+| `output_dir` | `./downloads` | Output directory (relative paths resolve from launch working directory) |
+| `album_track_interval_ms` | `1200` | Minimum delay between starting consecutive tracks in an album (`0` disables) |
+| `request_interval_ms` | `1000` | Minimum interval between requests to the same host (min `1`) |
+| `site_download_concurrency` | `2` | Max concurrent audio downloads via FlacDownloader domains (min `1`) |
+| `source_download_concurrency` | `2` | Max concurrent direct CDN audio downloads (min `1`) |
+
+## Development
+
+Requires Go 1.26 or newer.
+
+```sh
+make dev                    # download modules and build for host platform
+make run                    # build and run locally
+make check                  # run offline unit tests and go vet
+make ci                     # run check + cross-build (linux/darwin/windows, amd64/arm64)
+make release VERSION=v0.1.0 # package release archives and SHA256SUMS
+```
+
+`make check` tests site APIs, resumable transfers, metadata tagging, Android DNS/CA helpers, and TUI flows offline. GitHub Actions releases reuse the same Make rules to build archives, `SHA256SUMS`, and changelogs from commits since the previous tag.

@@ -1,0 +1,113 @@
+# Flac Downloader CLI
+
+[English](README.md) | 简体中文
+
+面向终端的 Flac Downloader 客户端，使用 Go 和 Bubble Tea v2 构建。支持 Qobuz 单曲与专辑、TIDAL 单曲与专辑、Deezer 直链与队列下载，以及按区域/来源分类的站点榜单。
+
+## 功能特性
+
+- **多平台搜索与链接直达**：支持 **Qobuz**、**TIDAL**、**Deezer** 的关键词搜索与单曲/专辑链接直达解析，内置按区域和源站分类的**站点榜单**（`Ctrl+T`）。
+- **自适应终端界面**：自动适配窗口比例与浅色/深色终端主题；宽屏提供左侧列表 + 右侧元数据与封面预览分栏，窄屏自动切为单栏；全局搜索、音质选择与快捷键说明均采用统一的浮层弹窗样式。
+- **终端专辑封面预览**：在 Ghostty / Kitty 终端下通过 Kitty Graphics 协议渲染高清封面（支持 SSH 远程环境自动探测与真彩色升级），在 Termux 及其他终端自动回退为 Unicode 半块字符渲染。
+- **元数据与高清封面回写**：自动写入 FLAC Vorbis Comments / MP3 ID3v2 标签并嵌入封面（Qobuz 使用 `_org.jpg` 原图；TIDAL 下载时自动按 `origin.jpg` → `1280x1280.jpg` → `640x640.jpg` 升级；Deezer 使用 `cover_xl`）。
+- **可续传后台队列**：站点与源站下载并发独立限流、专辑曲目启动间隔控制、HTTP 429 `Retry-After` 自动等待、同名文件冲突处理（跳过/覆盖）以及跨会话磁盘恢复记录。
+- **中英文多语言**：自动读取系统环境变量（按 `LC_ALL` → `LC_MESSAGES` → `LANG` → `LANGUAGE` 顺序），中文环境（`zh*`）显示简体中文，其余环境默认英文。
+- **Android / Termux 原生兼容**：`CGO_ENABLED=0` 静态编译的 `linux-arm64` 二进制可直接通过 Android `dnsproxyd` 解析系统 DNS，并自动加载 Termux / Android 系统根证书。
+
+## 快速开始
+
+下载对应操作系统和架构的发布包，解压后运行：
+
+```sh
+./flacdownloader
+```
+
+Windows 使用：
+
+```powershell
+.\flacdownloader.exe
+```
+
+### 命令行参数
+
+| 参数 | 说明 |
+| :--- | :--- |
+| `--config <path>` | 指定 YAML 配置文件路径 |
+| `-d`, `--debug` | 启用调试模式（顶部显示 `fd_sp` 有效期倒计时、剩余解析额度及封面调试状态） |
+| `--version` | 输出版本号并退出 |
+
+## 凭证配置
+
+下载功能需要以下任一方式：
+1. 在配置文件中填入从网站浏览器 `localStorage` 获取的 `fd_sp` 凭证；**或**
+2. 自行部署 [CloudflareBypassForScraping](https://github.com/sarperavci/CloudflareBypassForScraping) 服务（配置 `cf_bypass_for_scraping_server` 及可选的 `cf_bypass_for_scraping_server_token`），在 `fd_sp` 过期或剩余额度归零时按需自动刷新并写回配置。
+
+若站点拒绝凭证，受影响的任务会暂停在下载队列中，不打断前台浏览；Cloudflare 验证或普通 HTTP 错误会展示在任务详情区。
+
+## 快捷键
+
+### 首页与搜索
+
+| 快捷键 | 功能 |
+| :--- | :--- |
+| `Enter` | 执行搜索，或直达解析粘贴的单曲/专辑链接 |
+| `Ctrl+S` | 打开/关闭来源切换列表（支持 `1`–`6` 数字直选） |
+| `Ctrl+T` | 打开站点榜单 |
+| `↑` / `↓` | 浏览本次会话的最近搜索历史 |
+| `Esc` | 关闭来源列表 / 清空输入 / 返回上一页（空首页再按退出） |
+
+### 列表、专辑详情与弹窗
+
+| 快捷键 | 功能 |
+| :--- | :--- |
+| `↑` / `↓` / `j` / `k` | 上下移动（`gg` / `G` 跳首末行，`Ctrl+u` / `Ctrl+d` 半页翻动，`PgUp` / `PgDn`，`Home` / `End`） |
+| `Enter` | 打开专辑详情，或弹出音质选择弹窗 |
+| `←` / `→` | 搜索结果上一页/下一页；榜单页切换区域/源 |
+| `1`–`9` | 榜单页直切分类；音质弹窗内数字直选并入队 |
+| `/` | 当前列表页内实时筛选 |
+| `Space` / `v` / `a` / `u` | 专辑页：单曲勾选并下移 / 区间框选 / 全选切换 / 清空选择 |
+
+### 下载队列与全局
+
+| 快捷键 | 功能 |
+| :--- | :--- |
+| `Tab` | 从任意界面打开/关闭下载队列 |
+| `Enter` | 处理队列中的同名文件冲突（`s` 跳过 / `o` 覆盖） |
+| `x` / `r` | 取消任务（保留暂存文件以便续传）/ 重试失败或已取消的任务 |
+| `s` | 呼出全局搜索弹窗（非输入页面生效） |
+| `?` | 打开快捷键说明弹窗 |
+| `Esc` | 关闭弹窗 / 清除筛选 / 取消加载 / 返回上一级 |
+| `q` / `Ctrl+C` | 退出程序（等待停止下载时再次按 `Ctrl+C` 可强制退出） |
+
+## 配置文件
+
+默认路径遵循 XDG 规范：
+- **配置文件**：`$XDG_CONFIG_HOME/flacdownloader/config.yaml`（未设置时回退至 `~/.config/flacdownloader/config.yaml`）
+- **恢复记录**：`$XDG_STATE_HOME/flacdownloader/downloads`（回退至 `~/.local/state/flacdownloader/downloads`）
+
+完整样例见 [config.example.yaml](config.example.yaml)。
+
+| 配置项 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `fd_sp` | `""` | 站点下载凭证，自动刷新后会写回该字段 |
+| `cf_bypass_for_scraping_server` | `""` | 可选的 CloudflareBypassForScraping 服务地址 |
+| `cf_bypass_for_scraping_server_token` | `""` | 可选的验证服务鉴权 Token |
+| `output_dir` | `./downloads` | 下载目录（相对路径以启动 CLI 的目录为基准） |
+| `album_track_interval_ms` | `1200` | 同一专辑相邻曲目启动的最短间隔（毫秒，设 `0` 关闭） |
+| `request_interval_ms` | `1000` | 同一主机请求之间的最小间隔（毫秒，最小值 `1`） |
+| `site_download_concurrency` | `2` | FlacDownloader 自有域名并发音频下载数（最小值 `1`） |
+| `source_download_concurrency` | `2` | 直连流媒体 CDN 的并发音频下载数（最小值 `1`） |
+
+## 开发与构建
+
+需要 Go 1.26 或更新版本。
+
+```sh
+make dev                    # 下载依赖并构建当前平台二进制
+make run                    # 本地构建并运行
+make check                  # 运行离线单元测试与 go vet
+make ci                     # check + 交叉编译（linux/darwin/windows，amd64/arm64）
+make release VERSION=v0.1.0 # 生成发布压缩包与 SHA256SUMS
+```
+
+`make check` 会离线验证站点接口、断点续传、标签与封面写入、Android DNS/证书适配及 TUI 交互流程。推送 tag 时，GitHub Actions 复用同一套 Make 规则自动产出各平台发布包、`SHA256SUMS` 以及自上个版本以来的提交变更日志。
