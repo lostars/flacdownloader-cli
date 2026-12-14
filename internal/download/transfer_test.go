@@ -5,9 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -218,4 +222,153 @@ func TestCoverCacheDeduplicatesConcurrentFetches(t *testing.T) {
 			t.Fatalf("result[%d] = (%+v, %v)", i, results[i], errs[i])
 		}
 	}
+}
+
+func sampleJPEG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			img.Set(x, y, color.RGBA{R: 120, G: 180, B: 220, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestEmbedCoverURLs(t *testing.T) {
+	base := "https://resources.tidal.com/images/33d8b62e/570d/4777/8728/112778c76230/"
+	cases := []struct {
+		name string
+		in   string
+		want []string
+	}{
+		{
+			name: "TIDAL 640 upgrades to origin then 1280 then 640",
+			in:   base + "640x640.jpg",
+			want: []string{base + "origin.jpg", base + "1280x1280.jpg", base + "640x640.jpg"},
+		},
+		{
+			name: "TIDAL 1280 upgrades to origin then 1280",
+			in:   base + "1280x1280.jpg",
+			want: []string{base + "origin.jpg", base + "1280x1280.jpg"},
+		},
+		{
+			name: "TIDAL origin keeps 1280 fallback",
+			in:   base + "origin.jpg",
+			want: []string{base + "origin.jpg", base + "1280x1280.jpg"},
+		},
+		{
+			name: "Qobuz unchanged",
+			in:   "https://static.qobuz.com/images/covers/oc/tl/aaxbhau9jtloc_org.jpg",
+			want: []string{"https://static.qobuz.com/images/covers/oc/tl/aaxbhau9jtloc_org.jpg"},
+		},
+		{
+			name: "Deezer unchanged",
+			in:   "https://cdn-images.dzcdn.net/images/cover/52d6ddaa83895df737960adbe8966f13/1000x1000-000000-80-0-0.jpg",
+			want: []string{"https://cdn-images.dzcdn.net/images/cover/52d6ddaa83895df737960adbe8966f13/1000x1000-000000-80-0-0.jpg"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := embedCoverURLs(tc.in)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("embedCoverURLs(%q) = %v, want %v", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFetchEmbedCoverUpgradesAndFallsBackForTidal(t *testing.T) {
+	base := "https://resources.tidal.com/images/33d8b62e/570d/4777/8728/112778c76230/"
+	url640 := base + "640x640.jpg"
+	url1280 := base + "1280x1280.jpg"
+	urlOrigin := base + "origin.jpg"
+
+	imgOrigin := sampleJPEG(t, 32, 32)
+	img1280 := sampleJPEG(t, 16, 16)
+	img640 := sampleJPEG(t, 8, 8)
+
+	t.Run("prefers origin.jpg even when 640x640 preview is cached", func(t *testing.T) {
+		var requested []string
+		m := testManager(t, func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path != "/cover" {
+				t.Fatalf("unexpected path %s", r.URL.Path)
+			}
+			target := r.URL.Query().Get("url")
+			requested = append(requested, target)
+			if target == urlOrigin {
+				return response(200, nil, imgOrigin, int64(len(imgOrigin))), nil
+			}
+			return response(404, nil, nil, 0), nil
+		})
+		m.Covers = NewCoverCache(8, 1<<20)
+		// Seed UI preview 640x640 cache entry first.
+		if _, err := m.Covers.Get(t.Context(), url640, func(context.Context) (metadata.Cover, error) {
+			return metadata.ReadCover(img640)
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		cov, err := m.fetchEmbedCover(t.Context(), url640)
+		if err != nil {
+			t.Fatalf("fetchEmbedCover failed: %v", err)
+		}
+		if cov.Width != 32 || cov.Height != 32 {
+			t.Fatalf("expected origin cover 32x32, got %dx%d", cov.Width, cov.Height)
+		}
+		if !slices.Equal(requested, []string{urlOrigin}) {
+			t.Fatalf("requested = %v, want [%s]", requested, urlOrigin)
+		}
+	})
+
+	t.Run("falls back origin -> 1280 and caches winner for subsequent tracks", func(t *testing.T) {
+		var requested []string
+		m := testManager(t, func(r *http.Request) (*http.Response, error) {
+			target := r.URL.Query().Get("url")
+			requested = append(requested, target)
+			if target == url1280 {
+				return response(200, nil, img1280, int64(len(img1280))), nil
+			}
+			return response(404, nil, nil, 0), nil
+		})
+		m.Covers = NewCoverCache(8, 1<<20)
+
+		cov1, err := m.fetchEmbedCover(t.Context(), url640)
+		if err != nil || cov1.Width != 16 {
+			t.Fatalf("first fetch = (%dx%d, %v), want 16x16", cov1.Width, cov1.Height, err)
+		}
+		cov2, err := m.fetchEmbedCover(t.Context(), url640)
+		if err != nil || cov2.Width != 16 {
+			t.Fatalf("second fetch = (%dx%d, %v), want cached 16x16", cov2.Width, cov2.Height, err)
+		}
+		if !slices.Equal(requested, []string{urlOrigin, url1280}) {
+			t.Fatalf("requested = %v, want [%s %s] (cached on second call)", requested, urlOrigin, url1280)
+		}
+	})
+
+	t.Run("reuses cached 640 preview when origin and 1280 both fail", func(t *testing.T) {
+		var requested []string
+		m := testManager(t, func(r *http.Request) (*http.Response, error) {
+			requested = append(requested, r.URL.Query().Get("url"))
+			return response(404, nil, nil, 0), nil
+		})
+		m.Covers = NewCoverCache(8, 1<<20)
+		if _, err := m.Covers.Get(t.Context(), url640, func(context.Context) (metadata.Cover, error) {
+			return metadata.ReadCover(img640)
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		cov, err := m.fetchEmbedCover(t.Context(), url640)
+		if err != nil || cov.Width != 8 {
+			t.Fatalf("fallback fetch = (%dx%d, %v), want cached 8x8", cov.Width, cov.Height, err)
+		}
+		if !slices.Equal(requested, []string{urlOrigin, url1280}) {
+			t.Fatalf("requested = %v, want only origin and 1280 before reusing cached 640", requested)
+		}
+	})
 }

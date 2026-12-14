@@ -310,13 +310,7 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 	var cover metadata.Cover
 	if tags.Cover != "" {
 		var coverErr error
-		cover, coverErr = m.Covers.Get(ctx, tags.Cover, func(fetchCtx context.Context) (metadata.Cover, error) {
-			data, err := m.Site.Cover(fetchCtx, tags.Cover)
-			if err != nil {
-				return metadata.Cover{}, err
-			}
-			return metadata.ReadCover(data)
-		})
+		cover, coverErr = m.fetchEmbedCover(ctx, tags.Cover)
 		if coverErr != nil {
 			warnings = append(warnings, i18n.T("cover fetch or validation failed", "封面获取或校验失败"))
 		}
@@ -603,6 +597,35 @@ func writeCheckpoint(path string, state checkpoint, syncDisk bool) error {
 		return err
 	}
 	return replace.File(file.Name(), path)
+}
+
+func (m *Manager) fetchEmbedCover(ctx context.Context, rawURL string) (metadata.Cover, error) {
+	candidates := embedCoverURLs(rawURL)
+	return m.Covers.Get(ctx, candidates[0], func(fetchCtx context.Context) (metadata.Cover, error) {
+		var lastErr error
+		for _, candidate := range candidates {
+			if err := fetchCtx.Err(); err != nil {
+				return metadata.Cover{}, err
+			}
+			if candidate != candidates[0] {
+				if cached, ok := m.Covers.Peek(candidate); ok {
+					return cached, nil
+				}
+			}
+			data, err := m.Site.Cover(fetchCtx, candidate)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			cover, err := metadata.ReadCover(data)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			return cover, nil
+		}
+		return metadata.Cover{}, lastErr
+	})
 }
 
 var lastLockPrune atomic.Int64

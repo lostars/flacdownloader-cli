@@ -3,6 +3,9 @@ package download
 import (
 	"context"
 	"errors"
+	"net/url"
+	"slices"
+	"strings"
 	"sync"
 
 	"flacdownloader/internal/metadata"
@@ -121,4 +124,31 @@ func (c *CoverCache) putLocked(location string, cover metadata.Cover) {
 	c.index[location] = len(c.order)
 	c.order = append(c.order, coverEntry{url: location, cover: cover})
 	c.totalBytes += size
+}
+
+// embedCoverURLs returns preferred cover artwork URLs for embedding into downloaded
+// audio files. TIDAL search/album APIs expose 640x640 thumbnails by default, so we
+// try origin.jpg and 1280x1280.jpg first and keep the original URL as final fallback.
+func embedCoverURLs(raw string) []string {
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || !strings.EqualFold(u.Hostname(), "resources.tidal.com") ||
+		!strings.HasPrefix(u.Path, "/images/") || u.RawQuery != "" || u.Fragment != "" {
+		return []string{raw}
+	}
+	slash := strings.LastIndexByte(u.Path, '/')
+	if slash < len("/images/") || !strings.HasSuffix(strings.ToLower(u.Path[slash+1:]), ".jpg") {
+		return []string{raw}
+	}
+	prefix := u.Path[:slash+1]
+	makeURL := func(name string) string {
+		copyURL := *u
+		copyURL.Path = prefix + name
+		copyURL.RawPath = ""
+		return copyURL.String()
+	}
+	candidates := []string{makeURL("origin.jpg"), makeURL("1280x1280.jpg")}
+	if !slices.Contains(candidates, raw) {
+		candidates = append(candidates, raw)
+	}
+	return candidates
 }
