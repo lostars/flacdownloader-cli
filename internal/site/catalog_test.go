@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"flacdownloader/internal/i18n"
 )
 
 func TestCatalogStatus(t *testing.T) {
@@ -373,5 +375,22 @@ func TestTopChartsRegionsAndSources(t *testing.T) {
 	}
 	if !tabs[3].IsSource || tabs[3].Source != Qobuz || len(tabs[3].Tracks) != 1 || tabs[3].Tracks[0].Title != "Qobuz Hit" {
 		t.Fatalf("unexpected Qobuz source tab: %+v", tabs[3])
+	}
+}
+
+func TestLocalizedRegionNamePeru(t *testing.T) {
+	prev := i18n.Current()
+	t.Cleanup(func() { i18n.Set(prev) })
+
+	i18n.Set(i18n.ZH)
+	if got := localizedRegionName("PE", "Peru"); got != "秘鲁" {
+		t.Fatalf("localizedRegionName(PE, Peru) in ZH = %q, want 秘鲁", got)
+	}
+	if got := localizedRegionName("", "Peru"); got != "秘鲁" {
+		t.Fatalf("localizedRegionName(\"\", Peru) in ZH = %q, want 秘鲁", got)
+	}
+	i18n.Set(i18n.EN)
+	if got := localizedRegionName("PE", "Peru"); got != "Peru" {
+		t.Fatalf("localizedRegionName(PE, Peru) in EN = %q, want Peru", got)
 	}
 }

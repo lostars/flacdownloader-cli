@@ -186,32 +186,6 @@ func (m *Model) previewPane(active page, width, height int) []string {
 		}
 		return m.renderPreviewWithCover(card, width, height)
 
-	case formats:
-		titleText := i18n.T("Quality", "音质")
-		if m.cursor >= 0 && m.cursor < len(m.formats) {
-			titleText = m.formats[m.cursor].Label
-		}
-		var sub string
-		var fields []previewField
-		if len(m.candidates) == 1 {
-			t := m.candidates[0]
-			sub = t.Title
-			fields = []previewField{
-				{label: i18n.T("Artist", "艺人"), value: t.Artist},
-				{label: i18n.T("Album", "专辑"), value: t.Album},
-				{label: i18n.T("Source", "来源"), value: t.Source.String()},
-				{label: i18n.T("Output", "下载目录"), value: m.cfg.OutputDir},
-			}
-		} else {
-			sub = i18n.Tf("%d tracks selected", "已选择 %d 首曲目", len(m.candidates))
-			fields = []previewField{
-				{label: i18n.T("Album", "专辑"), value: albumTitle(m.album)},
-				{label: i18n.T("Artist", "艺人"), value: m.album.Artist},
-				{label: i18n.T("Output", "下载目录"), value: m.cfg.OutputDir},
-			}
-		}
-		return renderPreviewCard(previewCard{title: titleText, subtitle: sub, fields: fields}, width, height, th)
-
 	case queuePage:
 		real := m.realIndex(queuePage, m.queue.cursor)
 		if real < 0 || real >= len(m.queue.items) {
@@ -327,47 +301,215 @@ type helpEntry struct {
 	key, desc string
 }
 
-func (m *Model) helpOverlay(active page, width, height int) []string {
+type modalLine struct {
+	styled string
+	width  int
+}
+
+// buildModalBox builds a unified popup box matching the `?` keybindings modal style
+// (`┌─┐` / `│ │` / `├─┤` / `└─┘` muted borders, bold accent title, optional right hint & subtitle).
+func buildModalBox(title, titleRight, subtitle string, rows []modalLine, innerW, maxH int, th theme) ([]string, int) {
+	innerW = max(1, innerW)
+	topRule := "┌" + strings.Repeat("─", innerW+2) + "┐"
+	botRule := "└" + strings.Repeat("─", innerW+2) + "┘"
+	padLine := func(styled string, rawW int) string {
+		if gap := innerW - rawW; gap > 0 {
+			styled += strings.Repeat(" ", gap)
+		}
+		return th.mutedText("│ ") + styled + th.mutedText(" │")
+	}
+
+	box := make([]string, 0, len(rows)+5)
+	box = append(box, th.mutedText(topRule))
+	if titleRight != "" && ansi.StringWidth(title)+2+ansi.StringWidth(titleRight) <= innerW {
+		gap := innerW - ansi.StringWidth(title) - ansi.StringWidth(titleRight)
+		line := th.title(title) + strings.Repeat(" ", gap) + th.mutedText(titleRight)
+		box = append(box, padLine(line, innerW))
+	} else {
+		tText := ansi.Truncate(title, innerW, "…")
+		box = append(box, padLine(th.title(tText), ansi.StringWidth(tText)))
+	}
+	if subtitle != "" && maxH >= 6 {
+		sub := ansi.Truncate(subtitle, innerW, "…")
+		box = append(box, padLine(th.mutedText(sub), ansi.StringWidth(sub)))
+	}
+	box = append(box, th.mutedText("├"+strings.Repeat("─", innerW+2)+"┤"))
+	for _, r := range rows {
+		if len(box)+1 >= maxH {
+			break
+		}
+		box = append(box, padLine(r.styled, r.width))
+	}
+	box = append(box, th.mutedText(botRule))
+	return box, innerW + 4
+}
+
+// overlayModal composites a modal box over base lines (leaving the underlying page visible around it).
+// Pass topRow < 0 to vertically center the box.
+func overlayModal(base, modal []string, boxW, padX, innerW, height, topRow int, noColor bool) []string {
+	out := make([]string, height)
+	for i := range height {
+		if i < len(base) {
+			out[i] = base[i]
+		}
+	}
+	if len(modal) == 0 || height <= 0 {
+		return out
+	}
+	leftCol := padX + max(0, (innerW-boxW)/2)
+	if topRow < 0 {
+		topRow = max(0, (height-len(modal))/2)
+	}
+	if topRow+len(modal) > height {
+		topRow = max(0, height-len(modal))
+	}
+	reset := ansiReset
+	if noColor {
+		reset = ""
+	}
+	for i, mLine := range modal {
+		row := topRow + i
+		if row >= height {
+			break
+		}
+		bg := out[row]
+		leftPart := ansi.Cut(bg, 0, leftCol)
+		if gap := leftCol - ansi.StringWidth(leftPart); gap > 0 {
+			leftPart += strings.Repeat(" ", gap)
+		}
+		rightPart := ""
+		if bgW := ansi.StringWidth(bg); leftCol+boxW < bgW {
+			rightPart = ansi.Cut(bg, leftCol+boxW, bgW)
+		}
+		out[row] = leftPart + reset + mLine + reset + rightPart
+	}
+	return out
+}
+
+func (m *Model) formatModalBox(maxW, maxH int) ([]string, int) {
+	th := m.theme
+	modalTitle := i18n.T("Select Quality (Esc to cancel)", "选择音质（按 Esc 取消）")
+
+	var subtitle string
+	if m.formatFromAlbum {
+		subtitle = safe(albumTitle(m.album))
+		if m.album.Artist != "" {
+			subtitle += " · " + safe(m.album.Artist)
+		}
+		countLabel := i18n.Tf("%d tracks", "%d 首曲目", len(m.candidates))
+		if subtitle != "" {
+			subtitle += " · " + countLabel
+		} else {
+			subtitle = countLabel
+		}
+	} else if len(m.candidates) == 1 {
+		t := m.candidates[0]
+		subtitle = safe(t.Title)
+		if t.Artist != "" {
+			subtitle += " · " + safe(t.Artist)
+		}
+		if t.Source != "" {
+			subtitle += " · " + t.Source.String()
+		}
+	} else if len(m.candidates) > 1 {
+		subtitle = i18n.Tf("%d tracks selected", "已选择 %d 首曲目", len(m.candidates))
+	}
+
+	desiredInner := max(ansi.StringWidth(modalTitle), min(52, ansi.StringWidth(subtitle)))
+	for i, f := range m.formats {
+		rowText := safe(f.Label)
+		if i < 9 {
+			rowText = fmt.Sprintf("%d  %s", i+1, rowText)
+		}
+		desiredInner = max(desiredInner, ansi.StringWidth(rowText))
+	}
+	innerW := min(desiredInner, max(1, min(56, maxW-4)))
+
+	chrome := 4
+	if subtitle != "" && maxH >= 6 {
+		chrome++
+	}
+	listSpace := max(1, maxH-chrome)
+
+	var rows []modalLine
+	if len(m.formats) == 0 {
+		empty := ansi.Truncate(i18n.T("No formats available", "暂无可用音质"), innerW, "…")
+		rows = append(rows, modalLine{styled: th.mutedText(empty), width: ansi.StringWidth(empty)})
+	} else {
+		cur := min(max(0, m.formatCursor), len(m.formats)-1)
+		start := scrollWindow(cur, len(m.formats), listSpace, m.formatScrollOff)
+		m.formatScrollOff = start
+		end := min(len(m.formats), start+listSpace)
+		for i := start; i < end; i++ {
+			lbl := safe(m.formats[i].Label)
+			num := "   "
+			if i < 9 {
+				num = fmt.Sprintf("%d  ", i+1)
+			}
+			plain := ansi.Truncate(num+lbl, innerW, "…")
+			if i == cur {
+				if gap := innerW - ansi.StringWidth(plain); gap > 0 {
+					plain += strings.Repeat(" ", gap)
+				}
+				rows = append(rows, modalLine{styled: th.selectedItem(plain), width: innerW})
+			} else {
+				lblBudget := max(0, innerW-ansi.StringWidth(num))
+				truncLbl := ansi.Truncate(lbl, lblBudget, "…")
+				styled := th.prompt(num) + truncLbl
+				rows = append(rows, modalLine{styled: styled, width: ansi.StringWidth(num) + ansi.StringWidth(truncLbl)})
+			}
+		}
+	}
+
+	return buildModalBox(modalTitle, "", subtitle, rows, innerW, maxH, th)
+}
+
+func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
 	th := m.theme
 	entries := []helpEntry{
 		{"j / k / ↑ / ↓", i18n.T("Move cursor", "上下移动")},
 		{"g g / G", i18n.T("Jump to top / bottom", "跳到首行 / 末行")},
 		{"Ctrl+u / Ctrl+d", i18n.T("Half-page up / down", "半页上翻 / 下翻")},
-		{"l / → / Enter", i18n.T("Open / Confirm", "进入 / 确认")},
-		{"h / ← / Esc", i18n.T("Back / Clear filter", "返回 / 清除筛选")},
+		{"Enter", i18n.T("Open / Confirm", "进入 / 确认")},
+		{"Esc", i18n.T("Back / Cancel / Clear filter", "返回 / 取消 / 清除筛选")},
 	}
-	switch active {
-	case tracks, albums:
-		if active == tracks && m.topMode {
+	if m.formatOpen && active != queuePage {
+		entries = append(entries,
+			helpEntry{"1-9", i18n.T("Quick pick quality", "数字直选音质")},
+		)
+	} else {
+		switch active {
+		case tracks, albums:
+			if active == tracks && m.topMode {
+				entries = append(entries,
+					helpEntry{"← / → / 1-9", i18n.T("Switch region / source", "切换区域 / 源")},
+				)
+			} else {
+				entries = append(entries,
+					helpEntry{"← / →", i18n.T("Prev / Next page", "上一页 / 下一页")},
+				)
+			}
 			entries = append(entries,
-				helpEntry{"p / n / [ / ] / 1-9", i18n.T("Switch region / source", "切换区域 / 源")},
+				helpEntry{"/", i18n.T("Live local filter", "页内实时筛选")},
 			)
-		} else {
+		case albumTracks:
 			entries = append(entries,
-				helpEntry{"p / n / [ / ]", i18n.T("Prev / Next page", "上一页 / 下一页")},
+				helpEntry{"Space", i18n.T("Toggle track & advance", "选曲并下移")},
+				helpEntry{"v", i18n.T("Visual range select", "区间连续选曲")},
+				helpEntry{"a / u", i18n.T("Toggle all / Clear all", "全选切换 / 清空")},
+				helpEntry{"/", i18n.T("Live local filter", "页内实时筛选")},
+			)
+		case queuePage:
+			entries = append(entries,
+				helpEntry{"/", i18n.T("Filter queue jobs", "筛选队列任务")},
+				helpEntry{"x / r", i18n.T("Cancel / Retry job", "取消 / 重试任务")},
+				helpEntry{"Enter / s / o", i18n.T("Resolve conflict (Skip/Overwrite)", "处理同名（跳过/覆盖）")},
 			)
 		}
-		entries = append(entries,
-			helpEntry{"/", i18n.T("Live local filter", "页内实时筛选")},
-			helpEntry{"H / L", i18n.T("Pan wide columns", "表格横向平移")},
-		)
-	case albumTracks:
-		entries = append(entries,
-			helpEntry{"Space", i18n.T("Toggle track & advance", "选曲并下移")},
-			helpEntry{"v", i18n.T("Visual range select", "区间连续选曲")},
-			helpEntry{"a / u", i18n.T("Toggle all / Clear all", "全选切换 / 清空")},
-			helpEntry{"/", i18n.T("Live local filter", "页内实时筛选")},
-		)
-	case queuePage:
-		entries = append(entries,
-			helpEntry{"/", i18n.T("Filter queue jobs", "筛选队列任务")},
-			helpEntry{"x / r", i18n.T("Cancel / Retry job", "取消 / 重试任务")},
-			helpEntry{"Enter / s / o", i18n.T("Resolve conflict (Skip/Overwrite)", "处理同名（跳过/覆盖）")},
-		)
 	}
 	entries = append(entries,
 		helpEntry{"s", i18n.T("Global search", "全局搜索")},
-		helpEntry{"w / Tab", i18n.T("Toggle download queue", "切换下载队列")},
+		helpEntry{"Tab", i18n.T("Toggle download queue", "切换下载队列")},
 		helpEntry{"? / q / Ctrl+C", i18n.T("Help / Quit", "帮助 / 退出")},
 	)
 
@@ -380,45 +522,15 @@ func (m *Model) helpOverlay(active page, width, height int) []string {
 		rowW = max(rowW, keyW+3+ansi.StringWidth(e.desc))
 	}
 	title := i18n.T("Keybindings (? / Esc to close)", "快捷键说明（按 ? 或 Esc 关闭）")
-	innerW := min(max(rowW, ansi.StringWidth(title)), max(10, width-4))
+	innerW := min(max(rowW, ansi.StringWidth(title)), max(1, maxW-4))
 
-	box := make([]string, 0, len(entries)+4)
-	topRule := "┌" + strings.Repeat("─", innerW+2) + "┐"
-	botRule := "└" + strings.Repeat("─", innerW+2) + "┘"
-	padLine := func(styled string, rawW int) string {
-		if gap := innerW - rawW; gap > 0 {
-			styled += strings.Repeat(" ", gap)
-		}
-		return th.mutedText("│ ") + styled + th.mutedText(" │")
-	}
-	box = append(box, th.mutedText(topRule))
-	tText := ansi.Truncate(title, innerW, "…")
-	box = append(box, padLine(th.title(tText), ansi.StringWidth(tText)))
-	box = append(box, th.mutedText("├"+strings.Repeat("─", innerW+2)+"┤"))
+	rows := make([]modalLine, 0, len(entries))
 	for _, e := range entries {
-		if len(box)+1 >= height {
-			break
-		}
 		kPad := e.key + strings.Repeat(" ", max(0, keyW-ansi.StringWidth(e.key)))
 		descMax := max(1, innerW-keyW-3)
 		desc := ansi.Truncate(e.desc, descMax, "…")
 		line := th.prompt(kPad) + "   " + desc
-		box = append(box, padLine(line, keyW+3+ansi.StringWidth(desc)))
+		rows = append(rows, modalLine{styled: line, width: keyW + 3 + ansi.StringWidth(desc)})
 	}
-	box = append(box, th.mutedText(botRule))
-
-	boxW := innerW + 4
-	leftPad := strings.Repeat(" ", max(0, (width-boxW)/2))
-	topPad := max(0, (height-len(box))/2)
-	out := make([]string, 0, height)
-	for range topPad {
-		out = append(out, "")
-	}
-	for _, line := range box {
-		if len(out) >= height {
-			break
-		}
-		out = append(out, leftPad+line)
-	}
-	return out
+	return buildModalBox(title, "", "", rows, innerW, maxH, th)
 }

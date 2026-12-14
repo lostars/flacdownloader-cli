@@ -36,7 +36,7 @@ func (t searchTarget) desc() string {
 	if t.albumMode {
 		return i18n.T("Album search / album URL", "专辑搜索 / 专辑链接")
 	}
-	return i18n.T("Track search / track URL", "单曲搜索 / 曲目链接")
+	return i18n.T("Track search / track URL", "单曲搜索 / 单曲链接")
 }
 
 func (m *Model) currentSearchTargetIndex() int {
@@ -98,7 +98,149 @@ func (m *Model) queryIntent(raw string) (string, cellTone) {
 	return i18n.Tf("Search · %s", "搜索 · %s", m.queryTargetLabel()), toneMuted
 }
 
-func (m *Model) queryPageView(width, height int) []string {
+func (m *Model) queryInputLine(innerW int) string {
+	th := m.theme
+	var inputLine string
+	if len(m.input.value) == 0 {
+		prompt := th.prompt("> ")
+		cursor := ansiReverse + " " + ansiReset
+		if m.queryPick {
+			cursor = " "
+		}
+		phBudget := max(0, innerW-3)
+		ph := ansi.Truncate(m.queryPlaceholder(), phBudget, "…")
+		inputLine = prompt + cursor + th.mutedText(ph)
+	} else if m.queryPick {
+		plain := safe(string(m.input.value))
+		avail := max(1, innerW-2)
+		inputLine = th.prompt("> ") + ansi.Truncate(plain, avail, "…")
+	} else {
+		inputLine = m.renderInputLine("> ", m.input, innerW)
+	}
+	return ansi.Truncate(inputLine, innerW, "")
+}
+
+func (m *Model) queryCueLine(maxW int) modalLine {
+	th := m.theme
+	rawInput := strings.TrimSpace(string(m.input.value))
+	if intent, tone := m.queryIntent(rawInput); intent != "" {
+		text := ansi.Truncate(intent, maxW, "…")
+		w := ansi.StringWidth(text)
+		if style := th.toneStyle(tone); style != "" {
+			text = th.paint(style, text)
+		}
+		return modalLine{styled: text, width: w}
+	}
+	var cue string
+	if m.queryPick {
+		cue = i18n.T("Choose a target below · Esc to return to input", "在下方选择目标 · 按 Esc 返回输入")
+	} else if m.isHomeQuery() {
+		cue = i18n.T("Ctrl+S switch source · Ctrl+T Top Charts", "Ctrl+S 切换来源 · Ctrl+T 站点榜单")
+	} else {
+		cue = i18n.T("Ctrl+S switch source · Ctrl+T Top Charts · Esc back", "Ctrl+S 切换来源 · Ctrl+T 站点榜单 · Esc 返回")
+	}
+	cue = ansi.Truncate(cue, maxW, "…")
+	return modalLine{styled: th.mutedText(cue), width: ansi.StringWidth(cue)}
+}
+
+func (m *Model) queryLowerLines(innerW, availHistory int) []modalLine {
+	th := m.theme
+	var rows []modalLine
+	addRow := func(styled string, w int) {
+		rows = append(rows, modalLine{styled: styled, width: w})
+	}
+	if m.queryPick {
+		addRow("", 0)
+		hdr := ansi.Truncate(
+			i18n.T("Select target (↑/↓ or 1-6, Enter to confirm)", "选择目标（↑/↓ 或 1-6 选择，Enter 确认）"),
+			innerW, "…",
+		)
+		addRow(th.mutedText(hdr), ansi.StringWidth(hdr))
+
+		currentIdx := m.currentSearchTargetIndex()
+		type pickRow struct {
+			label   string
+			desc    string
+			current bool
+		}
+		pickRows := make([]pickRow, 0, len(searchTargets)+1)
+		for i, t := range searchTargets {
+			desc := t.desc()
+			if i == currentIdx {
+				desc = i18n.T("current · ", "当前 · ") + desc
+			}
+			pickRows = append(pickRows, pickRow{label: t.label(), desc: desc, current: i == currentIdx})
+		}
+		pickRows = append(pickRows, pickRow{
+			label: i18n.T("Top Charts", "站点榜单"),
+			desc:  i18n.T("Regional & source charts", "按区域 / 源浏览热门榜单"),
+		})
+		labelW := 0
+		for _, r := range pickRows {
+			labelW = max(labelW, ansi.StringWidth(r.label))
+		}
+		for i, r := range pickRows {
+			pad := strings.Repeat(" ", max(0, labelW-ansi.StringWidth(r.label)))
+			num := fmt.Sprintf("%d  ", i+1)
+			raw := num + r.label + pad
+			if ansi.StringWidth(raw)+3 < innerW {
+				raw += "   " + r.desc
+			}
+			line := ansi.Truncate(raw, innerW, "…")
+			if i == m.queryPickCursor {
+				if gap := innerW - ansi.StringWidth(line); gap > 0 {
+					line += strings.Repeat(" ", gap)
+				}
+				addRow(th.selectedItem(line), innerW)
+			} else {
+				styledNum := th.prompt(num)
+				styledLbl := r.label + pad
+				if r.current {
+					styledLbl = th.prompt(r.label) + pad
+				}
+				remW := max(0, innerW-ansi.StringWidth(num)-labelW-3)
+				if remW > 0 {
+					desc := ansi.Truncate(r.desc, remW, "…")
+					addRow(styledNum+styledLbl+"   "+th.mutedText(desc), ansi.StringWidth(num)+labelW+3+ansi.StringWidth(desc))
+				} else {
+					trunc := ansi.Truncate(styledNum+styledLbl, innerW, "…")
+					addRow(trunc, ansi.StringWidth(trunc))
+				}
+			}
+		}
+		return rows
+	}
+
+	if len(m.searchHistory) > 0 && availHistory > 0 {
+		maxShow := min(len(m.searchHistory), min(6, availHistory))
+		addRow("", 0)
+		hdr := ansi.Truncate(i18n.T("Recent (↓/↑)", "最近搜索（↓/↑ 选择）"), innerW, "…")
+		addRow(th.mutedText(hdr), ansi.StringWidth(hdr))
+		activeHist := m.historyPos - 1
+		start := 0
+		if activeHist >= maxShow {
+			start = activeHist - maxShow + 1
+		}
+		end := min(len(m.searchHistory), start+maxShow)
+		for i := start; i < end; i++ {
+			item := ansi.Truncate(safe(m.searchHistory[i]), innerW, "…")
+			if i == activeHist {
+				if gap := innerW - ansi.StringWidth(item); gap > 0 {
+					item += strings.Repeat(" ", gap)
+				}
+				addRow(th.selectedItem(item), innerW)
+			} else {
+				addRow(th.mutedText(item), ansi.StringWidth(item))
+			}
+		}
+	}
+	return rows
+}
+
+// homeQueryView renders the startup search screen with only the search input enclosed
+// in the unified ┌─┐ / │ │ / └─┘ box style, keeping header and lower content aligned
+// inside the box width.
+func (m *Model) homeQueryView(width, height int) []string {
 	th := m.theme
 	boxW := min(max(36, (width*64)/100), min(width, 76))
 	if width < 36 {
@@ -118,7 +260,6 @@ func (m *Model) queryPageView(width, height int) []string {
 		content = append(content, inset+th.warnText(ansi.Truncate(i18n.T("Site under maintenance", "站点维护中"), spanW, "…")))
 	}
 
-	// Selected target header row above search box (emphasized accent text, aligned inside box borders).
 	targetLabel := m.queryTargetLabel()
 	badge := th.title(targetLabel)
 	badgeW := ansi.StringWidth(targetLabel)
@@ -133,150 +274,32 @@ func (m *Model) queryPageView(width, height int) []string {
 		content = append(content, inset+ansi.Truncate(badge, spanW, "…"))
 	}
 
-	// Rounded bordered search input box.
 	if bordered {
-		innerW := boxW - 4 // "│ " + inner + " │"
-		paintBorder := th.prompt
-		if m.queryPick {
-			paintBorder = th.mutedText
-		}
-		topRule := paintBorder("╭" + strings.Repeat("─", boxW-2) + "╮")
-		botRule := paintBorder("╰" + strings.Repeat("─", boxW-2) + "╯")
-
-		var inner string
-		if len(m.input.value) == 0 {
-			prompt := th.prompt("> ")
-			cursor := ansiReverse + " " + ansiReset
-			if m.queryPick {
-				cursor = " "
-			}
-			phBudget := max(0, innerW-3)
-			ph := ansi.Truncate(m.queryPlaceholder(), phBudget, "…")
-			inner = prompt + cursor + th.mutedText(ph)
-		} else if m.queryPick {
-			plain := safe(string(m.input.value))
-			avail := max(1, innerW-2)
-			inner = th.prompt("> ") + ansi.Truncate(plain, avail, "…")
-		} else {
-			inner = m.renderInputLine("> ", m.input, innerW)
-		}
-		inner = ansi.Truncate(inner, innerW, "")
+		innerW := boxW - 4
+		topRule := th.mutedText("┌" + strings.Repeat("─", boxW-2) + "┐")
+		botRule := th.mutedText("└" + strings.Repeat("─", boxW-2) + "┘")
+		inner := m.queryInputLine(innerW)
 		if pad := innerW - ansi.StringWidth(inner); pad > 0 {
 			inner += strings.Repeat(" ", pad)
 		}
-		mid := paintBorder("│") + " " + inner + " " + paintBorder("│")
+		mid := th.mutedText("│ ") + inner + th.mutedText(" │")
 		content = append(content, topRule, mid, botRule)
 	} else {
 		content = append(content, ansi.Truncate(m.inputView(boxW), boxW, ""))
 	}
 
-	// Live intent feedback or subtle source/charts cue directly below box.
-	// Always occupy 1 line here so opening/closing the picker never shifts lines.
-	rawInput := strings.TrimSpace(string(m.input.value))
-	if intent, tone := m.queryIntent(rawInput); intent != "" {
-		text := ansi.Truncate(intent, spanW, "…")
-		if style := th.toneStyle(tone); style != "" {
-			text = th.paint(style, text)
-		}
-		content = append(content, inset+text)
-	} else {
-		var cue string
-		if m.queryPick {
-			cue = i18n.T("Choose a target below · Esc to return to input", "在下方选择目标 · 按 Esc 返回输入")
-		} else if m.isHomeQuery() {
-			cue = i18n.T("Ctrl+S switch source · Ctrl+T Top Charts", "Ctrl+S 切换来源 · Ctrl+T 站点榜单")
-		} else {
-			cue = i18n.T("Ctrl+S switch source · Ctrl+T Top Charts · Esc back", "Ctrl+S 切换来源 · Ctrl+T 站点榜单 · Esc 返回")
-		}
-		content = append(content, inset+th.mutedText(ansi.Truncate(cue, spanW, "…")))
-	}
+	cue := m.queryCueLine(spanW)
+	content = append(content, inset+cue.styled)
 
-	// Lower interactive area: either 6-item target picker OR recent search history.
-	if m.queryPick {
-		content = append(content, "")
-		content = append(content, inset+th.mutedText(ansi.Truncate(
-			i18n.T("Select target (↑/↓ or 1-6, Enter to confirm)", "选择目标（↑/↓ 或 1-6 选择，Enter 确认）"),
-			spanW, "…",
-		)))
-		currentIdx := m.currentSearchTargetIndex()
-		type pickRow struct {
-			label   string
-			desc    string
-			current bool
-		}
-		rows := make([]pickRow, 0, len(searchTargets)+1)
-		for i, t := range searchTargets {
-			desc := t.desc()
-			if i == currentIdx {
-				desc = i18n.T("current · ", "当前 · ") + desc
-			}
-			rows = append(rows, pickRow{label: t.label(), desc: desc, current: i == currentIdx})
-		}
-		rows = append(rows, pickRow{
-			label: i18n.T("Top Charts", "站点榜单"),
-			desc:  i18n.T("Regional & source charts", "按区域 / 源浏览热门榜单"),
-		})
-		labelW := 0
-		for _, r := range rows {
-			labelW = max(labelW, ansi.StringWidth(r.label))
-		}
-		rowInner := max(1, spanW)
-		for i, r := range rows {
-			pad := strings.Repeat(" ", max(0, labelW-ansi.StringWidth(r.label)))
-			num := fmt.Sprintf("%d  ", i+1)
-			raw := num + r.label + pad
-			if ansi.StringWidth(raw)+3 < rowInner {
-				raw += "   " + r.desc
-			}
-			line := ansi.Truncate(raw, rowInner, "…")
-			if gap := rowInner - ansi.StringWidth(line); gap > 0 {
-				line += strings.Repeat(" ", gap)
-			}
-			if i == m.queryPickCursor {
-				content = append(content, inset+th.selectedItem(line))
-			} else {
-				styledNum := th.mutedText(num)
-				styledLbl := r.label + pad
-				if r.current {
-					styledLbl = th.prompt(r.label) + pad
-				}
-				remW := max(0, rowInner-ansi.StringWidth(num)-labelW-3)
-				if remW > 0 {
-					content = append(content, inset+styledNum+styledLbl+"   "+th.mutedText(ansi.Truncate(r.desc, remW, "…")))
-				} else {
-					content = append(content, inset+ansi.Truncate(styledNum+styledLbl, rowInner, "…"))
-				}
-			}
-		}
-	} else if len(m.searchHistory) > 0 {
-		availRows := height - len(content) - 3
-		maxShow := min(len(m.searchHistory), min(6, max(1, availRows)))
-		if availRows >= 1 && maxShow > 0 {
+	availHistory := height - len(content) - 3
+	for _, r := range m.queryLowerLines(spanW, availHistory) {
+		if r.styled == "" {
 			content = append(content, "")
-			content = append(content, inset+th.mutedText(ansi.Truncate(i18n.T("Recent (↓/↑)", "最近搜索（↓/↑ 选择）"), spanW, "…")))
-			activeHist := m.historyPos - 1
-			start := 0
-			if activeHist >= maxShow {
-				start = activeHist - maxShow + 1
-			}
-			end := min(len(m.searchHistory), start+maxShow)
-			rowInner := max(1, spanW)
-			for i := start; i < end; i++ {
-				item := ansi.Truncate(safe(m.searchHistory[i]), rowInner, "…")
-				if i == activeHist {
-					if gap := rowInner - ansi.StringWidth(item); gap > 0 {
-						item += strings.Repeat(" ", gap)
-					}
-					content = append(content, inset+th.selectedItem(item))
-				} else {
-					content = append(content, inset+th.mutedText(item))
-				}
-			}
+		} else {
+			content = append(content, inset+r.styled)
 		}
 	}
 
-	// Anchor the search box at a stable vertical position so toggling the Ctrl+S
-	// source picker or expanding recent history underneath never shifts the box.
 	const anchorContentH = 13
 	topPad := 0
 	if height > anchorContentH {
@@ -296,4 +319,43 @@ func (m *Model) queryPageView(width, height int) []string {
 		out = append(out, leftPad+line)
 	}
 	return out
+}
+
+// queryModalBox builds the full unified popup modal used when invoking global search (`s`)
+// as an overlay on top of a list or queue view.
+func (m *Model) queryModalBox(maxW, maxH int) ([]string, int, int) {
+	th := m.theme
+	boxW := min(max(36, (maxW*60)/100), min(maxW, 74))
+	if maxW < 36 {
+		boxW = max(5, maxW)
+	}
+	innerW := max(1, boxW-4)
+
+	title := m.queryTargetLabel()
+	titleRight := i18n.T("Ctrl+S switch source", "Ctrl+S 切换来源")
+	if m.queryPick {
+		titleRight = i18n.T("Esc cancel", "Esc 取消")
+	}
+
+	var rows []modalLine
+	if m.maintenance {
+		warn := ansi.Truncate(i18n.T("Site under maintenance", "站点维护中"), innerW, "…")
+		rows = append(rows, modalLine{styled: th.warnText(warn), width: ansi.StringWidth(warn)})
+	}
+	inputLine := m.queryInputLine(innerW)
+	rows = append(rows, modalLine{styled: inputLine, width: ansi.StringWidth(inputLine)})
+	rows = append(rows, m.queryCueLine(innerW))
+	rows = append(rows, m.queryLowerLines(innerW, maxH-(len(rows)+6))...)
+
+	box, actualW := buildModalBox(title, titleRight, "", rows, innerW, maxH, th)
+
+	const anchorBoxH = 14
+	topRow := 0
+	if maxH > anchorBoxH {
+		topRow = max(1, (maxH-anchorBoxH)/3)
+	}
+	if topRow+len(box) > maxH {
+		topRow = max(0, maxH-len(box))
+	}
+	return box, actualW, topRow
 }

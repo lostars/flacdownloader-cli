@@ -74,6 +74,67 @@ func title(t site.Track) string {
 	return safe(name)
 }
 
+func (m *Model) renderPageBody(target page, l uiLayout, bodyHeight int) []string {
+	padStr := strings.Repeat(" ", l.padX)
+	if target == queuePage {
+		left := m.queue.body(l.leftWidth, bodyHeight, l.split, m.visibleIndices(queuePage), m.filterQuery, m.theme)
+		if len(left) > bodyHeight {
+			left = left[:bodyHeight]
+		}
+		if l.split {
+			right := m.previewPane(queuePage, l.rightWidth, bodyHeight)
+			joined := joinPanes(left, right, l.leftWidth, l.rightWidth, bodyHeight, m.theme)
+			out := make([]string, len(joined))
+			for i, line := range joined {
+				out[i] = padStr + line
+			}
+			return out
+		}
+		out := make([]string, len(left))
+		for i, line := range left {
+			out[i] = padStr + ansi.Truncate(line, l.innerWidth, "…")
+		}
+		return out
+	}
+
+	left := m.leftBodyView(target, l.leftWidth, bodyHeight, l.split)
+	if len(left) > bodyHeight {
+		left = left[:bodyHeight]
+	}
+	if l.split {
+		right := m.previewPane(target, l.rightWidth, bodyHeight)
+		joined := joinPanes(left, right, l.leftWidth, l.rightWidth, bodyHeight, m.theme)
+		out := make([]string, len(joined))
+		for i, line := range joined {
+			out[i] = padStr + line
+		}
+		return out
+	}
+	out := make([]string, len(left))
+	for i, line := range left {
+		out[i] = padStr + ansi.Truncate(line, l.innerWidth, "…")
+	}
+	return out
+}
+
+func (m *Model) renderSearchBackground(l uiLayout, bodyHeight int) []string {
+	if m.isHomeQuery() {
+		return nil
+	}
+	savedPage, savedCursor, savedQueue := m.page, m.cursor, m.queue.open
+	defer func() {
+		m.page, m.cursor, m.queue.open = savedPage, savedCursor, savedQueue
+	}()
+	m.page = m.queryReturnPage
+	m.cursor = m.queryReturnCursor
+	m.queue.open = m.queryReturnQueue
+	target := m.queryReturnPage
+	if m.queryReturnQueue {
+		target = queuePage
+	}
+	return m.renderPageBody(target, l, bodyHeight)
+}
+
 func (m *Model) View() tea.View {
 	l := m.layout()
 	active := m.displayPage()
@@ -85,61 +146,41 @@ func (m *Model) View() tea.View {
 		topGap, botGap = 1, 1
 	}
 	bodyHeight := max(1, l.height-len(header)-len(footer)-topGap-botGap)
-	padStr := strings.Repeat(" ", l.padX)
 
 	var body []string
-	if m.helpOpen {
-		body = m.helpOverlay(active, l.width, bodyHeight)
-	} else if active == queuePage {
-		left := m.queue.body(l.leftWidth, bodyHeight, l.split, m.visibleIndices(queuePage), m.filterQuery, m.theme)
-		if len(left) > bodyHeight {
-			left = left[:bodyHeight]
-		}
-		if l.split {
-			right := m.previewPane(queuePage, l.rightWidth, bodyHeight)
-			joined := joinPanes(left, right, l.leftWidth, l.rightWidth, bodyHeight, m.theme)
-			body = make([]string, len(joined))
-			for i, line := range joined {
-				body[i] = padStr + line
-			}
-		} else {
-			body = make([]string, len(left))
-			for i, line := range left {
-				body[i] = padStr + ansi.Truncate(line, l.innerWidth, "…")
-			}
-		}
-	} else {
+	if active == queuePage {
+		body = m.renderPageBody(queuePage, l, bodyHeight)
+	} else if active == query {
 		if m.bodyCache == nil {
-			if active == query {
-				centered := m.queryPageView(l.innerWidth, bodyHeight)
-				cached := make([]string, len(centered))
-				for i, line := range centered {
+			if m.isHomeQuery() {
+				padStr := strings.Repeat(" ", l.padX)
+				home := m.homeQueryView(l.innerWidth, bodyHeight)
+				cached := make([]string, len(home))
+				for i, line := range home {
 					cached[i] = padStr + ansi.Truncate(line, l.innerWidth, "…")
 				}
 				m.bodyCache = cached
 			} else {
-				left := m.leftBodyView(active, l.leftWidth, bodyHeight, l.split)
-				if len(left) > bodyHeight {
-					left = left[:bodyHeight]
-				}
-				if l.split {
-					right := m.previewPane(active, l.rightWidth, bodyHeight)
-					joined := joinPanes(left, right, l.leftWidth, l.rightWidth, bodyHeight, m.theme)
-					cached := make([]string, len(joined))
-					for i, line := range joined {
-						cached[i] = padStr + line
-					}
-					m.bodyCache = cached
-				} else {
-					cached := make([]string, len(left))
-					for i, line := range left {
-						cached[i] = padStr + ansi.Truncate(line, l.innerWidth, "…")
-					}
-					m.bodyCache = cached
-				}
+				base := m.renderSearchBackground(l, bodyHeight)
+				modal, boxW, topRow := m.queryModalBox(l.innerWidth, bodyHeight)
+				m.bodyCache = overlayModal(base, modal, boxW, l.padX, l.innerWidth, bodyHeight, topRow, m.theme.noColor)
 			}
 		}
 		body = m.bodyCache
+	} else {
+		if m.bodyCache == nil {
+			m.bodyCache = m.renderPageBody(active, l, bodyHeight)
+		}
+		body = m.bodyCache
+	}
+
+	if m.formatOpen && active != queuePage {
+		modal, boxW := m.formatModalBox(l.innerWidth, bodyHeight)
+		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, -1, m.theme.noColor)
+	}
+	if m.helpOpen {
+		modal, boxW := m.helpModalBox(active, l.innerWidth, bodyHeight)
+		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, -1, m.theme.noColor)
 	}
 
 	lines := make([]string, 0, l.height)
@@ -188,8 +229,6 @@ func (m *Model) pageCrumb(active page, maxW int) string {
 			return ansi.Truncate(label, max(0, maxW-ansi.StringWidth(suffix)), "…") + suffix
 		}
 		return ansi.Truncate(label, maxW, "…")
-	case formats:
-		return i18n.T("Quality", "音质")
 	case queuePage:
 		return m.queueHeading(maxW)
 	default:
@@ -256,10 +295,12 @@ func (m *Model) modePill(active page) (string, cellTone) {
 		return i18n.T("CONFIRM", "确认"), toneDanger
 	case active == queuePage:
 		return i18n.T("QUEUE", "队列"), toneQueue
+	case m.formatOpen:
+		return i18n.T("QUALITY", "音质"), toneWarn
 	case m.visualMode:
 		return i18n.T("VISUAL", "框选"), toneWarn
 	case m.loading && active != queuePage:
-		return i18n.T("LOAD", "加载"), toneWarn
+		return i18n.T("LOADING", "加载中"), toneWarn
 	case active == query && m.queryPick:
 		return i18n.T("SOURCE", "选源"), toneWarn
 	case active == query && m.isHomeQuery():
@@ -308,7 +349,7 @@ func (m *Model) statusLine(active page, l uiLayout) string {
 	}
 
 	if m.filterQuery != "" {
-		fText := i18n.Tf("Filter: %s", "筛选: %s", safe(m.filterQuery))
+		fText := i18n.Tf("Filter: %s", "筛选：%s", safe(m.filterQuery))
 		leftBuf.WriteString(th.statusFill(2))
 		leftBuf.WriteString(th.statusText(toneOK, fText))
 		leftW += 2 + ansi.StringWidth(fText)
@@ -365,13 +406,14 @@ func (m *Model) statusLine(active page, l uiLayout) string {
 }
 
 func (m *Model) positionTag(active page) string {
-	switch active {
-	case formats:
-		total := m.visibleCount(active)
+	if m.formatOpen && active != queuePage {
+		total := len(m.formats)
 		if total == 0 {
 			return ""
 		}
-		return fmt.Sprintf("%d/%d", min(max(m.cursor+1, 1), total), total)
+		return fmt.Sprintf("%d/%d", min(max(m.formatCursor+1, 1), total), total)
+	}
+	switch active {
 	case tracks, albums:
 		total := m.visibleCount(active)
 		pos := "0/0"
@@ -430,7 +472,7 @@ func (m *Model) commandLine(active page, l uiLayout) string {
 			overwrite = th.pill(toneDanger, overwrite)
 		}
 		actions := skip + " " + overwrite + " " + th.mutedText(i18n.T("[Esc] Cancel", "[Esc] 取消"))
-		prefix := th.warnText(i18n.T("File exists: ", "文件已存在: "))
+		prefix := th.warnText(i18n.T("File exists: ", "文件已存在："))
 		budget := w - ansi.StringWidth(prefix) - ansi.StringWidth(actions) - 2
 		if budget > 4 && conflictPath != "" {
 			return pad + prefix + ansi.Truncate(conflictPath, budget, "…") + "  " + actions
@@ -569,7 +611,6 @@ func (m *Model) leftBodyView(active page, width, height int, split bool) []strin
 	if active == m.page {
 		grid = m.catalogTable()
 	}
-	var entries []string
 	switch active {
 	case tracks:
 		if m.topMode {
@@ -580,17 +621,6 @@ func (m *Model) leftBodyView(active page, width, height int, split bool) []strin
 			if opts := formatSummary(m.albumOptions()); opts != "" {
 				lines = append(lines, th.mutedText(i18n.T("Formats: ", "可选音质：")+opts))
 			}
-		}
-	case formats:
-		if !split {
-			if len(m.candidates) == 1 {
-				lines = append(lines, th.mutedText(title(m.candidates[0])))
-			} else {
-				lines = append(lines, th.mutedText(i18n.Tf("%d tracks selected", "已选择 %d 首", len(m.candidates))))
-			}
-		}
-		for _, f := range m.formats {
-			entries = append(entries, safe(f.Label))
 		}
 	}
 
@@ -605,21 +635,6 @@ func (m *Model) leftBodyView(active page, width, height int, split bool) []strin
 			lines = append(lines, th.mutedText(i18n.T("No matching results", "没有匹配的结果")))
 		} else if active == albums || active == tracks {
 			lines = append(lines, th.mutedText(i18n.T("No results found", "没有找到结果")))
-		}
-	} else if len(entries) > 0 {
-		padWidth := max(0, width-tablePrefix)
-		start := scrollWindow(m.cursor, len(entries), space, m.scrollOff)
-		m.scrollOff = start
-		for i := start; i < min(len(entries), start+space); i++ {
-			if i == m.cursor {
-				text := ansi.Truncate(entries[i], padWidth, "…")
-				if gap := padWidth - ansi.StringWidth(text); gap > 0 {
-					text += strings.Repeat(" ", gap)
-				}
-				lines = append(lines, th.selectedItem(text))
-			} else {
-				lines = append(lines, ansi.Truncate(entries[i], padWidth, "…"))
-			}
 		}
 	}
 	return lines
@@ -642,10 +657,19 @@ func (m *Model) shortcutBar(active page, width int) string {
 			add("Tab", "Queue", "队列", true)
 			add("Ctrl+C", "Quit", "退出", true)
 		} else {
-			add("w/Tab", "Queue", "队列", true)
+			add("Tab", "Queue", "队列", true)
 			add("?", "Help", "帮助", false)
 			add("q", "Quit", "退出", true)
 		}
+		return renderShortcuts(items, width, m.theme)
+	}
+	if m.formatOpen && active != queuePage {
+		add("Enter", "Enqueue", "加入队列", true)
+		if n := min(len(m.formats), 9); n > 1 {
+			add(fmt.Sprintf("1-%d", n), "Quick", "直选", true)
+		}
+		add("Esc", "Cancel", "取消", true)
+		add("Tab", "Queue", "队列", false)
 		return renderShortcuts(items, width, m.theme)
 	}
 	switch active {
@@ -667,19 +691,19 @@ func (m *Model) shortcutBar(active page, width int) string {
 			add("Tab", "Queue", "队列", true)
 		}
 	case tracks, albums:
-		add("l/Enter", "Open", "打开", true)
+		add("Enter", "Open", "打开", true)
 		if active == tracks && m.topMode && len(m.topTabs) > 1 {
-			add("p/n", "Chart", "切榜", true)
+			add("←/→", "Chart", "切榜", true)
 		} else if m.filterQuery == "" && m.hasPrevPage() && m.hasNextPage() {
-			add("p/n", "Page", "翻页", true)
+			add("←/→", "Page", "翻页", true)
 		} else if m.filterQuery == "" && m.hasNextPage() {
-			add("n", "Next", "下一页", true)
+			add("→", "Next", "下一页", true)
 		} else if m.filterQuery == "" && m.hasPrevPage() {
-			add("p", "Prev", "上一页", true)
+			add("←", "Prev", "上一页", true)
 		} else {
 			add("/", "Filter", "筛选", true)
 		}
-		add("w/Tab", "Queue", "队列", true)
+		add("Tab", "Queue", "队列", true)
 		add("?", "Help", "帮助", false)
 	case albumTracks:
 		if m.visualMode {
@@ -689,14 +713,9 @@ func (m *Model) shortcutBar(active page, width int) string {
 		} else {
 			add("Space", "Toggle", "选曲", true)
 			add("v", "Visual", "框选", false)
-			add("l/Enter", "Formats", "选音质", true)
+			add("Enter", "Quality", "选音质", true)
 			add("?", "Help", "帮助", false)
 		}
-	case formats:
-		add("l/Enter", "Enqueue", "加入队列", true)
-		add("h/Esc", "Back", "返回", true)
-		add("w/Tab", "Queue", "队列", true)
-		add("?", "Help", "帮助", false)
 	case queuePage:
 		q := &m.queue
 		if len(q.items) > 0 {
@@ -711,7 +730,7 @@ func (m *Model) shortcutBar(active page, width int) string {
 				add("x", "Cancel", "取消", true)
 			}
 		}
-		add("h/Esc", "Back", "返回", true)
+		add("Esc", "Back", "返回", true)
 		add("?", "Help", "帮助", false)
 	}
 	return renderShortcuts(items, width, m.theme)

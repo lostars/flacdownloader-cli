@@ -33,12 +33,11 @@ func TestQueueGroupsAlbumAndCancelsWaitingAndActiveJobs(t *testing.T) {
 		runID: 1,
 		items: []queueItem{{title: "单曲", tracks: []queueTrack{{state: downloading}}}},
 	}
-	m.page, m.formatBack, m.formatCursor = formats, albumTracks, 1
+	m.page, m.cursor = albumTracks, 1
 	m.album = site.Album{ID: "album", Title: "两首歌"}
-	m.candidates = []site.Track{{ID: "1"}, {ID: "2"}}
-	m.formats = []site.Format{{ID: "6", Label: "FLAC CD"}}
+	m.openFormatModal([]site.Track{{ID: "1"}, {ID: "2"}}, []site.Format{{ID: "6", Label: "FLAC CD"}}, true)
 	m.Update(key(tea.KeyEnter))
-	if m.displayPage() != albumTracks || m.cursor != 1 || len(m.queue.items) != 2 || len(m.queue.runs) != 1 {
+	if m.displayPage() != albumTracks || m.formatOpen || m.cursor != 1 || len(m.queue.items) != 2 || len(m.queue.runs) != 1 {
 		t.Fatal("adding an album changed the foreground or interrupted the active job")
 	}
 	album := m.queue.items[1]
@@ -81,7 +80,7 @@ func TestQueueOverlayKeepsLoadingAndInputIndependent(t *testing.T) {
 		t.Fatal("opening the queue lost the search input")
 	}
 
-	cmd := m.load(query, func(context.Context) loaded {
+	cmd := m.load(func(context.Context) loaded {
 		return loaded{dest: tracks, tracks: []site.Track{{ID: "1", Title: "背景返回"}}}
 	})
 	m.Update(key(tea.KeyTab))

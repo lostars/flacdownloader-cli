@@ -27,7 +27,7 @@ func TestCatalogTableAlignsMultilingualRows(t *testing.T) {
 	for i, value := range want {
 		line := ansi.Strip(lines[i])
 		before, _, found := strings.Cut(line, value)
-		if !found || ansi.StringWidth(before) != tablePrefix+grid.widths[0]+grid.widths[1]+2*len(tableGap) {
+		if !found || ansi.StringWidth(before) != grid.widths[0]+grid.widths[1]+2*len(tableGap) {
 			t.Errorf("quality column misplaced in %q", line)
 		}
 	}
@@ -69,7 +69,7 @@ func TestAlbumDetailKeepsYearVisibleWithLongTitle(t *testing.T) {
 	}
 }
 
-func TestTablePansAndScrollsLongCells(t *testing.T) {
+func TestTableScrollsLongCellsAndIgnoresHL(t *testing.T) {
 	m := testModel(t, config.Defaults())
 	m.page = albums
 	m.albums = []site.Album{
@@ -81,20 +81,10 @@ func TestTablePansAndScrollsLongCells(t *testing.T) {
 	if tick == nil || !strings.Contains(before, "标题开始") || strings.Contains(before, "年份") {
 		t.Fatal("expected a scheduled marquee and off-screen columns")
 	}
-	for range 100 {
-		m.Update(key('L'))
-	}
-	right := ansi.Strip(m.View().Content)
-	if !strings.Contains(right, "年份") || !strings.Contains(right, "2024") || m.tableScroll.pan != m.catalogTable().maxPan(m.width) {
-		t.Fatalf("right edge of table was unreachable: %q", right)
-	}
-	for _, line := range strings.Split(right, "\n") {
-		if ansi.StringWidth(line) > m.width {
-			t.Fatalf("table line wider than viewport: %q", line)
-		}
-	}
-	for range 100 {
-		m.Update(key('H'))
+	m.Update(key('L'))
+	m.Update(key('H'))
+	if ansi.Strip(m.View().Content) != before {
+		t.Fatalf("H/L shortcuts should be no-ops")
 	}
 	m.Update(tea.WindowSizeMsg{Width: 70, Height: 12})
 	grid := m.catalogTable()
@@ -317,11 +307,10 @@ func TestUniformListStyleAcrossPages(t *testing.T) {
 			brandCol, headerCol, selCol, unselCol, ansi.Strip(albumsView))
 	}
 
-	m.page = formats
-	m.candidates = m.tracks
-	m.formats = []site.Format{{ID: "flac", Label: "FLAC"}}
+	m.openFormatModal(m.tracks, []site.Format{{ID: "flac", Label: "FLAC"}}, false)
 	m.bodyCache = nil
 	checkUnified(t, "formats", m.View().Content, 140, true)
+	m.closeFormatModal()
 
 	m.queue = downloadQueue{
 		open:  true,

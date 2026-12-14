@@ -88,8 +88,8 @@ func TestAlbumSelectAll(t *testing.T) {
 	}
 	m.Update(key('a'))
 	m.Update(key(tea.KeyEnter))
-	if m.page != formats || len(m.candidates) != 2 || m.formatBack != albumTracks {
-		t.Fatal("album selection was not applied")
+	if m.page != albumTracks || !m.formatOpen || len(m.candidates) != 2 || !m.formatFromAlbum {
+		t.Fatal("album selection did not open quality modal")
 	}
 }
 
@@ -105,17 +105,20 @@ func TestAlbumSpaceTogglesOnlyCurrentTrack(t *testing.T) {
 		t.Fatal("space did not deselect the current row")
 	}
 	m.Update(key(tea.KeyEnter))
-	if m.page != formats || len(m.candidates) != 1 || m.candidates[0].ID != "1" {
+	if m.page != albumTracks || !m.formatOpen || len(m.candidates) != 1 || m.candidates[0].ID != "1" {
 		t.Fatal("unselected track was included in the download selection")
 	}
 	m.Update(key(tea.KeyEsc))
+	if m.formatOpen || m.page != albumTracks {
+		t.Fatal("Esc did not close quality modal")
+	}
 	m.Update(key(tea.KeyHome))
 	m.Update(key(tea.KeySpace))
 	if m.cursor != 1 {
 		t.Fatalf("space should auto-advance cursor to next row, got %d", m.cursor)
 	}
 	m.Update(key(tea.KeyEnter))
-	if m.page != albumTracks || len(m.candidates) != 0 || m.status == "" {
+	if m.page != albumTracks || m.formatOpen || len(m.candidates) != 0 || m.status == "" {
 		t.Fatal("empty selection left the album page")
 	}
 	m.Update(key(tea.KeyHome))
@@ -157,8 +160,8 @@ func TestHomeSettingsAndShortcutsEachUseOneLine(t *testing.T) {
 		}
 	}
 	homeBody := strings.Join(lines, "\n")
-	if !strings.Contains(homeBody, "╭") || !strings.Contains(homeBody, "Qobuz 曲目") || strings.Contains(homeBody, "TIDAL 专辑") {
-		t.Fatalf("home view should show centered search box with only active target: %q", lines)
+	if !strings.Contains(homeBody, "┌") || !strings.Contains(homeBody, "└") || !strings.Contains(homeBody, "Qobuz 曲目") || strings.Contains(homeBody, "TIDAL 专辑") {
+		t.Fatalf("home view should show unified search modal with only active target: %q", lines)
 	}
 }
 
@@ -195,7 +198,7 @@ func TestHomeShortcuts(t *testing.T) {
 
 func TestExitShortcutsAndInputLetterQ(t *testing.T) {
 	ctrlC := tea.KeyPressMsg(tea.Key{Code: 'c', Mod: tea.ModCtrl})
-	for _, p := range []page{tracks, albums, albumTracks, formats, queuePage} {
+	for _, p := range []page{tracks, albums, albumTracks, queuePage} {
 		for _, shortcut := range []tea.KeyPressMsg{key('q'), ctrlC} {
 			m := testModel(t, config.Defaults())
 			m.page, m.queue.open = p, p == queuePage
@@ -206,6 +209,16 @@ func TestExitShortcutsAndInputLetterQ(t *testing.T) {
 			if _, ok := cmd().(tea.QuitMsg); !ok {
 				t.Fatalf("%s did not send a quit message on page %d", shortcut, p)
 			}
+		}
+	}
+	// q and Ctrl+C also exit when quality modal is open over any page (including query).
+	for _, shortcut := range []tea.KeyPressMsg{key('q'), ctrlC} {
+		m := testModel(t, config.Defaults())
+		m.page = query
+		m.openFormatModal([]site.Track{{ID: "1", Title: "A"}}, []site.Format{{ID: "flac", Label: "FLAC"}}, false)
+		_, cmd := m.Update(shortcut)
+		if !m.quitting || cmd == nil {
+			t.Fatalf("%s did not exit from quality modal", shortcut)
 		}
 	}
 	for _, p := range []page{query} {
@@ -309,12 +322,12 @@ func TestTidalAlbumEntryDisplaysAndReusesCachedFormats(t *testing.T) {
 
 	// Pressing Enter reuses cached albumFormats without issuing a new /api/tidal/formats request.
 	m.Update(key(tea.KeyEnter))
-	if m.page != formats || formatRequests != 0 || len(m.formats) != 1 || m.formats[0].ID != "LOSSLESS" || len(m.candidates) != 2 {
-		t.Fatalf("TIDAL album Enter did not reuse cached formats: page=%d requests=%d formats=%+v candidates=%d", m.page, formatRequests, m.formats, len(m.candidates))
+	if m.page != albumTracks || !m.formatOpen || formatRequests != 0 || len(m.formats) != 1 || m.formats[0].ID != "LOSSLESS" || len(m.candidates) != 2 {
+		t.Fatalf("TIDAL album Enter did not reuse cached formats: page=%d open=%v requests=%d formats=%+v candidates=%d", m.page, m.formatOpen, formatRequests, m.formats, len(m.candidates))
 	}
 	formatView := ansi.Strip(m.View().Content)
-	if strings.Contains(formatView, "可选音质：") || !strings.Contains(formatView, "FLAC CD") {
-		t.Fatalf("formats view should list options without redundant summary: %s", formatView)
+	if !strings.Contains(formatView, "┌") || !strings.Contains(formatView, "└") || !strings.Contains(formatView, "FLAC CD") {
+		t.Fatalf("quality modal should render unified modal box with options: %s", formatView)
 	}
 }
 
@@ -423,21 +436,37 @@ func TestYaziInteractionsFilterVisualAndHelp(t *testing.T) {
 		t.Fatal("Esc did not close help overlay")
 	}
 
-	// w toggles queue, h and Left arrow both close queue.
+	// w is removed; Tab toggles queue, h and Left arrow do not close queue, Esc closes queue.
 	m.Update(key('w'))
-	if !m.queue.open {
-		t.Fatal("w did not open queue")
-	}
-	m.Update(key(tea.KeyLeft))
 	if m.queue.open {
-		t.Fatal("Left arrow did not close queue")
+		t.Fatal("w should no longer open queue")
+	}
+	m.Update(key(tea.KeyTab))
+	if !m.queue.open {
+		t.Fatal("Tab did not open queue")
+	}
+	m.Update(key('h'))
+	m.Update(key(tea.KeyLeft))
+	if !m.queue.open {
+		t.Fatal("h and Left arrow should not close queue")
+	}
+	m.Update(key(tea.KeyEsc))
+	if m.queue.open {
+		t.Fatal("Esc did not close queue")
 	}
 
-	// Left arrow navigates back from albums to home search.
+	// h / l / Left / Right no longer navigate back or enter on albums; Esc goes back.
 	m.page = albums
+	m.albums = []site.Album{{ID: "a1", Title: "Album 1"}}
+	m.Update(key('h'))
 	m.Update(key(tea.KeyLeft))
+	m.Update(key('l'))
+	if m.page != albums {
+		t.Fatalf("h / Left / l should not leave albums: page=%d", m.page)
+	}
+	m.Update(key(tea.KeyEsc))
 	if m.page != query {
-		t.Fatalf("Left arrow on albums did not go back to query: page=%d", m.page)
+		t.Fatalf("Esc on albums did not go back to query: page=%d", m.page)
 	}
 
 	// s jumps straight to query page prefilled with queryText.
@@ -454,10 +483,10 @@ func TestQueryPageCenteredSelectorHistoryAndIntent(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 150, Height: 34})
 	m.page, m.source, m.albumMode = query, site.Qobuz, false
 
-	// Centered query layout renders rounded search box without split divider.
+	// Centered query layout renders unified modal box without split divider.
 	view := ansi.Strip(m.View().Content)
-	if !strings.Contains(view, "╭") || !strings.Contains(view, "╰") || !strings.Contains(view, "Qobuz") {
-		t.Fatalf("expected centered bordered query view: %s", view)
+	if !strings.Contains(view, "┌") || !strings.Contains(view, "└") || !strings.Contains(view, "Qobuz") {
+		t.Fatalf("expected centered unified query modal: %s", view)
 	}
 
 	// Live URL intent recognizes cross-source TIDAL album URL in album mode.
@@ -472,11 +501,11 @@ func TestQueryPageCenteredSelectorHistoryAndIntent(t *testing.T) {
 		t.Fatalf("expected warning for unsupported album URL, got %q tone=%v", badIntent, badTone)
 	}
 
-	// Ctrl+S opens selectable source/target picker below box without moving the search box row.
+	// Ctrl+S opens selectable source/target picker inside modal without moving the top border row.
 	m.input = textInput{}
 	boxRowBefore := -1
 	for i, line := range strings.Split(ansi.Strip(m.View().Content), "\n") {
-		if strings.Contains(line, "╭") {
+		if strings.Contains(line, "┌") {
 			boxRowBefore = i
 			break
 		}
@@ -488,7 +517,7 @@ func TestQueryPageCenteredSelectorHistoryAndIntent(t *testing.T) {
 	pickView := ansi.Strip(m.View().Content)
 	boxRowAfter := -1
 	for i, line := range strings.Split(pickView, "\n") {
-		if strings.Contains(line, "╭") {
+		if strings.Contains(line, "┌") {
 			boxRowAfter = i
 			break
 		}
@@ -548,14 +577,21 @@ func TestQueryPageCenteredSelectorHistoryAndIntent(t *testing.T) {
 	if string(m.input.value) != "radiohead" || m.historyPos != 2 {
 		t.Fatalf("Down with prefilled history[0] should jump to history[1], got %q pos=%d", string(m.input.value), m.historyPos)
 	}
-	// Inline loading stays on current page and shows progress in the bottom status bar; Esc cancels in place.
-	m.load(query, func(context.Context) loaded { return loaded{} })
+	// Inline loading stays on current page and shows LOADING / 加载中 in the bottom status bar; Esc cancels in place.
+	m.load(func(context.Context) loaded { return loaded{} })
 	if m.page != query || !m.loading {
 		t.Fatalf("load should keep page=query with loading=true, got page=%d loading=%v", m.page, m.loading)
 	}
 	loadView := ansi.Strip(m.View().Content)
-	if !strings.Contains(loadView, "╭") || (!strings.Contains(loadView, "Querying site…") && !strings.Contains(loadView, "正在查询站点…")) {
-		t.Fatalf("expected query page to remain visible with loading in status bar: %s", loadView)
+	if !strings.Contains(loadView, "┌") || !strings.Contains(loadView, "加载中") || !strings.Contains(loadView, "正在查询站点…") {
+		t.Fatalf("expected query modal to remain visible with loading in status bar: %s", loadView)
+	}
+	prevLang := i18n.Current()
+	i18n.Set(i18n.EN)
+	enLoadView := ansi.Strip(m.View().Content)
+	i18n.Set(prevLang)
+	if !strings.Contains(enLoadView, "LOADING") || !strings.Contains(enLoadView, "Querying site…") {
+		t.Fatalf("expected LOADING pill in English locale: %s", enLoadView)
 	}
 	m.Update(key(tea.KeyEsc))
 	if m.loading || m.page != query {
@@ -585,16 +621,16 @@ func TestGlobalSearchShortcutReturnsCleanly(t *testing.T) {
 		t.Fatalf("Esc did not return to Top Charts at cursor 1: page=%d cursor=%d", m.displayPage(), m.cursor)
 	}
 
-	// From formats, s opens query and Esc returns to formats.
-	m.page, m.cursor = formats, 1
-	m.formats = []site.Format{{ID: "flac", Label: "FLAC"}, {ID: "mp3", Label: "MP3"}}
+	// From quality modal, s closes modal and opens query; Esc returns to underlying page.
+	m.page, m.cursor = tracks, 1
+	m.openFormatModal([]site.Track{{ID: "2", Title: "B"}}, []site.Format{{ID: "flac", Label: "FLAC"}, {ID: "mp3", Label: "MP3"}}, false)
 	m.Update(key('s'))
-	if m.displayPage() != query {
-		t.Fatalf("s from formats did not open query: page=%d", m.displayPage())
+	if m.displayPage() != query || m.formatOpen {
+		t.Fatalf("s from quality modal did not open query: page=%d formatOpen=%v", m.displayPage(), m.formatOpen)
 	}
 	m.Update(key(tea.KeyEsc))
-	if m.displayPage() != formats || m.cursor != 1 {
-		t.Fatalf("Esc did not return to formats(1): page=%d cursor=%d", m.displayPage(), m.cursor)
+	if m.displayPage() != tracks || m.cursor != 1 {
+		t.Fatalf("Esc did not return to tracks(1): page=%d cursor=%d", m.displayPage(), m.cursor)
 	}
 
 	// From queuePage (not confirming), s closes queue overlay and opens query; Esc returns to queuePage.
@@ -676,17 +712,26 @@ func TestDiscretePaginationCachesPagesAndSizesToViewport(t *testing.T) {
 			len(m.albums), m.albums[0].ID, m.resultPageIdx, m.hasNextPage(), m.hasPrevPage())
 	}
 
-	// p / [ flips back to cached Page 1 immediately without triggering network load.
-	_, prevCmd := m.Update(key('p'))
+	// p / n no longer flip pages.
+	m.Update(key('p'))
+	if m.resultPageIdx != 1 {
+		t.Fatalf("p should no longer flip pages, got idx=%d", m.resultPageIdx)
+	}
+	// Left arrow flips back to cached Page 1 immediately without triggering network load.
+	_, prevCmd := m.Update(key(tea.KeyLeft))
 	if m.loading || m.resultPageIdx != 0 || len(m.albums) != 2 || m.albums[0].ID != "a1" {
-		t.Fatalf("p did not flip back to cached page 1: loading=%v idx=%d first=%q cmd=%v",
+		t.Fatalf("Left did not flip back to cached page 1: loading=%v idx=%d first=%q cmd=%v",
 			m.loading, m.resultPageIdx, m.albums[0].ID, prevCmd)
 	}
 
-	// ] / n flips forward to cached Page 2 immediately without triggering network load.
-	_, nextCmd := m.Update(key(']'))
+	// n no longer flips forward; Right arrow flips forward to cached Page 2 immediately.
+	m.Update(key('n'))
+	if m.resultPageIdx != 0 {
+		t.Fatalf("n should no longer flip pages, got idx=%d", m.resultPageIdx)
+	}
+	_, nextCmd := m.Update(key(tea.KeyRight))
 	if m.loading || m.resultPageIdx != 1 || len(m.albums) != 2 || m.albums[0].ID != "b1" {
-		t.Fatalf("] did not flip forward to cached page 2: loading=%v idx=%d first=%q cmd=%v",
+		t.Fatalf("Right did not flip forward to cached page 2: loading=%v idx=%d first=%q cmd=%v",
 			m.loading, m.resultPageIdx, m.albums[0].ID, nextCmd)
 	}
 }
@@ -731,10 +776,18 @@ func TestTopChartsRegionAndSourceSwitching(t *testing.T) {
 	if m.loading || len(m.tracks) != 1 || m.tracks[0].Title != "Qobuz Top" {
 		t.Fatalf("key 4 did not switch to Qobuz chart: loading=%v tracks=%+v", m.loading, m.tracks)
 	}
-	// n / ] advances to TIDAL source chart.
+	// Right / Left arrows switch top chart region/source; p/n do nothing.
 	m.Update(key('n'))
+	if len(m.tracks) != 1 || m.tracks[0].Title != "Qobuz Top" {
+		t.Fatalf("n should no longer switch top charts: tracks=%+v", m.tracks)
+	}
+	m.Update(key(tea.KeyRight))
 	if len(m.tracks) != 1 || m.tracks[0].Title != "Tidal Top" {
-		t.Fatalf("n did not advance to Tidal chart: tracks=%+v", m.tracks)
+		t.Fatalf("Right arrow did not advance to Tidal chart: tracks=%+v", m.tracks)
+	}
+	m.Update(key(tea.KeyLeft))
+	if len(m.tracks) != 1 || m.tracks[0].Title != "Qobuz Top" {
+		t.Fatalf("Left arrow did not step back to Qobuz chart: tracks=%+v", m.tracks)
 	}
 	// Narrow width wraps region items cleanly across multiple lines without ellipsis truncation.
 	barLines := m.topChartBar(26)
@@ -755,5 +808,100 @@ func TestTopChartsRegionAndSourceSwitching(t *testing.T) {
 	m.Update(key(tea.KeyEsc))
 	if m.page != query || m.topMode || !m.isHomeQuery() {
 		t.Fatalf("Esc from Top Charts did not return to home search: page=%d topMode=%v home=%v", m.page, m.topMode, m.isHomeQuery())
+	}
+}
+
+func TestQualityModalOverlayAndQuickSelect(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.SiteDownloadConcurrency = 1
+	cfg.SourceDownloadConcurrency = 1
+	m := testModel(t, cfg)
+	// Keep both download slot groups occupied so quick-select enqueues cleanly without spawning a background transfer.
+	m.queue = downloadQueue{
+		runs: map[trackKey]downloadRun{
+			{job: 0, track: 0}: {id: 1, group: siteGroup, cancel: func() {}},
+			{job: 0, track: 1}: {id: 2, group: sourceGroup, cancel: func() {}},
+		},
+		runID: 2,
+		items: []queueItem{{title: "busy", tracks: []queueTrack{{state: downloading}, {state: downloading}}}},
+	}
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 28})
+	m.page = tracks
+	m.cursor = 1
+	m.tracks = []site.Track{
+		{ID: "1", Source: site.Qobuz, Title: "Track One", Artist: "Artist A"},
+		{ID: "2", Source: site.Qobuz, Title: "Track Two", Artist: "Artist B"},
+	}
+
+	m.loading = true
+	m.requestID = 1
+	m.Update(loaded{
+		id:          1,
+		openFormats: true,
+		tracks:      []site.Track{m.tracks[1]},
+		formats: []site.Format{
+			{ID: "27", Label: "FLAC 24-bit / 96 kHz"},
+			{ID: "6", Label: "FLAC 16-bit / 44.1 kHz"},
+			{ID: "5", Label: "MP3 320 kbps"},
+		},
+	})
+	if !m.formatOpen || m.page != tracks || m.cursor != 1 || m.formatCursor != 0 {
+		t.Fatalf("expected format modal over tracks(1): open=%v page=%d cursor=%d fcur=%d",
+			m.formatOpen, m.page, m.cursor, m.formatCursor)
+	}
+
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "┌") || !strings.Contains(view, "└") || !strings.Contains(view, "选择音质") ||
+		!strings.Contains(view, "FLAC 24-bit / 96 kHz") || !strings.Contains(view, "Track One") {
+		t.Fatalf("expected unified quality modal overlaid on tracks view:\n%s", view)
+	}
+
+	// ? help modal also overlays on top of the current view instead of clearing it.
+	m.Update(key('?'))
+	helpView := ansi.Strip(m.View().Content)
+	if !m.helpOpen || !strings.Contains(helpView, "┌") || !strings.Contains(helpView, "Track One") {
+		t.Fatalf("expected help modal overlaid on tracks view:\n%s", helpView)
+	}
+	m.Update(key(tea.KeyEsc))
+
+	// s global search modal opened from tracks overlays on top of the tracks list.
+	m.closeFormatModal()
+	m.Update(key('s'))
+	searchOverlay := ansi.Strip(m.View().Content)
+	if m.displayPage() != query || !strings.Contains(searchOverlay, "┌") || !strings.Contains(searchOverlay, "Track One") {
+		t.Fatalf("expected global search modal overlaid on tracks view:\n%s", searchOverlay)
+	}
+	m.Update(key(tea.KeyEsc))
+	m.openFormatModal([]site.Track{m.tracks[1]}, []site.Format{
+		{ID: "27", Label: "FLAC 24-bit / 96 kHz"},
+		{ID: "6", Label: "FLAC 16-bit / 44.1 kHz"},
+		{ID: "5", Label: "MP3 320 kbps"},
+	}, false)
+
+	// j/k moves modal cursor without touching underlying tracks cursor; l/h/Left/Right do not dismiss or confirm.
+	m.Update(key('j'))
+	m.Update(key('l'))
+	m.Update(key('h'))
+	m.Update(key(tea.KeyLeft))
+	m.Update(key(tea.KeyRight))
+	if !m.formatOpen || m.cursor != 1 || m.formatCursor != 1 || len(m.queue.items) != 1 {
+		t.Fatalf("modal navigation or ignored keys misbehaved: open=%v cursor=%d fcur=%d jobs=%d",
+			m.formatOpen, m.cursor, m.formatCursor, len(m.queue.items))
+	}
+
+	// Numeric quick-select 3 enqueues MP3 320 and closes modal.
+	m.Update(key('3'))
+	if m.formatOpen || m.page != tracks || m.cursor != 1 || len(m.queue.items) != 2 || m.queue.items[1].tracks[0].task.Format.ID != "5" {
+		t.Fatalf("quick-select 3 failed: open=%v page=%d cursor=%d jobs=%+v", m.formatOpen, m.page, m.cursor, m.queue.items)
+	}
+
+	// Narrow screen renders modal cleanly without overflowing terminal width.
+	m.Update(tea.WindowSizeMsg{Width: 19, Height: 8})
+	m.openFormatModal([]site.Track{m.tracks[0]}, []site.Format{{ID: "6", Label: "FLAC CD"}}, false)
+	narrow := ansi.Strip(m.View().Content)
+	for i, line := range strings.Split(narrow, "\n") {
+		if w := ansi.StringWidth(line); w > 19 {
+			t.Fatalf("narrow modal line %d wider than 19 (%d): %q", i, w, line)
+		}
 	}
 }

@@ -26,7 +26,6 @@ const (
 	tracks
 	albums
 	albumTracks
-	formats
 	queuePage
 )
 
@@ -42,8 +41,11 @@ type Model struct {
 	paths  config.Paths
 	debug  bool
 
-	page, previous, formatBack page
-	formatCursor               int
+	page            page
+	formatOpen      bool
+	formatFromAlbum bool
+	formatCursor    int
+	formatScrollOff int
 	source                     site.Source
 	albumMode                  bool
 	topMode                    bool
@@ -205,18 +207,20 @@ func (m *Model) Init() tea.Cmd {
 }
 
 type loaded struct {
-	id         int
-	dest       page
-	err        error
-	appendPage bool
-	tracks     []site.Track
-	topCharts  *site.TopCharts
-	albums     []site.Album
-	album      site.Album
-	formats    []site.Format
-	resolved   *site.Track
-	more       bool
-	advance    int
+	id          int
+	dest        page
+	openFormats bool
+	fromAlbum   bool
+	err         error
+	appendPage  bool
+	tracks      []site.Track
+	topCharts   *site.TopCharts
+	albums      []site.Album
+	album       site.Album
+	formats     []site.Format
+	resolved    *site.Track
+	more        bool
+	advance     int
 }
 
 func (m *Model) cancelLoad() {
@@ -231,11 +235,11 @@ func (m *Model) cancelLoad() {
 	m.loading = false
 }
 
-func (m *Model) load(prev page, operation func(context.Context) loaded) tea.Cmd {
+func (m *Model) load(operation func(context.Context) loaded) tea.Cmd {
 	if m.loading && m.cancel != nil {
 		m.cancel()
 	}
-	m.loading, m.previous, m.status = true, prev, ""
+	m.loading, m.status = true, ""
 	m.requestID++
 	id := m.requestID
 	ctx, cancel := context.WithCancel(m.ctx)
@@ -543,7 +547,7 @@ func (m *Model) openTopCharts() tea.Cmd {
 	m.albumMode, m.topMode, m.more, m.resultPageIdx = false, true, false, 0
 	m.trackPages = nil
 	m.note, m.status = "", ""
-	return m.load(m.page, func(ctx context.Context) loaded {
+	return m.load(func(ctx context.Context) loaded {
 		charts, err := m.client.TopCharts(ctx)
 		return loaded{dest: tracks, topCharts: &charts, err: err}
 	})
@@ -578,12 +582,12 @@ func (m *Model) edit(key tea.KeyPressMsg) tea.Cmd {
 			return m.applySearchTarget(int(k[0] - '1'))
 		case "6":
 			return m.openTopCharts()
-		case "enter", "l", "right":
+		case "enter":
 			if m.queryPickCursor == len(searchTargets) {
 				return m.openTopCharts()
 			}
 			return m.applySearchTarget(m.queryPickCursor)
-		case "h", "left", "ctrl+s", "ctrl+p":
+		case "ctrl+s":
 			m.queryPick = false
 		}
 		return nil
@@ -593,7 +597,7 @@ func (m *Model) edit(key tea.KeyPressMsg) tea.Cmd {
 		return m.submit(strings.TrimSpace(string(m.input.value)))
 	case "ctrl+t":
 		return m.openTopCharts()
-	case "ctrl+s", "ctrl+p":
+	case "ctrl+s":
 		m.queryPick = true
 		m.queryPickCursor = m.currentSearchTargetIndex()
 		return nil
@@ -699,8 +703,6 @@ func (m *Model) visibleCount(p page) int {
 		return len(m.albums)
 	case albumTracks:
 		return len(m.album.Tracks)
-	case formats:
-		return len(m.formats)
 	case queuePage:
 		return len(m.queue.items)
 	default:
@@ -767,6 +769,7 @@ func (m *Model) openGlobalSearch() tea.Cmd {
 	m.cancelLoad()
 	m.exitVisual(false)
 	m.clearFilter()
+	m.closeFormatModal()
 	m.queue.open = false
 	m.queryPick = false
 	m.resetHistoryBrowse()
@@ -877,6 +880,7 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 		m.exitVisual(false)
 		m.clearFilter()
 		m.queryPick = false
+		m.closeFormatModal()
 		m.queue.open = !m.queue.open
 		m.queue.confirming = false
 		return nil
@@ -889,6 +893,10 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 			} else {
 				m.queue.open = false
 			}
+			return nil
+		}
+		if m.formatOpen {
+			m.closeFormatModal()
 			return nil
 		}
 		if m.page == query && m.queryPick {
@@ -909,6 +917,9 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 		}
 		return m.back()
 	}
+	if m.formatOpen && !m.queue.open {
+		return m.formatKey(key)
+	}
 	if m.inputPage() {
 		return m.edit(key)
 	}
@@ -918,13 +929,6 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "q":
 		return m.quit()
-	case "w":
-		if !m.queue.confirming {
-			m.exitVisual(false)
-			m.clearFilter()
-			m.queue.open = !m.queue.open
-			return nil
-		}
 	case "s":
 		if !m.queue.confirming {
 			return m.openGlobalSearch()
@@ -972,17 +976,7 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 		moveCursor(0)
 	case "end":
 		moveCursor(count - 1)
-	case "H":
-		m.tableScroll.pan = max(0, m.tableScroll.pan-4)
-	case "L":
-		m.tableScroll.pan = min(m.tableScroll.pan+4, m.catalogTable().maxPan(m.layout().leftWidth))
-	case "h", "left":
-		if m.visualMode {
-			m.exitVisual(false)
-			return nil
-		}
-		return m.back()
-	case "l", "right", "enter":
+	case "enter":
 		if m.visualMode {
 			m.exitVisual(true)
 			return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", len(m.selected), len(m.album.Tracks)))
@@ -994,19 +988,19 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 			runes := []rune(m.filterQuery)
 			m.filterInput = textInput{value: runes, at: len(runes)}
 		}
-	case "n", "]":
-		if m.page == tracks && m.topMode {
-			return m.switchTopTab(m.topTabIdx + 1)
-		}
-		if (m.page == tracks || m.page == albums) && !m.topMode {
-			return m.nextPage()
-		}
-	case "p", "[":
+	case "left":
 		if m.page == tracks && m.topMode {
 			return m.switchTopTab(m.topTabIdx - 1)
 		}
 		if (m.page == tracks || m.page == albums) && !m.topMode {
 			return m.prevPage()
+		}
+	case "right":
+		if m.page == tracks && m.topMode {
+			return m.switchTopTab(m.topTabIdx + 1)
+		}
+		if (m.page == tracks || m.page == albums) && !m.topMode {
+			return m.nextPage()
 		}
 	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
 		if m.page == tracks && m.topMode {
@@ -1116,28 +1110,27 @@ func (m *Model) enter() tea.Cmd {
 			}
 			id := item.ID
 			m.clearFilter()
-			return m.load(albums, func(ctx context.Context) loaded {
+			return m.load(func(ctx context.Context) loaded {
 				album, opts, err := m.fetchAlbum(ctx, source, id)
 				return loaded{dest: albumTracks, album: album, formats: opts, err: err}
 			})
 		}
 	case albumTracks:
-		m.candidates = nil
+		candidates := make([]site.Track, 0, len(m.selected))
 		for i, t := range m.album.Tracks {
 			if m.selected[i] {
-				m.candidates = append(m.candidates, t)
+				candidates = append(candidates, t)
 			}
 		}
-		if len(m.candidates) == 0 {
+		if len(candidates) == 0 {
+			m.candidates = nil
 			m.status = i18n.T("Please select at least one track", "请至少选择一首曲目")
 			return nil
 		}
-		m.formatBack, m.formatCursor = albumTracks, m.cursor
-		m.clearFilter()
 		if m.album.Source == site.Tidal {
-			sample := m.candidates[0]
+			sample := candidates[0]
 			hasLossless := false
-			for _, t := range m.candidates {
+			for _, t := range candidates {
 				if t.Lossless == nil || *t.Lossless {
 					sample = t
 					hasLossless = true
@@ -1145,37 +1138,92 @@ func (m *Model) enter() tea.Cmd {
 				}
 			}
 			if hasLossless && len(m.albumFormats) > 0 {
-				m.formats = m.albumFormats
-				m.page, m.cursor = formats, 0
+				m.openFormatModal(candidates, m.albumFormats, true)
 				return nil
 			}
-			candidates := append([]site.Track(nil), m.candidates...)
-			return m.load(albumTracks, func(ctx context.Context) loaded {
+			batch := append([]site.Track(nil), candidates...)
+			return m.load(func(ctx context.Context) loaded {
 				options, err := m.client.Formats(ctx, sample)
-				return loaded{dest: formats, formats: options, tracks: candidates, err: err}
+				return loaded{openFormats: true, fromAlbum: true, formats: options, tracks: batch, err: err}
 			})
 		}
-		m.formats = m.albumOptions()
-		m.page, m.cursor = formats, 0
-	case formats:
-		if m.cursor < len(m.formats) && len(m.candidates) != 0 {
-			format := m.formats[m.cursor]
-			name := title(m.candidates[0])
-			var album *site.Album
-			if m.formatBack == albumTracks {
-				current := m.album
-				album = &current
-				name = albumTitle(current)
-			}
-			tasks := make([]download.Task, 0, len(m.candidates))
-			for _, track := range m.candidates {
-				tasks = append(tasks, download.Task{Track: track, Format: format, Album: album})
-			}
-			m.page, m.cursor = m.formatBack, m.formatCursor
-			return m.enqueue(tasks, name)
-		}
+		m.openFormatModal(candidates, m.albumOptions(), true)
 	}
 	return nil
+}
+
+func (m *Model) openFormatModal(candidates []site.Track, options []site.Format, fromAlbum bool) {
+	m.candidates = candidates
+	m.formats = options
+	m.formatFromAlbum = fromAlbum
+	m.formatCursor = 0
+	m.formatScrollOff = 0
+	m.formatOpen = true
+	m.status = ""
+}
+
+func (m *Model) closeFormatModal() {
+	m.formatOpen = false
+	m.formatFromAlbum = false
+	m.formatCursor = 0
+	m.formatScrollOff = 0
+}
+
+func (m *Model) formatKey(key tea.KeyPressMsg) tea.Cmd {
+	k := key.String()
+	n := len(m.formats)
+	switch k {
+	case "?":
+		m.helpOpen = true
+	case "q":
+		return m.quit()
+	case "s":
+		m.closeFormatModal()
+		return m.openGlobalSearch()
+	case "up", "k":
+		if n > 0 {
+			m.formatCursor = max(0, m.formatCursor-1)
+		}
+	case "down", "j":
+		if n > 0 {
+			m.formatCursor = min(n-1, m.formatCursor+1)
+		}
+	case "home", "g":
+		m.formatCursor = 0
+	case "end", "G":
+		if n > 0 {
+			m.formatCursor = n - 1
+		}
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+		if idx := int(k[0] - '1'); idx < n {
+			m.formatCursor = idx
+			return m.confirmFormat()
+		}
+	case "enter":
+		return m.confirmFormat()
+	}
+	return nil
+}
+
+func (m *Model) confirmFormat() tea.Cmd {
+	if !m.formatOpen || m.formatCursor < 0 || m.formatCursor >= len(m.formats) || len(m.candidates) == 0 {
+		m.closeFormatModal()
+		return nil
+	}
+	format := m.formats[m.formatCursor]
+	name := title(m.candidates[0])
+	var album *site.Album
+	if m.formatFromAlbum {
+		current := m.album
+		album = &current
+		name = albumTitle(current)
+	}
+	tasks := make([]download.Task, 0, len(m.candidates))
+	for _, track := range m.candidates {
+		tasks = append(tasks, download.Task{Track: track, Format: format, Album: album})
+	}
+	m.closeFormatModal()
+	return m.enqueue(tasks, name)
 }
 
 func (m *Model) back() tea.Cmd {
@@ -1223,15 +1271,13 @@ func (m *Model) back() tea.Cmd {
 		}
 		m.cursor = 0
 		return nil
-	case formats:
-		m.page, m.cursor = m.formatBack, m.formatCursor
 	}
 	return nil
 }
 
 func (m *Model) itemCount() int {
 	switch m.page {
-	case tracks, albums, albumTracks, formats:
+	case tracks, albums, albumTracks:
 		return m.visibleCount(m.page)
 	default:
 		return 1
@@ -1367,8 +1413,7 @@ func (m *Model) nextPage() tea.Cmd {
 func (m *Model) search(appendPage bool) tea.Cmd {
 	q, offset, source, albumsOnly := m.queryText, m.offset, m.source, m.albumMode
 	limit := m.desiredPageSize()
-	previous := m.page
-	return m.load(previous, func(ctx context.Context) loaded {
+	return m.load(func(ctx context.Context) loaded {
 		if albumsOnly {
 			if strings.Contains(q, "://") {
 				targetSource := source
@@ -1412,8 +1457,7 @@ func (m *Model) search(appendPage bool) tea.Cmd {
 }
 
 func (m *Model) selectTrack(t site.Track, resolve bool) tea.Cmd {
-	m.formatBack, m.formatCursor = m.page, m.cursor
-	return m.load(m.page, func(ctx context.Context) loaded {
+	return m.load(func(ctx context.Context) loaded {
 		if resolve {
 			enriched, err := m.client.Resolve(ctx, t.Source, t.URL)
 			if err != nil {
@@ -1422,7 +1466,7 @@ func (m *Model) selectTrack(t site.Track, resolve bool) tea.Cmd {
 			t = enriched
 		}
 		options, err := m.client.Formats(ctx, t)
-		return loaded{dest: formats, formats: options, tracks: []site.Track{t}, err: err}
+		return loaded{openFormats: true, fromAlbum: false, formats: options, tracks: []site.Track{t}, err: err}
 	})
 }
 
@@ -1439,6 +1483,11 @@ func (m *Model) finishLoad(msg loaded) tea.Cmd {
 	if msg.resolved != nil {
 		return m.selectTrack(*msg.resolved, false)
 	}
+	if msg.openFormats {
+		m.openFormatModal(msg.tracks, msg.formats, msg.fromAlbum)
+		return nil
+	}
+	m.closeFormatModal()
 	m.page = msg.dest
 	m.cursor = 0
 	m.scrollOff = 0
@@ -1535,8 +1584,6 @@ func (m *Model) finishLoad(msg loaded) tea.Cmd {
 		}
 		m.catalogRev++
 		return m.syncActiveCover(false)
-	case formats:
-		m.candidates, m.formats = msg.tracks, msg.formats
 	}
 	return nil
 }
@@ -1573,7 +1620,7 @@ func (m *Model) syncActiveCover(debounce bool) tea.Cmd {
 	target := m.activeCoverURL()
 	if target == "" {
 		m.cover.debounceSeq++
-		if !m.queue.open && !m.helpOpen && m.page != formats {
+		if !m.queue.open && !m.helpOpen && !m.formatOpen && !(m.page == query && !m.isHomeQuery()) {
 			return m.clearKittyCover()
 		}
 		return nil

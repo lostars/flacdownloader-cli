@@ -88,7 +88,6 @@ type downloadQueue struct {
 	cursor, choice   int
 	scrollOff        int
 	confirmTrack     int
-	pan              int
 
 	sampledAt time.Time
 	received  int64

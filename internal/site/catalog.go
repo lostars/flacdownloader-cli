@@ -702,38 +702,112 @@ type TopCharts struct {
 }
 
 func localizedRegionName(iso, fallback string) string {
-	switch strings.ToLower(strings.TrimSpace(iso)) {
-	case "us":
+	key := strings.ToLower(strings.TrimSpace(iso))
+	if key == "" {
+		key = strings.ToLower(strings.TrimSpace(fallback))
+	}
+	switch key {
+	case "us", "united states":
 		return i18n.T("United States", "美国")
-	case "es":
+	case "es", "spain":
 		return i18n.T("Spain", "西班牙")
-	case "mx":
+	case "mx", "mexico":
 		return i18n.T("Mexico", "墨西哥")
-	case "fr":
+	case "fr", "france":
 		return i18n.T("France", "法国")
-	case "co":
+	case "co", "colombia":
 		return i18n.T("Colombia", "哥伦比亚")
-	case "gb", "uk":
+	case "gb", "uk", "united kingdom":
 		return i18n.T("United Kingdom", "英国")
-	case "de":
+	case "de", "germany":
 		return i18n.T("Germany", "德国")
-	case "it":
+	case "it", "italy":
 		return i18n.T("Italy", "意大利")
-	case "jp":
+	case "jp", "japan":
 		return i18n.T("Japan", "日本")
-	case "kr":
+	case "kr", "south korea":
 		return i18n.T("South Korea", "韩国")
-	case "br":
+	case "br", "brazil":
 		return i18n.T("Brazil", "巴西")
-	case "ca":
+	case "ca", "canada":
 		return i18n.T("Canada", "加拿大")
-	case "au":
+	case "au", "australia":
 		return i18n.T("Australia", "澳大利亚")
-	case "ar":
+	case "ar", "argentina":
 		return i18n.T("Argentina", "阿根廷")
-	case "cl":
+	case "cl", "chile":
 		return i18n.T("Chile", "智利")
-	case "cn":
+	case "pe", "peru", "perú":
+		return i18n.T("Peru", "秘鲁")
+	case "ec", "ecuador":
+		return i18n.T("Ecuador", "厄瓜多尔")
+	case "ve", "venezuela":
+		return i18n.T("Venezuela", "委内瑞拉")
+	case "uy", "uruguay":
+		return i18n.T("Uruguay", "乌拉圭")
+	case "py", "paraguay":
+		return i18n.T("Paraguay", "巴拉圭")
+	case "bo", "bolivia":
+		return i18n.T("Bolivia", "玻利维亚")
+	case "cr", "costa rica":
+		return i18n.T("Costa Rica", "哥斯达黎加")
+	case "pa", "panama":
+		return i18n.T("Panama", "巴拿马")
+	case "gt", "guatemala":
+		return i18n.T("Guatemala", "危地马拉")
+	case "do", "dominican republic":
+		return i18n.T("Dominican Republic", "多米尼加")
+	case "pr", "puerto rico":
+		return i18n.T("Puerto Rico", "波多黎各")
+	case "pt", "portugal":
+		return i18n.T("Portugal", "葡萄牙")
+	case "nl", "netherlands":
+		return i18n.T("Netherlands", "荷兰")
+	case "be", "belgium":
+		return i18n.T("Belgium", "比利时")
+	case "ch", "switzerland":
+		return i18n.T("Switzerland", "瑞士")
+	case "at", "austria":
+		return i18n.T("Austria", "奥地利")
+	case "se", "sweden":
+		return i18n.T("Sweden", "瑞典")
+	case "no", "norway":
+		return i18n.T("Norway", "挪威")
+	case "dk", "denmark":
+		return i18n.T("Denmark", "丹麦")
+	case "fi", "finland":
+		return i18n.T("Finland", "芬兰")
+	case "pl", "poland":
+		return i18n.T("Poland", "波兰")
+	case "ru", "russia":
+		return i18n.T("Russia", "俄罗斯")
+	case "tr", "turkey":
+		return i18n.T("Turkey", "土耳其")
+	case "in", "india":
+		return i18n.T("India", "印度")
+	case "id", "indonesia":
+		return i18n.T("Indonesia", "印度尼西亚")
+	case "ph", "philippines":
+		return i18n.T("Philippines", "菲律宾")
+	case "th", "thailand":
+		return i18n.T("Thailand", "泰国")
+	case "vn", "vietnam":
+		return i18n.T("Vietnam", "越南")
+	case "my", "malaysia":
+		return i18n.T("Malaysia", "马来西亚")
+	case "sg", "singapore":
+		return i18n.T("Singapore", "新加坡")
+	case "hk", "hong kong":
+		return i18n.T("Hong Kong", "中国香港")
+	case "tw", "taiwan":
+		return i18n.T("Taiwan", "中国台湾")
+	case "nz", "new zealand":
+		return i18n.T("New Zealand", "新西兰")
+	case "ie", "ireland":
+		return i18n.T("Ireland", "爱尔兰")
+	case "za", "south africa":
+		return i18n.T("South Africa", "南非")
+	case "cn", "china":
 		return i18n.T("China", "中国")
 	default:
 		if fallback != "" {

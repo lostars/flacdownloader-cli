@@ -16,7 +16,6 @@ import (
 
 const (
 	tableGap     = "  "
-	tablePrefix  = 0
 	marqueePause = 6
 	marqueeStep  = 2
 )
@@ -24,7 +23,6 @@ const (
 type tableScroll struct {
 	page    page
 	row     int
-	pan     int
 	frame   int
 	pending bool
 }
@@ -195,7 +193,7 @@ func newTable(width int, columns []column, rows [][]string, tones ...[][]cellTon
 		t.tones = tones[0]
 	}
 	natural := make([]int, len(columns))
-	overhead := tablePrefix + len(tableGap)*max(0, len(columns)-1)
+	overhead := len(tableGap) * max(0, len(columns)-1)
 	fixed := overhead
 	totalNatural := overhead
 	hasWeighted := false
@@ -342,10 +340,6 @@ func newTable(width int, columns []column, rows [][]string, tones ...[][]cellTon
 	return t
 }
 
-func (t table) maxPan(width int) int {
-	return max(0, t.width-width)
-}
-
 func (t table) expandTo(minWidth int) table {
 	if len(t.widths) == 0 || minWidth <= t.width {
 		return t
@@ -402,7 +396,7 @@ func (m *Model) animateTable() tea.Cmd {
 		return nil
 	}
 	if s.page != m.page {
-		s.page, s.pan, s.frame = m.page, 0, 0
+		s.page, s.frame = m.page, 0
 	}
 	if s.row != m.cursor {
 		s.row, s.frame = m.cursor, 0
@@ -411,7 +405,6 @@ func (m *Model) animateTable() tea.Cmd {
 		return nil
 	}
 	t := m.catalogTable()
-	s.pan = min(s.pan, t.maxPan(m.layout().leftWidth))
 	overflow := t.overflow(m.cursor)
 	if overflow == 0 {
 		s.frame = 0
@@ -428,10 +421,8 @@ func (t table) lines(cursor, rows, width int, scroll tableScroll) []string {
 }
 
 func (t table) render(cursor, rows, width, scrollOff int, scroll tableScroll, th theme) ([]string, int) {
-	viewWidth := max(1, width)
-	pan := min(scroll.pan, t.maxPan(viewWidth))
-	bodyWidth := max(0, viewWidth-tablePrefix)
-	visWidth := min(max(0, t.width-tablePrefix), bodyWidth)
+	bodyWidth := max(1, width)
+	visWidth := min(max(0, t.width), bodyWidth)
 
 	formatCell := func(i int, value string, shift int) string {
 		cellWidth := t.widths[i]
@@ -455,12 +446,7 @@ func (t table) render(cursor, rows, width, scrollOff int, scroll tableScroll, th
 			}
 			b.WriteString(formatCell(i, value, shift))
 		}
-		var out string
-		if pan == 0 {
-			out = ansi.Truncate(b.String(), bodyWidth, "")
-		} else {
-			out = textWindow(b.String(), pan, bodyWidth)
-		}
+		out := ansi.Truncate(b.String(), bodyWidth, "")
 		if padFull {
 			if gap := visWidth - ansi.StringWidth(out); gap > 0 {
 				out += strings.Repeat(" ", gap)
@@ -471,7 +457,7 @@ func (t table) render(cursor, rows, width, scrollOff int, scroll tableScroll, th
 	}
 
 	styledLine := func(values []string, rowTones []cellTone) string {
-		if pan != 0 || len(rowTones) != len(values) {
+		if len(rowTones) != len(values) {
 			return plainLine(values, 0, false)
 		}
 		var b strings.Builder

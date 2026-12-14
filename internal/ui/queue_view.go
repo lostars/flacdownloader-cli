@@ -38,9 +38,9 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 			q.confirming = false
 		}
 		switch k {
-		case "up", "left", "k", "h":
+		case "up", "left", "k":
 			q.choice = 0
-		case "down", "right", "j", "l":
+		case "down", "right", "j":
 			q.choice = 1
 		case "s":
 			resolve(false)
@@ -63,10 +63,6 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 		q.cursor = min(max(0, next), count-1)
 	}
 	switch k {
-	case "h", "left":
-		m.clearFilter()
-		q.open = false
-		return nil
 	case "/":
 		if len(q.items) > 0 {
 			m.filterActive = true
@@ -100,12 +96,7 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 		move(0)
 	case "end":
 		move(count - 1)
-	case "H":
-		q.pan = max(0, q.pan-4)
-	case "L":
-		w := m.layout().leftWidth
-		q.pan = min(q.pan+4, q.table(w, m.visibleIndices(queuePage), m.filterQuery).maxPan(w))
-	case "enter", "l", "right":
+	case "enter":
 		if real >= 0 && real < len(q.items) {
 			if i := q.items[real].pendingConflict(); i >= 0 {
 				q.confirming, q.choice = true, 0
@@ -190,7 +181,7 @@ func (q *downloadQueue) body(width, height int, split bool, indices []int, filte
 
 	if split {
 		space := max(1, height-1)
-		lines, off := grid.render(visCursor, space, width, q.scrollOff, tableScroll{pan: q.pan}, th)
+		lines, off := grid.render(visCursor, space, width, q.scrollOff, tableScroll{}, th)
 		q.scrollOff = off
 		return lines
 	}
@@ -206,7 +197,7 @@ func (q *downloadQueue) body(width, height int, split bool, indices []int, filte
 		details = append([]string{""}, details...)
 	}
 	space := max(1, height-len(details)-1)
-	lines, off := grid.render(visCursor, space, width, q.scrollOff, tableScroll{pan: q.pan}, th)
+	lines, off := grid.render(visCursor, space, width, q.scrollOff, tableScroll{}, th)
 	q.scrollOff = off
 	return append(lines, details...)
 }
@@ -272,9 +263,9 @@ func (j queueItem) label() string {
 		case download.PhaseDownload():
 			return i18n.T("Downloading", "传输中")
 		case download.PhaseWaitConn():
-			return i18n.T("Connecting", "等连接")
+			return i18n.T("Connecting", "连接中")
 		case download.PhaseTagging():
-			return i18n.T("Tagging", "写标签")
+			return i18n.T("Tagging", "写入标签")
 		default:
 			return i18n.T("Preparing", "准备中")
 		}
@@ -325,7 +316,7 @@ func (j queueItem) previewLines(width, height int, th theme) []string {
 	done := j.finished()
 	fields := []previewField{
 		{label: i18n.T("Status", "状态"), value: j.label(), tone: j.tone()},
-		{label: i18n.T("Format", "音质"), value: formatLabel},
+		{label: i18n.T("Quality", "音质"), value: formatLabel},
 		{label: i18n.T("Tracks", "曲目"), value: fmt.Sprintf("%d/%d", done, len(j.tracks))},
 	}
 	if done > 0 {
