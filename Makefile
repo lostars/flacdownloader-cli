@@ -23,7 +23,7 @@ deps:
 
 build:
 	mkdir -p "$(BUILD_DIR)/$(HOST)"
-	$(GO) build $(BUILD_FLAGS) -ldflags "-X main.version=$$VERSION" -o "$(BUILD_DIR)/$(HOST)/flacdownloader$(HOST_EXE)" ./cmd/flacdownloader
+	$(GO) build $(BUILD_FLAGS) -ldflags "-s -w -X main.version=$$VERSION" -o "$(BUILD_DIR)/$(HOST)/flacdownloader$(HOST_EXE)" ./cmd/flacdownloader
 
 run: build
 	"$(BUILD_DIR)/$(HOST)/flacdownloader$(HOST_EXE)"
@@ -43,7 +43,7 @@ cross-build: $(CROSS_TARGETS)
 $(CROSS_TARGETS): build-%:
 	mkdir -p "$(BUILD_DIR)/$*"
 	GOOS="$(word 1,$(subst -, ,$*))" GOARCH="$(word 2,$(subst -, ,$*))" \
-		$(GO) build $(BUILD_FLAGS) -ldflags "-X main.version=$$VERSION" \
+		$(GO) build $(BUILD_FLAGS) -ldflags "-s -w -X main.version=$$VERSION" \
 		-o "$(BUILD_DIR)/$*/flacdownloader$(if $(filter windows-%,$*),.exe)" ./cmd/flacdownloader
 
 release: check cross-build
