@@ -5,11 +5,14 @@ import (
 	"encoding/base64"
 	"fmt"
 	"image"
+	"image/color"
 	_ "image/jpeg"
 	"image/png"
 	"math"
+	"net/url"
 	"os"
 	"strings"
+	"sync"
 )
 
 type coverMode uint8
@@ -137,24 +140,99 @@ func resizeBox(src image.Image, dstW, dstH int) *image.RGBA {
 	if sw <= 0 || sh <= 0 {
 		return dst
 	}
+	switch img := src.(type) {
+	case *image.YCbCr:
+		for y := range dstH {
+			sy0 := sb.Min.Y + (y*sh)/dstH
+			sy1 := min(sb.Max.Y, max(sy0+1, sb.Min.Y+((y+1)*sh)/dstH))
+			for x := range dstW {
+				sx0 := sb.Min.X + (x*sw)/dstW
+				sx1 := min(sb.Max.X, max(sx0+1, sb.Min.X+((x+1)*sw)/dstW))
+				var rSum, gSum, bSum, count uint64
+				for sy := sy0; sy < sy1; sy++ {
+					for sx := sx0; sx < sx1; sx++ {
+						yi := img.YOffset(sx, sy)
+						ci := img.COffset(sx, sy)
+						r, g, b := color.YCbCrToRGB(img.Y[yi], img.Cb[ci], img.Cr[ci])
+						rSum += uint64(r)
+						gSum += uint64(g)
+						bSum += uint64(b)
+						count++
+					}
+				}
+				if count > 0 {
+					off := dst.PixOffset(x, y)
+					dst.Pix[off] = uint8(rSum / count)
+					dst.Pix[off+1] = uint8(gSum / count)
+					dst.Pix[off+2] = uint8(bSum / count)
+					dst.Pix[off+3] = 255
+				}
+			}
+		}
+		return dst
+	case *image.RGBA:
+		for y := range dstH {
+			sy0 := sb.Min.Y + (y*sh)/dstH
+			sy1 := min(sb.Max.Y, max(sy0+1, sb.Min.Y+((y+1)*sh)/dstH))
+			for x := range dstW {
+				sx0 := sb.Min.X + (x*sw)/dstW
+				sx1 := min(sb.Max.X, max(sx0+1, sb.Min.X+((x+1)*sw)/dstW))
+				var rSum, gSum, bSum, count uint64
+				for sy := sy0; sy < sy1; sy++ {
+					rowOff := img.PixOffset(sx0, sy)
+					for sx := sx0; sx < sx1; sx++ {
+						rSum += uint64(img.Pix[rowOff])
+						gSum += uint64(img.Pix[rowOff+1])
+						bSum += uint64(img.Pix[rowOff+2])
+						rowOff += 4
+						count++
+					}
+				}
+				if count > 0 {
+					off := dst.PixOffset(x, y)
+					dst.Pix[off] = uint8(rSum / count)
+					dst.Pix[off+1] = uint8(gSum / count)
+					dst.Pix[off+2] = uint8(bSum / count)
+					dst.Pix[off+3] = 255
+				}
+			}
+		}
+		return dst
+	case *image.NRGBA:
+		for y := range dstH {
+			sy0 := sb.Min.Y + (y*sh)/dstH
+			sy1 := min(sb.Max.Y, max(sy0+1, sb.Min.Y+((y+1)*sh)/dstH))
+			for x := range dstW {
+				sx0 := sb.Min.X + (x*sw)/dstW
+				sx1 := min(sb.Max.X, max(sx0+1, sb.Min.X+((x+1)*sw)/dstW))
+				var rSum, gSum, bSum, count uint64
+				for sy := sy0; sy < sy1; sy++ {
+					rowOff := img.PixOffset(sx0, sy)
+					for sx := sx0; sx < sx1; sx++ {
+						rSum += uint64(img.Pix[rowOff])
+						gSum += uint64(img.Pix[rowOff+1])
+						bSum += uint64(img.Pix[rowOff+2])
+						rowOff += 4
+						count++
+					}
+				}
+				if count > 0 {
+					off := dst.PixOffset(x, y)
+					dst.Pix[off] = uint8(rSum / count)
+					dst.Pix[off+1] = uint8(gSum / count)
+					dst.Pix[off+2] = uint8(bSum / count)
+					dst.Pix[off+3] = 255
+				}
+			}
+		}
+		return dst
+	}
 	for y := range dstH {
 		sy0 := sb.Min.Y + (y*sh)/dstH
-		sy1 := sb.Min.Y + ((y+1)*sh)/dstH
-		if sy1 <= sy0 {
-			sy1 = sy0 + 1
-		}
-		if sy1 > sb.Max.Y {
-			sy1 = sb.Max.Y
-		}
+		sy1 := min(sb.Max.Y, max(sy0+1, sb.Min.Y+((y+1)*sh)/dstH))
 		for x := range dstW {
 			sx0 := sb.Min.X + (x*sw)/dstW
-			sx1 := sb.Min.X + ((x+1)*sw)/dstW
-			if sx1 <= sx0 {
-				sx1 = sx0 + 1
-			}
-			if sx1 > sb.Max.X {
-				sx1 = sb.Max.X
-			}
+			sx1 := min(sb.Max.X, max(sx0+1, sb.Min.X+((x+1)*sw)/dstW))
 			var rSum, gSum, bSum, count uint64
 			for sy := sy0; sy < sy1; sy++ {
 				for sx := sx0; sx < sx1; sx++ {
@@ -203,9 +281,8 @@ func renderHalfBlock(img image.Image, cols, rows int) []string {
 	return lines
 }
 
-// previewCoverURLs returns preferred thumbnail URLs for previewing album artwork.
-// Qobuz "_org.jpg" covers can be multi-megabyte originals (>8 MiB); trying "_600.jpg"
-// first downloads and decodes far faster while falling back to the original URL.
+// previewCoverURLs returns preferred lightweight thumbnail URLs for fast terminal preview.
+// Download-time embedding uses separate full-resolution URLs and is unaffected.
 func previewCoverURLs(location string) []string {
 	location = strings.TrimSpace(location)
 	if location == "" {
@@ -213,17 +290,137 @@ func previewCoverURLs(location string) []string {
 	}
 	if strings.HasSuffix(location, "_org.jpg") {
 		base := strings.TrimSuffix(location, "_org.jpg")
-		return []string{base + "_600.jpg", base + "_300.jpg", location}
+		return []string{base + "_300.jpg", base + "_600.jpg", location}
+	}
+	if strings.HasSuffix(location, "_600.jpg") {
+		base := strings.TrimSuffix(location, "_600.jpg")
+		return []string{base + "_300.jpg", location}
+	}
+	if u, err := url.Parse(location); err == nil && strings.EqualFold(u.Scheme, "https") && u.RawQuery == "" && u.Fragment == "" {
+		host := strings.ToLower(u.Hostname())
+		slash := strings.LastIndexByte(u.Path, '/')
+		if slash >= 0 {
+			prefix := u.Path[:slash+1]
+			file := u.Path[slash+1:]
+			switch host {
+			case "resources.tidal.com":
+				if strings.HasPrefix(u.Path, "/images/") && strings.HasSuffix(strings.ToLower(file), ".jpg") && file != "320x320.jpg" {
+					copyURL := *u
+					copyURL.Path = prefix + "320x320.jpg"
+					copyURL.RawPath = ""
+					return []string{copyURL.String(), location}
+				}
+			case "cdn-images.dzcdn.net", "e-cdns-images.dzcdn.net":
+				if strings.HasPrefix(u.Path, "/images/cover/") {
+					for _, sz := range []string{"1000x1000-", "500x500-"} {
+						if rest, ok := strings.CutPrefix(file, sz); ok {
+							copyURL := *u
+							copyURL.Path = prefix + "250x250-" + rest
+							copyURL.RawPath = ""
+							return []string{copyURL.String(), location}
+						}
+					}
+				}
+			}
+		}
 	}
 	return []string{location}
 }
 
-// encodeKittyPNG downscales img to a crisp <=256px PNG suitable for fast
-// Kitty Graphics Protocol transmission over PTY.
+type previewArt struct {
+	img     image.Image
+	pngData []byte
+}
+
+type previewArtCache struct {
+	mu          sync.Mutex
+	maxEntries  int
+	order       []string
+	entries     map[string]previewArt
+	prefetching map[string]struct{}
+	prefetchSem chan struct{}
+}
+
+func newPreviewArtCache(maxEntries int) *previewArtCache {
+	if maxEntries <= 0 {
+		maxEntries = 64
+	}
+	return &previewArtCache{
+		maxEntries:  maxEntries,
+		entries:     make(map[string]previewArt, maxEntries),
+		prefetching: make(map[string]struct{}),
+		prefetchSem: make(chan struct{}, 2),
+	}
+}
+
+func (c *previewArtCache) get(url string) (previewArt, bool) {
+	if c == nil || url == "" {
+		return previewArt{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	art, ok := c.entries[url]
+	return art, ok
+}
+
+func (c *previewArtCache) has(url string) bool {
+	_, ok := c.get(url)
+	return ok
+}
+
+func (c *previewArtCache) put(url string, art previewArt) {
+	if c == nil || url == "" || art.img == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if existing, ok := c.entries[url]; ok {
+		if len(art.pngData) == 0 && len(existing.pngData) > 0 {
+			art.pngData = existing.pngData
+		}
+		c.entries[url] = art
+		return
+	}
+	for len(c.order) >= c.maxEntries {
+		oldest := c.order[0]
+		c.order = c.order[1:]
+		delete(c.entries, oldest)
+	}
+	c.order = append(c.order, url)
+	c.entries[url] = art
+}
+
+func (c *previewArtCache) claimPrefetch(url string) bool {
+	if c == nil || url == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.entries[url]; ok {
+		return false
+	}
+	if _, ok := c.prefetching[url]; ok {
+		return false
+	}
+	c.prefetching[url] = struct{}{}
+	return true
+}
+
+func (c *previewArtCache) releasePrefetch(url string) {
+	if c == nil || url == "" {
+		return
+	}
+	c.mu.Lock()
+	delete(c.prefetching, url)
+	c.mu.Unlock()
+}
+
+// encodeKittyPNG downscales img to a crisp <=220px PNG with default compression
+// to keep Kitty Graphics Protocol PTY/SSH transmission fast and compact.
 func encodeKittyPNG(img image.Image) ([]byte, error) {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
-	const maxDim = 256
+	const maxDim = 220
 	if w > maxDim || h > maxDim {
 		if w >= h {
 			h = max(1, (h*maxDim)/w)
@@ -235,7 +432,7 @@ func encodeKittyPNG(img image.Image) ([]byte, error) {
 		img = resizeBox(img, w, h)
 	}
 	var buf bytes.Buffer
-	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	enc := png.Encoder{CompressionLevel: png.DefaultCompression}
 	if err := enc.Encode(&buf, img); err != nil {
 		return nil, err
 	}

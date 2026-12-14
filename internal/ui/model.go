@@ -118,16 +118,18 @@ type resultPage[T any] struct {
 	nextOffset int
 }
 
-const coverDebounceDelay = 150 * time.Millisecond
+const coverDebounceDelay = 60 * time.Millisecond
 
 type coverPreview struct {
 	url              string
 	loadingURL       string
+	fetchCancel      context.CancelFunc
 	debounceSeq      int
 	errURL           string
 	err              string
 	img              image.Image
 	pngData          []byte
+	cache            *previewArtCache
 	kittyDetected    bool
 	trueColorApplied bool
 	nextID           uint8
@@ -171,6 +173,7 @@ func New(ctx context.Context, client *site.Client, cfg config.Config, paths conf
 		page: query, source: site.Qobuz, queryReturnPage: query,
 		width: 80, height: 24, theme: defaultTheme(), statusNow: now, grantExpiry: expiry,
 		covers: download.NewCoverCache(0, 0),
+		cover:  coverPreview{cache: newPreviewArtCache(64)},
 	}
 }
 
@@ -315,11 +318,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = tea.Sequence(seq...)
 	case coverDebounce:
 		if msg.seq == m.cover.debounceSeq && msg.url != "" && m.activeCoverURL() == msg.url {
-			cmd = m.fetchCover(msg.url)
+			cmd = tea.Batch(m.fetchCover(msg.url), m.prefetchNeighborCovers())
 		}
 	case coverLoaded:
 		if m.cover.loadingURL == msg.url {
 			m.cover.loadingURL = ""
+			m.cover.fetchCancel = nil
+		}
+		if msg.err == nil && msg.img != nil && m.cover.cache != nil {
+			m.cover.cache.put(msg.url, previewArt{img: msg.img, pngData: msg.pngData})
 		}
 		if m.activeCoverURL() == msg.url {
 			if msg.err != nil {
@@ -333,7 +340,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.cover.pngData = msg.pngData
 				m.cover.halfLines = nil
 				m.cover.halfCols, m.cover.halfRows = 0, 0
-				cmd = m.syncCoverRender()
+				cmd = tea.Batch(m.syncCoverRender(), m.prefetchNeighborCovers())
 			}
 		}
 	case coverUploaded:
@@ -1619,6 +1626,9 @@ func (m *Model) activeCoverURL() string {
 }
 
 func (m *Model) hasCachedPreviewCover(coverURL string) bool {
+	if m.cover.cache != nil && m.cover.cache.has(coverURL) {
+		return true
+	}
 	if m.covers == nil {
 		return false
 	}
@@ -1630,10 +1640,19 @@ func (m *Model) hasCachedPreviewCover(coverURL string) bool {
 	return false
 }
 
+func (m *Model) cancelCoverFetch() {
+	if m.cover.fetchCancel != nil {
+		m.cover.fetchCancel()
+		m.cover.fetchCancel = nil
+	}
+	m.cover.loadingURL = ""
+}
+
 func (m *Model) syncActiveCover(debounce bool) tea.Cmd {
 	target := m.activeCoverURL()
 	if target == "" {
 		m.cover.debounceSeq++
+		m.cancelCoverFetch()
 		if !m.queue.open && !m.helpOpen && !m.formatOpen && !(m.page == query && !m.isHomeQuery()) {
 			return m.clearKittyCover()
 		}
@@ -1641,14 +1660,29 @@ func (m *Model) syncActiveCover(debounce bool) tea.Cmd {
 	}
 	mode := m.coverMode()
 	if mode == coverNone {
+		m.cancelCoverFetch()
 		return m.clearKittyCover()
 	}
 	if !m.layout().split {
+		m.cancelCoverFetch()
 		return nil
 	}
 	if m.cover.url == target && m.cover.img != nil {
 		m.cover.debounceSeq++
-		return m.syncCoverRender()
+		return tea.Batch(m.syncCoverRender(), m.prefetchNeighborCovers())
+	}
+	if m.cover.cache != nil {
+		if art, ok := m.cover.cache.get(target); ok && art.img != nil && (mode != coverKitty || len(art.pngData) > 0) {
+			m.cancelCoverFetch()
+			m.cover.debounceSeq++
+			m.cover.errURL, m.cover.err = "", ""
+			m.cover.url = target
+			m.cover.img = art.img
+			m.cover.pngData = art.pngData
+			m.cover.halfLines = nil
+			m.cover.halfCols, m.cover.halfRows = 0, 0
+			return tea.Batch(m.syncCoverRender(), m.prefetchNeighborCovers())
+		}
 	}
 	if m.client == nil || m.covers == nil {
 		return nil
@@ -1656,6 +1690,7 @@ func (m *Model) syncActiveCover(debounce bool) tea.Cmd {
 	if m.cover.loadingURL == target {
 		return nil
 	}
+	m.cancelCoverFetch()
 	if debounce && m.displayPage() != albumTracks && !m.hasCachedPreviewCover(target) {
 		m.cover.debounceSeq++
 		seq := m.cover.debounceSeq
@@ -1664,7 +1699,71 @@ func (m *Model) syncActiveCover(debounce bool) tea.Cmd {
 		})
 	}
 	m.cover.debounceSeq++
-	return m.fetchCover(target)
+	return tea.Batch(m.fetchCover(target), m.prefetchNeighborCovers())
+}
+
+func loadPreviewArt(
+	ctx context.Context,
+	client *site.Client,
+	rawCache *download.CoverCache,
+	artCache *previewArtCache,
+	coverURL string,
+	mode coverMode,
+) (previewArt, error) {
+	if artCache != nil {
+		if art, ok := artCache.get(coverURL); ok && art.img != nil {
+			if mode != coverKitty || len(art.pngData) > 0 {
+				return art, nil
+			}
+			pngData, err := encodeKittyPNG(art.img)
+			if err != nil {
+				return previewArt{}, err
+			}
+			art.pngData = pngData
+			artCache.put(coverURL, art)
+			return art, nil
+		}
+	}
+	candidates := previewCoverURLs(coverURL)
+	var cover metadata.Cover
+	var lastErr error
+	for _, candidate := range candidates {
+		if err := ctx.Err(); err != nil {
+			return previewArt{}, err
+		}
+		fetched, err := rawCache.Get(ctx, candidate, func(fetchCtx context.Context) (metadata.Cover, error) {
+			data, err := client.PreviewCover(fetchCtx, candidate)
+			if err != nil {
+				return metadata.Cover{}, err
+			}
+			return metadata.ReadCover(data)
+		})
+		if err == nil {
+			cover = fetched
+			lastErr = nil
+			break
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return previewArt{}, lastErr
+	}
+	img, err := decodeCoverImage(cover.Data)
+	if err != nil {
+		return previewArt{}, err
+	}
+	var pngData []byte
+	if mode == coverKitty {
+		pngData, err = encodeKittyPNG(img)
+		if err != nil {
+			return previewArt{}, err
+		}
+	}
+	art := previewArt{img: img, pngData: pngData}
+	if artCache != nil {
+		artCache.put(coverURL, art)
+	}
+	return art, nil
 }
 
 func (m *Model) fetchCover(coverURL string) tea.Cmd {
@@ -1681,48 +1780,93 @@ func (m *Model) fetchCover(coverURL string) tea.Cmd {
 	if m.cover.loadingURL == coverURL {
 		return nil
 	}
+	m.cancelCoverFetch()
+	ctx, cancel := context.WithTimeout(m.ctx, 12*time.Second)
 	m.cover.loadingURL = coverURL
+	m.cover.fetchCancel = cancel
 	if m.cover.errURL == coverURL {
 		m.cover.errURL, m.cover.err = "", ""
 	}
-	candidates := previewCoverURLs(coverURL)
-	client, cache, parent := m.client, m.covers, m.ctx
+	client, rawCache, artCache := m.client, m.covers, m.cover.cache
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 		defer cancel()
-		var cover metadata.Cover
-		var lastErr error
-		for _, candidate := range candidates {
-			fetched, err := cache.Get(ctx, candidate, func(fetchCtx context.Context) (metadata.Cover, error) {
-				data, err := client.Cover(fetchCtx, candidate)
-				if err != nil {
-					return metadata.Cover{}, err
-				}
-				return metadata.ReadCover(data)
-			})
-			if err == nil {
-				cover = fetched
-				lastErr = nil
-				break
-			}
-			lastErr = err
-		}
-		if lastErr != nil {
-			return coverLoaded{url: coverURL, err: lastErr}
-		}
-		img, err := decodeCoverImage(cover.Data)
+		art, err := loadPreviewArt(ctx, client, rawCache, artCache, coverURL, mode)
 		if err != nil {
 			return coverLoaded{url: coverURL, err: err}
 		}
-		var pngData []byte
-		if mode == coverKitty {
-			pngData, err = encodeKittyPNG(img)
-			if err != nil {
-				return coverLoaded{url: coverURL, err: err}
-			}
-		}
-		return coverLoaded{url: coverURL, img: img, pngData: pngData}
+		return coverLoaded{url: coverURL, img: art.img, pngData: art.pngData}
 	}
+}
+
+func (m *Model) neighborCoverURLs() []string {
+	active := m.displayPage()
+	if active != tracks && active != albums {
+		return nil
+	}
+	count := m.visibleCount(active)
+	if count <= 1 {
+		return nil
+	}
+	current := m.activeCoverURL()
+	seen := map[string]bool{"": true, current: true}
+	var urls []string
+	for _, delta := range []int{1, 2, -1} {
+		pos := m.cursor + delta
+		if pos < 0 || pos >= count {
+			continue
+		}
+		real := m.realIndex(active, pos)
+		if real < 0 {
+			continue
+		}
+		var u string
+		if active == tracks && real < len(m.tracks) {
+			u = strings.TrimSpace(m.tracks[real].Cover)
+		} else if active == albums && real < len(m.albums) {
+			u = strings.TrimSpace(m.albums[real].Cover)
+		}
+		if !seen[u] {
+			seen[u] = true
+			urls = append(urls, u)
+		}
+	}
+	return urls
+}
+
+func (m *Model) prefetchNeighborCovers() tea.Cmd {
+	if m.quitting || m.client == nil || m.covers == nil || m.cover.cache == nil {
+		return nil
+	}
+	mode := m.coverMode()
+	if mode == coverNone || !m.layout().split {
+		return nil
+	}
+	urls := m.neighborCoverURLs()
+	if len(urls) == 0 {
+		return nil
+	}
+	client, rawCache, artCache, parent := m.client, m.covers, m.cover.cache, m.ctx
+	var cmds []tea.Cmd
+	for _, target := range urls {
+		if !artCache.claimPrefetch(target) {
+			continue
+		}
+		u := target
+		cmds = append(cmds, func() tea.Msg {
+			defer artCache.releasePrefetch(u)
+			select {
+			case artCache.prefetchSem <- struct{}{}:
+				defer func() { <-artCache.prefetchSem }()
+			case <-parent.Done():
+				return nil
+			}
+			ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+			defer cancel()
+			_, _ = loadPreviewArt(ctx, client, rawCache, artCache, u, mode)
+			return nil
+		})
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m *Model) syncCoverRender() tea.Cmd {

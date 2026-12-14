@@ -109,8 +109,16 @@ func TestCoverBoxAndRenderers(t *testing.T) {
 		t.Fatalf("unexpected kitty transmit sequence: %q", tx[:min(len(tx), 120)])
 	}
 	urls := previewCoverURLs("https://static.qobuz.com/images/covers/87/70/0886443927087_org.jpg")
-	if len(urls) != 3 || !strings.HasSuffix(urls[0], "_600.jpg") || !strings.HasSuffix(urls[1], "_300.jpg") || !strings.HasSuffix(urls[2], "_org.jpg") {
-		t.Fatalf("unexpected previewCoverURLs: %v", urls)
+	if len(urls) != 3 || !strings.HasSuffix(urls[0], "_300.jpg") || !strings.HasSuffix(urls[1], "_600.jpg") || !strings.HasSuffix(urls[2], "_org.jpg") {
+		t.Fatalf("unexpected Qobuz previewCoverURLs: %v", urls)
+	}
+	tidalURLs := previewCoverURLs("https://resources.tidal.com/images/33d8b62e/570d/4777/8728/112778c76230/640x640.jpg")
+	if len(tidalURLs) != 2 || !strings.HasSuffix(tidalURLs[0], "/320x320.jpg") || !strings.HasSuffix(tidalURLs[1], "/640x640.jpg") {
+		t.Fatalf("unexpected TIDAL previewCoverURLs: %v", tidalURLs)
+	}
+	deezerURLs := previewCoverURLs("https://cdn-images.dzcdn.net/images/cover/52d6ddaa83895df737960adbe8966f13/1000x1000-000000-80-0-0.jpg")
+	if len(deezerURLs) != 2 || !strings.Contains(deezerURLs[0], "/250x250-000000-80-0-0.jpg") || !strings.Contains(deezerURLs[1], "/1000x1000-000000-80-0-0.jpg") {
+		t.Fatalf("unexpected Deezer previewCoverURLs: %v", deezerURLs)
 	}
 	del := kittyDelete(42)
 	if del != "\x1b_Ga=d,d=I,i=42,q=2\x1b\\" {
@@ -530,5 +538,58 @@ func TestSSHAnsiColorProfileUpgradesToTrueColorForKitty(t *testing.T) {
 				t.Fatalf("expected 38;5;16 foreground SGR (%d) before placeholder rune (%d)", fgIdx, phIdx)
 			}
 		})
+	}
+}
+
+func TestPreviewArtCacheInstantHitAndStaleFetchCancel(t *testing.T) {
+	t.Setenv("TERM_PROGRAM", "ghostty")
+	t.Setenv("TMUX", "")
+	t.Setenv("NO_COLOR", "")
+
+	pngA := sampleCoverPNG(t, 64, 64)
+	imgA, err := decodeCoverImage(pngA)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := testModel(t, config.Defaults())
+	m.theme = theme{dark: true, accent: "\x1b[38;5;39m", muted: "\x1b[38;5;244m", selectBg: "\x1b[48;5;236m", statusBg: "\x1b[48;5;235m"}
+	m.Update(tea.WindowSizeMsg{Width: 150, Height: 30})
+	m.page = tracks
+	m.tracks = []site.Track{
+		{ID: "1", Title: "One", Cover: "https://covers.example/1.jpg"},
+		{ID: "2", Title: "Two", Cover: "https://covers.example/2.jpg"},
+		{ID: "3", Title: "Three", Cover: "https://covers.example/3.jpg"},
+		{ID: "4", Title: "Four", Cover: "https://covers.example/4.jpg"},
+	}
+
+	// Neighbor prefetch targets cursor+1, cursor+2, cursor-1.
+	m.cursor = 1
+	neighbors := m.neighborCoverURLs()
+	if len(neighbors) != 3 || neighbors[0] != "https://covers.example/3.jpg" ||
+		neighbors[1] != "https://covers.example/4.jpg" || neighbors[2] != "https://covers.example/1.jpg" {
+		t.Fatalf("unexpected neighborCoverURLs: %v", neighbors)
+	}
+
+	// Moving away from an in-flight fetch cancels its context immediately.
+	m.cursor = 0
+	m.fetchCover("https://covers.example/1.jpg")
+	canceled := false
+	origCancel := m.cover.fetchCancel
+	m.cover.fetchCancel = func() {
+		canceled = true
+		origCancel()
+	}
+	m.Update(key('j'))
+	if !canceled || m.cover.loadingURL != "" {
+		t.Fatalf("moving cursor should cancel stale cover fetch: canceled=%v loadingURL=%q", canceled, m.cover.loadingURL)
+	}
+
+	// Pre-populated previewArtCache renders synchronously with zero loadingURL/debounce delay.
+	m.cover.cache.put("https://covers.example/1.jpg", previewArt{img: imgA, pngData: pngA})
+	m.Update(key('k'))
+	if m.cover.loadingURL != "" || m.cover.url != "https://covers.example/1.jpg" || m.cover.pendingKittyID < 16 {
+		t.Fatalf("expected instant previewArtCache hit: loadingURL=%q url=%q pendingID=%d",
+			m.cover.loadingURL, m.cover.url, m.cover.pendingKittyID)
 	}
 }

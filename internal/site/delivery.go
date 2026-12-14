@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	coverTimeout = 25 * time.Second
-	maxCover     = 8 << 20
+	coverTimeout        = 25 * time.Second
+	previewCoverTimeout = 10 * time.Second
+	maxCover            = 8 << 20
 )
 
 type Asset struct {
@@ -242,6 +243,64 @@ func (c *Client) Done(ctx context.Context, source Source, id ID, receipt Receipt
 	return c.json(ctx, mainURL, http.MethodPost, path, path, nil, "", body, nil)
 }
 
+func isDirectCoverHost(host string) bool {
+	switch strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), ".")) {
+	case "static.qobuz.com", "resources.tidal.com", "cdn-images.dzcdn.net", "e-cdns-images.dzcdn.net":
+		return true
+	default:
+		return false
+	}
+}
+
+// PreviewCover fetches a cover thumbnail for terminal preview. For known public
+// streaming CDNs it connects directly via HTTP/2 without consuming the site API
+// request_interval_ms rate-limit budget, falling back to the site /cover proxy
+// only on transient transport/upstream failures.
+func (c *Client) PreviewCover(ctx context.Context, location string) ([]byte, error) {
+	u, err := url.Parse(location)
+	if err != nil || !validHTTPS(u) {
+		return nil, i18n.Error("invalid cover URL", "封面地址无效")
+	}
+	if !isDirectCoverHost(u.Hostname()) {
+		return c.Cover(ctx, location)
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, previewCoverTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, location, nil)
+	if err != nil {
+		return nil, i18n.Error("invalid cover URL", "封面地址无效")
+	}
+	req.Header.Set("Accept", "image/*")
+	resp, err := c.http.Do(req)
+	if err == nil {
+		body, readErr := readValidCoverBody(resp)
+		if readErr == nil {
+			return body, nil
+		}
+		// Do not waste a /cover fallback on definitive 404/410 misses.
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+			return nil, readErr
+		}
+		err = readErr
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return c.Cover(ctx, location)
+}
+
+func readValidCoverBody(resp *http.Response) ([]byte, error) {
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, &HTTPError{Status: resp.StatusCode, Endpoint: "/cover"}
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCover+1))
+	if err != nil || len(body) == 0 || len(body) > maxCover {
+		return nil, i18n.Error("failed to fetch a cover image of valid size", "未取得有效大小的封面图像")
+	}
+	return body, nil
+}
+
 func (c *Client) Cover(ctx context.Context, location string) ([]byte, error) {
 	u, err := url.Parse(location)
 	if err != nil || !validHTTPS(u) {
@@ -253,13 +312,5 @@ func (c *Client) Cover(ctx context.Context, location string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, &HTTPError{Status: resp.StatusCode, Endpoint: "/cover"}
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCover+1))
-	if err != nil || len(body) == 0 || len(body) > maxCover {
-		return nil, i18n.Error("failed to fetch a cover image of valid size", "未取得有效大小的封面图像")
-	}
-	return body, nil
+	return readValidCoverBody(resp)
 }

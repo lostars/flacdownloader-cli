@@ -529,6 +529,7 @@ func (m *Model) quit() tea.Cmd {
 	if m.cancel != nil {
 		m.cancel()
 	}
+	m.cancelCoverFetch()
 	cleanup := m.clearKittyCover()
 	m.quitting = true
 	if len(m.queue.runs) == 0 {

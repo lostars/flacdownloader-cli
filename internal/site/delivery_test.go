@@ -5,7 +5,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestAsset(t *testing.T) {
@@ -283,4 +285,49 @@ func TestCover(t *testing.T) {
 	if _, err := c.Cover(t.Context(), location); err == nil {
 		t.Fatal("accepted 404")
 	}
+}
+
+func TestPreviewCoverDirectCDNAndFallback(t *testing.T) {
+	const directURL = "https://static.qobuz.com/images/covers/oc/tl/aaxbhau9jtloc_300.jpg"
+	proxyURL := withQuery(mainURL+"/cover", url.Values{"url": {directURL}})
+
+	t.Run("direct CDN bypasses site request_interval_ms rate limit", func(t *testing.T) {
+		var hits int
+		c := New(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.String() != directURL {
+				t.Fatalf("expected direct CDN request %s, got %s", directURL, req.URL.String())
+			}
+			hits++
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("jpeg"))}, nil
+		})}, 5*time.Second)
+
+		start := time.Now()
+		for range 2 {
+			data, err := c.PreviewCover(t.Context(), directURL)
+			if err != nil || string(data) != "jpeg" {
+				t.Fatalf("PreviewCover failed: %q %v", data, err)
+			}
+		}
+		if elapsed := time.Since(start); elapsed > time.Second || hits != 2 {
+			t.Fatalf("expected direct preview covers without 5s rate-limit wait, elapsed=%v hits=%d", elapsed, hits)
+		}
+	})
+
+	t.Run("404 on direct CDN does not waste /cover fallback", func(t *testing.T) {
+		c := script(t, exchange{method: "GET", address: directURL, status: 404})
+		if _, err := c.PreviewCover(t.Context(), directURL); err == nil {
+			t.Fatal("expected error for 404")
+		}
+	})
+
+	t.Run("502 on direct CDN falls back to /cover proxy", func(t *testing.T) {
+		c := script(t,
+			exchange{method: "GET", address: directURL, status: 502},
+			exchange{method: "GET", address: proxyURL, reply: "proxied"},
+		)
+		data, err := c.PreviewCover(t.Context(), directURL)
+		if err != nil || string(data) != "proxied" {
+			t.Fatalf("expected fallback to /cover proxy, got %q %v", data, err)
+		}
+	})
 }
