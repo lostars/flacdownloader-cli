@@ -11,6 +11,7 @@ import (
 
 	"flacdownloader/internal/config"
 	"flacdownloader/internal/i18n"
+	"flacdownloader/internal/netenv"
 	"flacdownloader/internal/site"
 	"flacdownloader/internal/ui"
 )
@@ -40,6 +41,7 @@ func main() {
 }
 
 func run(configPath string, debug bool) error {
+	netenv.Init()
 	paths, err := config.Locate(configPath)
 	if err != nil {
 		return err
