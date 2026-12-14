@@ -3,12 +3,14 @@ package ui
 import (
 	"context"
 	"image"
+	"os"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 
 	"flacdownloader/internal/config"
 	"flacdownloader/internal/download"
@@ -124,6 +126,8 @@ type coverPreview struct {
 	err              string
 	img              image.Image
 	pngData          []byte
+	kittyDetected    bool
+	trueColorApplied bool
 	nextID           uint8
 	kittyID          uint8
 	kittyURL         string
@@ -197,7 +201,7 @@ func (m *Model) Init() tea.Cmd {
 		enabled, err := m.client.Maintenance(ctx)
 		return maintenanceStatus(enabled && err == nil)
 	}
-	return tea.Batch(maintenance, tea.RequestBackgroundColor, m.statusClock())
+	return tea.Batch(maintenance, tea.RequestBackgroundColor, tea.RequestTerminalVersion, m.statusClock())
 }
 
 type loaded struct {
@@ -289,6 +293,22 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.BackgroundColorMsg:
 		m.theme = newTheme(msg.IsDark())
 		cmd = m.syncActiveCover(false)
+	case tea.TerminalVersionMsg:
+		var seq []tea.Cmd
+		if !m.theme.noColor && !m.cover.trueColorApplied && isTrueColorTerminalVersion(msg.Name) {
+			m.cover.trueColorApplied = true
+			seq = append(seq,
+				func() tea.Msg { return tea.ColorProfileMsg{Profile: colorprofile.TrueColor} },
+				tea.ClearScreen,
+			)
+		}
+		if isKittyTerminalVersion(msg.Name) && os.Getenv("TMUX") == "" && !m.cover.kittyDetected {
+			m.cover.kittyDetected = true
+			if syncCmd := m.syncActiveCover(false); syncCmd != nil {
+				seq = append(seq, syncCmd)
+			}
+		}
+		cmd = tea.Sequence(seq...)
 	case coverDebounce:
 		if msg.seq == m.cover.debounceSeq && msg.url != "" && m.activeCoverURL() == msg.url {
 			cmd = m.fetchCover(msg.url)
@@ -1558,7 +1578,7 @@ func (m *Model) syncActiveCover(debounce bool) tea.Cmd {
 		}
 		return nil
 	}
-	mode := detectCoverMode(m.theme)
+	mode := m.coverMode()
 	if mode == coverNone {
 		return m.clearKittyCover()
 	}
@@ -1590,7 +1610,7 @@ func (m *Model) fetchCover(coverURL string) tea.Cmd {
 	if coverURL == "" || m.client == nil || m.covers == nil {
 		return nil
 	}
-	mode := detectCoverMode(m.theme)
+	mode := m.coverMode()
 	if mode == coverNone || !m.layout().split {
 		return nil
 	}
@@ -1649,7 +1669,7 @@ func (m *Model) syncCoverRender() tea.Cmd {
 	if target == "" || m.cover.img == nil || m.cover.url != target {
 		return nil
 	}
-	mode := detectCoverMode(m.theme)
+	mode := m.coverMode()
 	if mode == coverNone {
 		return m.clearKittyCover()
 	}

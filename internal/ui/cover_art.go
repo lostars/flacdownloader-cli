@@ -42,6 +42,37 @@ func detectCoverMode(th theme) coverMode {
 	return detectCoverModeEnv(os.LookupEnv)
 }
 
+func isKittyTerminalVersion(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return strings.Contains(lower, "ghostty") || strings.Contains(lower, "kitty")
+}
+
+func isTrueColorTerminalVersion(name string) bool {
+	if isKittyTerminalVersion(name) {
+		return true
+	}
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, term := range []string{"wezterm", "iterm2", "foot", "alacritty", "konsole", "rio", "contour", "warp", "tabby", "mintty"} {
+		if strings.Contains(lower, term) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Model) coverMode() coverMode {
+	if m.theme.noColor {
+		return coverNone
+	}
+	if mode := detectCoverMode(m.theme); mode != coverHalfBlock {
+		return mode
+	}
+	if m.cover.kittyDetected && os.Getenv("TMUX") == "" {
+		return coverKitty
+	}
+	return coverHalfBlock
+}
+
 func detectCoverModeEnv(lookup func(string) (string, bool)) coverMode {
 	if v, ok := lookup("NO_COLOR"); ok && v != "" {
 		return coverNone
@@ -274,7 +305,7 @@ func (m *Model) activeCoverLines(width, height int) []string {
 	if target == "" || m.cover.img == nil || m.cover.url != target {
 		return nil
 	}
-	mode := detectCoverMode(m.theme)
+	mode := m.coverMode()
 	switch mode {
 	case coverKitty:
 		if m.cover.kittyID == 0 || m.cover.kittyURL != target || m.cover.kittyCols > width || m.cover.kittyRows+4 > height {
@@ -292,7 +323,7 @@ func (m *Model) activeCoverLines(width, height int) []string {
 }
 
 func (m *Model) coverDebugStatus(width, height int) string {
-	mode := detectCoverMode(m.theme)
+	mode := m.coverMode()
 	modeName := "none"
 	switch mode {
 	case coverKitty:

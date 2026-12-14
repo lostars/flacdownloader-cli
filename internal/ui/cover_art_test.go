@@ -394,3 +394,141 @@ func TestSearchListCoverPreviewDebounceAndReuse(t *testing.T) {
 		t.Fatalf("cached track cover should bypass debounce and load immediately, loadingURL=%q", m.cover.loadingURL)
 	}
 }
+
+func TestSSHTerminalVersionUpgradesHalfBlockToKitty(t *testing.T) {
+	// Simulate SSH session to remote server (e.g., Synology NAS) where Ghostty env vars are stripped.
+	t.Setenv("TERM_PROGRAM", "")
+	t.Setenv("GHOSTTY_RESOURCES_DIR", "")
+	t.Setenv("KITTY_WINDOW_ID", "")
+	t.Setenv("TMUX", "")
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+
+	pngData := sampleCoverPNG(t, 64, 64)
+	img, err := decodeCoverImage(pngData)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := testModel(t, config.Defaults())
+	m.theme = theme{dark: true, accent: "\x1b[38;5;39m", muted: "\x1b[38;5;244m", selectBg: "\x1b[48;5;236m", statusBg: "\x1b[48;5;235m"}
+	m.Update(tea.WindowSizeMsg{Width: 150, Height: 30})
+	m.page = albumTracks
+	m.album = site.Album{
+		ID: "a1", Title: "Discovery", Cover: "https://covers.example/ssh.png",
+		Tracks: []site.Track{{ID: "1", Title: "One More Time", Artist: "Daft Punk"}},
+	}
+	m.selected = map[int]bool{0: true}
+
+	// Before XTVERSION reply arrives, SSH env falls back to half-block.
+	if m.coverMode() != coverHalfBlock {
+		t.Fatalf("expected coverHalfBlock before XTVERSION, got %v", m.coverMode())
+	}
+	m.Update(coverLoaded{url: m.album.Cover, img: img})
+	if !strings.Contains(m.View().Content, "▀") {
+		t.Fatalf("expected half-block cover before XTVERSION reply")
+	}
+
+	// Non-Kitty XTVERSION (e.g. WezTerm) stays in half-block mode.
+	m.Update(tea.TerminalVersionMsg{Name: "WezTerm 20240203"})
+	if m.coverMode() != coverHalfBlock {
+		t.Fatalf("WezTerm should not trigger Kitty placeholder mode, got %v", m.coverMode())
+	}
+
+	// Ghostty XTVERSION reply over SSH upgrades immediately to Kitty mode and stages PNG upload.
+	_, cmd := m.Update(tea.TerminalVersionMsg{Name: "ghostty 1.4.0"})
+	if m.coverMode() != coverKitty || m.cover.pendingKittyID < 16 || cmd == nil {
+		t.Fatalf("Ghostty XTVERSION did not upgrade cover to Kitty: mode=%v pendingID=%d cmd=%v",
+			m.coverMode(), m.cover.pendingKittyID, cmd)
+	}
+	m.Update(coverUploaded{
+		url:  m.album.Cover,
+		id:   m.cover.pendingKittyID,
+		cols: m.cover.pendingKittyCols,
+		rows: m.cover.pendingKittyRows,
+	})
+	if !strings.ContainsRune(m.View().Content, kittyPlaceholderRune) {
+		t.Fatalf("upgraded SSH cover missing Kitty placeholder runes")
+	}
+}
+
+func TestSSHAnsiColorProfileUpgradesToTrueColorForKitty(t *testing.T) {
+	// Simulate Synology SSH where TERM=xterm (16-color colorprofile.ANSI) and
+	// TERM_PROGRAM/COLORTERM/GHOSTTY_RESOURCES_DIR are stripped.
+	t.Setenv("TERM_PROGRAM", "")
+	t.Setenv("GHOSTTY_RESOURCES_DIR", "")
+	t.Setenv("KITTY_WINDOW_ID", "")
+	t.Setenv("COLORTERM", "")
+	t.Setenv("TMUX", "")
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm")
+
+	pngData := sampleCoverPNG(t, 64, 64)
+	img, err := decodeCoverImage(pngData)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name             string
+		loadBeforeDetect bool
+	}{
+		{name: "XTVERSION before coverLoaded", loadBeforeDetect: false},
+		{name: "coverLoaded before XTVERSION", loadBeforeDetect: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := testModel(t, config.Defaults())
+			m.theme = newTheme(false)
+			m.page = albumTracks
+			m.album = site.Album{
+				ID: "a1", Title: "November's Chopin", Cover: "https://covers.example/synology.png",
+				Tracks: []site.Track{{ID: "1", Title: "Nocturne", Artist: "Jay Chou"}},
+			}
+			m.selected = map[int]bool{0: true}
+
+			var out lockedBuffer
+			var in bytes.Buffer
+			p := tea.NewProgram(m,
+				tea.WithOutput(&out),
+				tea.WithInput(&in),
+				tea.WithWindowSize(150, 30),
+				tea.WithColorProfile(colorprofile.ANSI),
+			)
+			done := make(chan error, 1)
+			go func() {
+				_, err := p.Run()
+				done <- err
+			}()
+			time.Sleep(40 * time.Millisecond)
+			if tc.loadBeforeDetect {
+				p.Send(coverLoaded{url: m.album.Cover, img: img, pngData: pngData})
+				time.Sleep(40 * time.Millisecond)
+				p.Send(tea.TerminalVersionMsg{Name: "ghostty 1.4.0"})
+			} else {
+				p.Send(tea.TerminalVersionMsg{Name: "ghostty 1.4.0"})
+				time.Sleep(40 * time.Millisecond)
+				p.Send(coverLoaded{url: m.album.Cover, img: img, pngData: pngData})
+			}
+			time.Sleep(100 * time.Millisecond)
+			p.Quit()
+			if err := <-done; err != nil {
+				t.Fatalf("program error: %v", err)
+			}
+
+			stream := out.String()
+			placeIdx := strings.Index(stream, "\x1b_Ga=p,U=1,i=16,")
+			fgIdx := strings.Index(stream, "38;5;16")
+			phIdx := strings.IndexRune(stream, kittyPlaceholderRune)
+			if placeIdx < 0 || fgIdx < 0 || phIdx < 0 {
+				t.Fatalf("expected Kitty placement, preserved 38;5;16 image ID, and placeholders in stream (placeIdx=%d fgIdx=%d phIdx=%d)",
+					placeIdx, fgIdx, phIdx)
+			}
+			if placeIdx > phIdx {
+				t.Fatalf("Kitty placement (%d) emitted after placeholder (%d)", placeIdx, phIdx)
+			}
+			if fgIdx > phIdx {
+				t.Fatalf("expected 38;5;16 foreground SGR (%d) before placeholder rune (%d)", fgIdx, phIdx)
+			}
+		})
+	}
+}
