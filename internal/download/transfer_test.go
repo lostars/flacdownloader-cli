@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"image/png"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -369,6 +370,153 @@ func TestFetchEmbedCoverUpgradesAndFallsBackForTidal(t *testing.T) {
 		}
 		if !slices.Equal(requested, []string{urlOrigin, url1280}) {
 			t.Fatalf("requested = %v, want only origin and 1280 before reusing cached 640", requested)
+		}
+	})
+}
+
+func samplePNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			img.Set(x, y, color.RGBA{R: 40, G: 160, B: 210, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestAlbumDownloadSavesHighestResCoverFile(t *testing.T) {
+	sample := fixture(t)
+	jpgOrigin := sampleJPEG(t, 32, 32)
+	pngOrigin := samplePNG(t, 24, 24)
+
+	t.Run("TIDAL album saves upgraded origin.jpg as cover.jpg", func(t *testing.T) {
+		base := "https://resources.tidal.com/images/33d8b62e/570d/4777/8728/112778c76230/"
+		url640 := base + "640x640.jpg"
+		urlOrigin := base + "origin.jpg"
+		const audioURL = "https://audio.example/tidal.flac"
+		m := testManager(t, func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/prepare":
+				return jsonResponse(200, `{"t":"permit","quedan":5}`), nil
+			case "/tidal-asset":
+				return jsonResponse(200, fmt.Sprintf(`{"u":%q,"n":"01. Track.flac","q":"LOSSLESS","s":%d}`, audioURL, len(sample))), nil
+			case "/cdn":
+				return response(200, nil, sample, int64(len(sample))), nil
+			case "/cover":
+				if r.URL.Query().Get("url") == urlOrigin {
+					return response(200, nil, jpgOrigin, int64(len(jpgOrigin))), nil
+				}
+				return response(404, nil, nil, 0), nil
+			case "/tidal-asset-done":
+				return jsonResponse(204, ""), nil
+			default:
+				t.Fatalf("unexpected request %s", r.URL)
+				return nil, nil
+			}
+		})
+		m.Covers = NewCoverCache(8, 1<<20)
+		album := site.Album{ID: "337502805", Source: site.Tidal, Title: "Chopin", Artist: "Jay Chou", Cover: url640}
+		task := Task{
+			Track:  site.Track{ID: "1", Source: site.Tidal, URL: "https://tidal.com/browse/track/1", Title: "Nocturne", Artist: "Jay Chou", TrackNumber: 1, Cover: url640},
+			Format: site.Format{ID: "LOSSLESS", Label: "FLAC CD"},
+			Album:  &album,
+		}
+		res, err := m.Download(t.Context(), task, &listener{})
+		if err != nil {
+			t.Fatalf("Download failed: %v", err)
+		}
+		coverPath := filepath.Join(filepath.Dir(res.Path), "cover.jpg")
+		got, err := os.ReadFile(coverPath)
+		if err != nil {
+			t.Fatalf("expected cover.jpg in album folder: %v", err)
+		}
+		if !bytes.Equal(got, jpgOrigin) {
+			t.Fatalf("cover.jpg bytes mismatch: got %d bytes, want %d bytes", len(got), len(jpgOrigin))
+		}
+	})
+
+	t.Run("Qobuz album with PNG cover saves cover.png and does not overwrite existing", func(t *testing.T) {
+		const coverURL = "https://static.qobuz.com/images/covers/ab/cd/test_org.jpg"
+		const audioURL = "https://media.example/qobuz.flac"
+		m := testManager(t, func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/prepare":
+				return jsonResponse(200, `{"t":"permit","quedan":5}`), nil
+			case "/qobuz-asset":
+				return jsonResponse(200, fmt.Sprintf(`{"u":%q,"n":"01. Track.flac","q":"FLAC","s":%d}`, audioURL, len(sample))), nil
+			case "/qobuz.flac":
+				return response(200, nil, sample, int64(len(sample))), nil
+			case "/cover":
+				return response(200, nil, pngOrigin, int64(len(pngOrigin))), nil
+			case "/qobuz-asset-done":
+				return jsonResponse(204, ""), nil
+			default:
+				t.Fatalf("unexpected request %s", r.URL)
+				return nil, nil
+			}
+		})
+		m.Covers = NewCoverCache(8, 1<<20)
+		album := site.Album{ID: "abcd", Source: site.Qobuz, Title: "Discovery", Artist: "Daft Punk", Cover: coverURL}
+		task := Task{
+			Track:  site.Track{ID: "1", Source: site.Qobuz, URL: "https://open.qobuz.com/track/1", Title: "One", Artist: "Daft Punk", TrackNumber: 1, Cover: coverURL},
+			Format: site.Format{ID: "6", Label: "FLAC CD"},
+			Album:  &album,
+		}
+		res, err := m.Download(t.Context(), task, &listener{})
+		if err != nil {
+			t.Fatalf("Download failed: %v", err)
+		}
+		coverPath := filepath.Join(filepath.Dir(res.Path), "cover.png")
+		got, err := os.ReadFile(coverPath)
+		if err != nil {
+			t.Fatalf("expected cover.png in album folder: %v", err)
+		}
+		if !bytes.Equal(got, pngOrigin) {
+			t.Fatalf("cover.png bytes mismatch")
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(res.Path), "cover.jpg")); !os.IsNotExist(err) {
+			t.Fatalf("unexpected cover.jpg alongside cover.png")
+		}
+	})
+
+	t.Run("single track download does not create cover file in output dir", func(t *testing.T) {
+		const coverURL = "https://static.qobuz.com/images/covers/ab/cd/single_org.jpg"
+		const audioURL = "https://media.example/single.flac"
+		m := testManager(t, func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/prepare":
+				return jsonResponse(200, `{"t":"permit","quedan":5}`), nil
+			case "/qobuz-asset":
+				return jsonResponse(200, fmt.Sprintf(`{"u":%q,"n":"Single.flac","q":"FLAC","s":%d}`, audioURL, len(sample))), nil
+			case "/single.flac":
+				return response(200, nil, sample, int64(len(sample))), nil
+			case "/cover":
+				return response(200, nil, jpgOrigin, int64(len(jpgOrigin))), nil
+			case "/qobuz-asset-done":
+				return jsonResponse(204, ""), nil
+			default:
+				t.Fatalf("unexpected request %s", r.URL)
+				return nil, nil
+			}
+		})
+		m.Covers = NewCoverCache(8, 1<<20)
+		task := Task{
+			Track:  site.Track{ID: "1", Source: site.Qobuz, URL: "https://open.qobuz.com/track/1", Title: "Single", Artist: "Art", Cover: coverURL},
+			Format: site.Format{ID: "6", Label: "FLAC CD"},
+		}
+		res, err := m.Download(t.Context(), task, &listener{})
+		if err != nil {
+			t.Fatalf("Download failed: %v", err)
+		}
+		for _, name := range []string{"cover.jpg", "cover.png"} {
+			if _, err := os.Stat(filepath.Join(filepath.Dir(res.Path), name)); !os.IsNotExist(err) {
+				t.Fatalf("single track download should not write %s", name)
+			}
 		}
 	})
 }

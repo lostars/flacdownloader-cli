@@ -308,9 +308,13 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 	observer.Progress(Event{Phase: PhaseTagging()})
 	tags := d.tags.WithTrack(task.Track)
 	var cover metadata.Cover
-	if tags.Cover != "" {
+	coverURL := tags.Cover
+	if coverURL == "" && task.Album != nil {
+		coverURL = strings.TrimSpace(task.Album.Cover)
+	}
+	if coverURL != "" {
 		var coverErr error
-		cover, coverErr = m.fetchEmbedCover(ctx, tags.Cover)
+		cover, coverErr = m.fetchEmbedCover(ctx, coverURL)
 		if coverErr != nil {
 			warnings = append(warnings, i18n.T("cover fetch or validation failed", "封面获取或校验失败"))
 		}
@@ -377,6 +381,11 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 	}
 	if err := publish(ctx, observer, root, output, stage, target, prior); err != nil {
 		return skipped(output, target, err)
+	}
+	if task.Album != nil && len(cover.Data) > 0 {
+		if err := saveAlbumCover(root, dir, cover); err != nil {
+			warnings = append(warnings, i18n.T("failed to save album cover file", "保存专辑封面文件失败"))
+		}
 	}
 
 	_ = root.Remove(part)
@@ -597,6 +606,73 @@ func writeCheckpoint(path string, state checkpoint, syncDisk bool) error {
 		return err
 	}
 	return replace.File(file.Name(), path)
+}
+
+func coverExtension(mime string) string {
+	switch strings.ToLower(strings.TrimSpace(mime)) {
+	case "image/jpeg":
+		return ".jpg"
+	case "image/png":
+		return ".png"
+	default:
+		return ""
+	}
+}
+
+func albumCoverExists(root *os.Root, dir string) (bool, error) {
+	for _, name := range []string{"cover.jpg", "cover.png"} {
+		_, err := root.Lstat(filepath.Join(dir, name))
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+func saveAlbumCover(root *os.Root, dir string, cover metadata.Cover) error {
+	ext := coverExtension(cover.MIME)
+	if ext == "" || len(cover.Data) == 0 {
+		return nil
+	}
+	if exists, err := albumCoverExists(root, dir); err != nil || exists {
+		return err
+	}
+	tmpPath := filepath.Join(dir, ".flacdownloader-cover-"+rand.Text()+".tmp")
+	file, err := root.OpenFile(tmpPath, os.O_EXCL|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = root.Remove(tmpPath)
+		}
+	}()
+	if _, err := file.Write(cover.Data); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := errors.Join(file.Sync(), file.Close()); err != nil {
+		return err
+	}
+
+	publishMu.Lock()
+	defer publishMu.Unlock()
+	if exists, err := albumCoverExists(root, dir); err != nil || exists {
+		return err
+	}
+	err = publishNew(root, tmpPath, filepath.Join(dir, "cover"+ext))
+	if err == nil {
+		committed = true
+		return nil
+	}
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	return err
 }
 
 func (m *Manager) fetchEmbedCover(ctx context.Context, rawURL string) (metadata.Cover, error) {
