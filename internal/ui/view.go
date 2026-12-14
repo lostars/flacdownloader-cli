@@ -182,6 +182,10 @@ func (m *Model) View() tea.View {
 		modal, boxW := m.helpModalBox(active, l.innerWidth, bodyHeight)
 		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, -1, m.theme.noColor)
 	}
+	if m.quitConfirm {
+		modal, boxW := m.quitModalBox(l.innerWidth, bodyHeight)
+		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, -1, m.theme.noColor)
+	}
 
 	lines := make([]string, 0, l.height)
 	lines = append(lines, header...)
@@ -287,6 +291,8 @@ func (m *Model) headerLines(active page, l uiLayout) []string {
 
 func (m *Model) modePill(active page) (string, cellTone) {
 	switch {
+	case m.quitConfirm:
+		return i18n.T("CONFIRM", "确认"), toneDanger
 	case m.helpOpen:
 		return i18n.T("HELP", "帮助"), toneAccent
 	case m.filterActive:
@@ -650,6 +656,12 @@ func (m *Model) shortcutBar(active page, width int) string {
 	var items []shortcut
 	add := func(key, en, zh string, essential bool) {
 		items = append(items, shortcut{key: key, desc: i18n.T(en, zh), essential: essential})
+	}
+	if m.quitConfirm {
+		add("Enter", "Confirm", "确认", true)
+		add("y", "Exit", "退出", true)
+		add("Esc", "Cancel", "取消", true)
+		return renderShortcuts(items, width, m.theme)
 	}
 	if m.loading && active != queuePage {
 		add("Esc", "Cancel", "取消", true)

@@ -65,6 +65,8 @@ type Model struct {
 	toastUntil                 time.Time
 	maintenance                bool
 	helpOpen                   bool
+	quitConfirm                bool
+	quitChoice                 int
 	pendingG                   bool
 	filterActive               bool
 	filterInput                textInput
@@ -857,8 +859,11 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	k := key.String()
+	if m.quitConfirm {
+		return m.quitConfirmKey(k)
+	}
 	if k == "ctrl+c" {
-		return m.quit()
+		return m.requestQuit()
 	}
 	if m.helpOpen {
 		if k == "?" || k == "esc" || k == "q" {
@@ -935,7 +940,7 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 		m.helpOpen = true
 		return nil
 	case "q":
-		return m.quit()
+		return m.requestQuit()
 	case "s":
 		if !m.queue.confirming {
 			return m.openGlobalSearch()
@@ -1183,7 +1188,7 @@ func (m *Model) formatKey(key tea.KeyPressMsg) tea.Cmd {
 	case "?":
 		m.helpOpen = true
 	case "q":
-		return m.quit()
+		return m.requestQuit()
 	case "s":
 		m.closeFormatModal()
 		return m.openGlobalSearch()
@@ -1260,7 +1265,7 @@ func (m *Model) back() tea.Cmd {
 			m.input = textInput{}
 			return nil
 		}
-		return m.quit()
+		return m.requestQuit()
 	case tracks:
 		m.cursor = 0
 		m.topMode = false
@@ -1653,7 +1658,7 @@ func (m *Model) syncActiveCover(debounce bool) tea.Cmd {
 	if target == "" {
 		m.cover.debounceSeq++
 		m.cancelCoverFetch()
-		if !m.queue.open && !m.helpOpen && !m.formatOpen && !(m.page == query && !m.isHomeQuery()) {
+		if !m.queue.open && !m.helpOpen && !m.formatOpen && !m.quitConfirm && !(m.page == query && !m.isHomeQuery()) {
 			return m.clearKittyCover()
 		}
 		return nil

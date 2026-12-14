@@ -464,8 +464,15 @@ func TestExitWaitsForActiveTransferToStop(t *testing.T) {
 		runID: 2,
 		items: []queueItem{{tracks: []queueTrack{{state: downloading}}}, {tracks: []queueTrack{{state: downloading}}}, {tracks: []queueTrack{{}}}},
 	}
+	// First Ctrl+C opens the quit confirmation popup without canceling transfers yet.
+	_, _ = m.Update(tea.KeyPressMsg(tea.Key{Code: 'c', Mod: tea.ModCtrl}))
+	if !m.quitConfirm || m.quitting || canceledCount != 0 {
+		t.Fatalf("first Ctrl+C should open quit confirmation modal: confirm=%v quitting=%v canceled=%d",
+			m.quitConfirm, m.quitting, canceledCount)
+	}
+	// Second Ctrl+C confirms exit and waits for active transfers to unwind cleanly.
 	_, cmd := m.Update(tea.KeyPressMsg(tea.Key{Code: 'c', Mod: tea.ModCtrl}))
-	if cmd != nil || canceledCount != 2 || !m.quitting || m.queue.items[0].state() != canceling || m.queue.items[1].state() != canceling {
+	if cmd != nil || canceledCount != 2 || m.quitConfirm || !m.quitting || m.queue.items[0].state() != canceling || m.queue.items[1].state() != canceling {
 		t.Fatal("exit did not wait for the active task to retain its temporary file")
 	}
 	_, cmd = m.Update(workerEvent{id: 1, err: context.Canceled})
@@ -478,5 +485,92 @@ func TestExitWaitsForActiveTransferToStop(t *testing.T) {
 	}
 	if _, ok := cmd().(tea.QuitMsg); !ok || m.queue.items[2].state() != queued {
 		t.Fatal("exit started another task instead of quitting")
+	}
+}
+
+func TestQuitConfirmationModalAllExitTriggers(t *testing.T) {
+	ctrlC := tea.KeyPressMsg(tea.Key{Code: 'c', Mod: tea.ModCtrl})
+
+	for _, tc := range []struct {
+		name    string
+		setup   func(*Model)
+		trigger tea.KeyPressMsg
+	}{
+		{
+			name:    "Esc on empty home",
+			setup:   func(m *Model) { m.page = query },
+			trigger: key(tea.KeyEsc),
+		},
+		{
+			name: "q on tracks list",
+			setup: func(m *Model) {
+				m.page = tracks
+				m.tracks = []site.Track{{ID: "1", Title: "Song A"}}
+			},
+			trigger: key('q'),
+		},
+		{
+			name: "q on quality modal",
+			setup: func(m *Model) {
+				m.page = tracks
+				m.openFormatModal([]site.Track{{ID: "1", Title: "Song A"}}, []site.Format{{ID: "flac", Label: "FLAC"}}, false)
+			},
+			trigger: key('q'),
+		},
+		{
+			name:    "q on queue overlay",
+			setup:   func(m *Model) { m.queue.open = true },
+			trigger: key('q'),
+		},
+		{
+			name:    "Ctrl+C while help open",
+			setup:   func(m *Model) { m.page = tracks; m.helpOpen = true },
+			trigger: ctrlC,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := testModel(t, config.Defaults())
+			m.Update(tea.WindowSizeMsg{Width: 110, Height: 26})
+			m.queue.items = []queueItem{{
+				title:  "Album",
+				tracks: []queueTrack{{state: downloading}, {state: queued}},
+			}}
+			tc.setup(m)
+
+			_, cmd := m.Update(tc.trigger)
+			if !m.quitConfirm || m.quitting || cmd != nil {
+				t.Fatalf("expected quit confirmation modal: confirm=%v quitting=%v cmd=%v", m.quitConfirm, m.quitting, cmd)
+			}
+			view := ansi.Strip(m.View().Content)
+			if !strings.Contains(view, "┌") || !strings.Contains(view, "确认退出") || !strings.Contains(view, "1 首正在下载") || !strings.Contains(view, "1 首等待中") {
+				t.Fatalf("unexpected quit confirmation modal view:\n%s", view)
+			}
+
+			// Default Enter keeps downloading and closes modal.
+			m.Update(key(tea.KeyEnter))
+			if m.quitConfirm || m.quitting {
+				t.Fatalf("Enter on default option should cancel exit: confirm=%v quitting=%v", m.quitConfirm, m.quitting)
+			}
+
+			// Re-trigger and confirm with down + Enter.
+			m.Update(tc.trigger)
+			m.Update(key(tea.KeyDown))
+			_, quitCmd := m.Update(key(tea.KeyEnter))
+			if m.quitConfirm || !m.quitting || quitCmd == nil {
+				t.Fatalf("confirming exit did not quit: confirm=%v quitting=%v cmd=%v", m.quitConfirm, m.quitting, quitCmd)
+			}
+		})
+	}
+
+	// Finished-only queue exits immediately without confirmation modal.
+	m := testModel(t, config.Defaults())
+	m.page = tracks
+	m.queue.items = []queueItem{{
+		title:  "Done",
+		tracks: []queueTrack{{state: completed}, {state: downloadFailed}, {state: canceled}},
+	}}
+	_, cmd := m.Update(key('q'))
+	if m.quitConfirm || !m.quitting || cmd == nil {
+		t.Fatalf("finished-only queue should exit immediately: confirm=%v quitting=%v cmd=%v", m.quitConfirm, m.quitting, cmd)
 	}
 }

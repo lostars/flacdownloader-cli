@@ -464,6 +464,61 @@ func (m *Model) formatModalBox(maxW, maxH int) ([]string, int) {
 	return buildModalBox(modalTitle, "", subtitle, rows, innerW, maxH, th)
 }
 
+func (m *Model) quitModalBox(maxW, maxH int) ([]string, int) {
+	th := m.theme
+	modalTitle := i18n.T("Confirm Exit (Esc to cancel)", "确认退出（按 Esc 取消）")
+
+	active, waiting := m.queue.unfinishedCounts()
+	var parts []string
+	if active > 0 {
+		parts = append(parts, i18n.Tf("%d downloading", "%d 首正在下载", active))
+	}
+	if waiting > 0 {
+		parts = append(parts, i18n.Tf("%d queued", "%d 首等待中", waiting))
+	}
+	summary := strings.Join(parts, " · ")
+	if summary == "" {
+		summary = i18n.T("Unfinished downloads in queue", "下载队列中仍有未完成任务")
+	}
+	note := i18n.T("Partial files will be kept for resume.", "未完成的文件将保留暂存以便下次续传。")
+
+	options := []string{
+		i18n.T("Continue downloading", "继续下载"),
+		i18n.T("Stop & exit", "停止并退出"),
+	}
+
+	desiredInner := max(ansi.StringWidth(modalTitle), max(ansi.StringWidth(summary), ansi.StringWidth(note)))
+	for i, opt := range options {
+		desiredInner = max(desiredInner, ansi.StringWidth(fmt.Sprintf("%d  %s", i+1, opt)))
+	}
+	innerW := min(desiredInner, max(1, min(56, maxW-4)))
+
+	var rows []modalLine
+	sumText := ansi.Truncate(summary, innerW, "…")
+	rows = append(rows, modalLine{styled: th.warnText(sumText), width: ansi.StringWidth(sumText)})
+	if maxH >= 8 {
+		noteText := ansi.Truncate(note, innerW, "…")
+		rows = append(rows, modalLine{styled: th.mutedText(noteText), width: ansi.StringWidth(noteText)})
+		rows = append(rows, modalLine{})
+	}
+	for i, opt := range options {
+		num := fmt.Sprintf("%d  ", i+1)
+		plain := ansi.Truncate(num+opt, innerW, "…")
+		if i == m.quitChoice {
+			if gap := innerW - ansi.StringWidth(plain); gap > 0 {
+				plain += strings.Repeat(" ", gap)
+			}
+			rows = append(rows, modalLine{styled: th.selectedItem(plain), width: innerW})
+		} else {
+			lblBudget := max(0, innerW-ansi.StringWidth(num))
+			truncOpt := ansi.Truncate(opt, lblBudget, "…")
+			styled := th.prompt(num) + truncOpt
+			rows = append(rows, modalLine{styled: styled, width: ansi.StringWidth(num) + ansi.StringWidth(truncOpt)})
+		}
+	}
+	return buildModalBox(modalTitle, "", "", rows, innerW, maxH, th)
+}
+
 func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
 	th := m.theme
 	entries := []helpEntry{

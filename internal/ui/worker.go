@@ -525,7 +525,60 @@ func (m *Model) retryJob(index int) tea.Cmd {
 	return m.startQueued()
 }
 
+func (q *downloadQueue) unfinishedCounts() (active, waiting int) {
+	for _, job := range q.items {
+		for _, track := range job.tracks {
+			switch track.state {
+			case downloading, canceling:
+				active++
+			case queued, rateLimited, needsGrant:
+				waiting++
+			}
+		}
+	}
+	if active == 0 && len(q.runs) > 0 {
+		active = len(q.runs)
+	}
+	return active, waiting
+}
+
+func (q *downloadQueue) hasUnfinished() bool {
+	active, waiting := q.unfinishedCounts()
+	return active > 0 || waiting > 0
+}
+
+func (m *Model) requestQuit() tea.Cmd {
+	if m.queue.hasUnfinished() {
+		m.quitConfirm = true
+		m.quitChoice = 0
+		return nil
+	}
+	return m.quit()
+}
+
+func (m *Model) quitConfirmKey(k string) tea.Cmd {
+	switch k {
+	case "up", "k", "left":
+		m.quitChoice = 0
+	case "down", "j", "right":
+		m.quitChoice = 1
+	case "1", "n", "esc":
+		m.quitConfirm = false
+	case "2", "y", "q", "ctrl+c":
+		m.quitConfirm = false
+		return m.quit()
+	case "enter":
+		confirm := m.quitChoice == 1
+		m.quitConfirm = false
+		if confirm {
+			return m.quit()
+		}
+	}
+	return nil
+}
+
 func (m *Model) quit() tea.Cmd {
+	m.quitConfirm = false
 	if m.cancel != nil {
 		m.cancel()
 	}
