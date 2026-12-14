@@ -15,11 +15,10 @@ import (
 )
 
 const (
-	tableGap        = "  "
-	tablePrefix     = 2
-	maxContentWidth = 110
-	marqueePause    = 6
-	marqueeStep     = 2
+	tableGap     = "  "
+	tablePrefix  = 0
+	marqueePause = 6
+	marqueeStep  = 2
 )
 
 type tableScroll struct {
@@ -57,6 +56,7 @@ type tableCache struct {
 	width   int
 	rev     int
 	topMode bool
+	filter  string
 	rows    int
 	grid    table
 }
@@ -73,34 +73,45 @@ func (m *Model) catalogTable() table {
 	default:
 		return table{}
 	}
-	w := m.contentWidth()
+	w := m.layout().leftWidth
 	c := &m.tableCache
 	lang := i18n.Current()
 	if c.valid && c.lang == lang && c.page == m.page && c.width == w && c.rev == m.catalogRev &&
-		c.topMode == m.topMode && c.rows == rowCount {
+		c.topMode == m.topMode && c.filter == m.filterQuery && c.rows == rowCount {
 		return c.grid
 	}
 	grid := m.buildCatalogTable(w)
 	*c = tableCache{
 		valid: true, lang: lang, page: m.page, width: w,
-		rev: m.catalogRev, topMode: m.topMode, rows: rowCount, grid: grid,
+		rev: m.catalogRev, topMode: m.topMode, filter: m.filterQuery, rows: rowCount, grid: grid,
 	}
 	return grid
 }
 
 func (m *Model) buildCatalogTable(width int) table {
-	artist := column{label: i18n.T("Artist", "艺人"), min: 6, weight: 35}
+	artistCap := max(16, (width*28)/100)
+	artist := column{label: i18n.T("Artist", "艺人"), min: 6, max: artistCap, weight: 35}
 	quality := column{label: i18n.T("Quality", "音质")}
 	trackName := column{label: i18n.T("Title", "曲名"), min: 12, weight: 65}
+	indices := m.visibleIndices(m.page)
 	switch m.page {
 	case tracks:
 		columns := []column{trackName, artist, quality}
 		if m.topMode {
 			columns = append(columns, column{label: i18n.T("Source", "来源")})
 		}
-		rows := make([][]string, 0, len(m.tracks))
-		tones := make([][]cellTone, 0, len(m.tracks))
-		for _, t := range m.tracks {
+		count := len(m.tracks)
+		if indices != nil {
+			count = len(indices)
+		}
+		rows := make([][]string, 0, count)
+		tones := make([][]cellTone, 0, count)
+		for pos := range count {
+			idx := pos
+			if indices != nil {
+				idx = indices[pos]
+			}
+			t := m.tracks[idx]
 			row := []string{t.Title, t.Artist, trackQuality(t)}
 			rowTones := []cellTone{toneDefault, toneDefault, qualityTone(t.BitDepth, t.SamplingRate, t.Hires, t.Lossless)}
 			if m.topMode {
@@ -119,12 +130,21 @@ func (m *Model) buildCatalogTable(width int) table {
 			{label: i18n.T("Tracks", "曲数"), right: true},
 			{label: i18n.T("Year", "年份"), right: true},
 		}
-		rows := make([][]string, 0, len(m.albums))
-		tones := make([][]cellTone, 0, len(m.albums))
-		for _, a := range m.albums {
-			count := max(a.TrackCount, len(a.Tracks))
+		count := len(m.albums)
+		if indices != nil {
+			count = len(indices)
+		}
+		rows := make([][]string, 0, count)
+		tones := make([][]cellTone, 0, count)
+		for pos := range count {
+			idx := pos
+			if indices != nil {
+				idx = indices[pos]
+			}
+			a := m.albums[idx]
+			countTracks := max(a.TrackCount, len(a.Tracks))
 			rows = append(rows, []string{albumTitle(a), a.Artist, qualityLabel(a.BitDepth, a.SamplingRate, a.Hires, a.Lossless),
-				positiveNumber(count), releaseYear(a)})
+				positiveNumber(countTracks), releaseYear(a)})
 			tones = append(tones, []cellTone{toneDefault, toneDefault, qualityTone(a.BitDepth, a.SamplingRate, a.Hires, a.Lossless), toneMuted, toneMuted})
 		}
 		return newTable(width, columns, rows, tones)
@@ -136,11 +156,20 @@ func (m *Model) buildCatalogTable(width int) table {
 			artist,
 			quality,
 		}
-		rows := make([][]string, 0, len(m.album.Tracks))
-		tones := make([][]cellTone, 0, len(m.album.Tracks))
-		for i, t := range m.album.Tracks {
+		count := len(m.album.Tracks)
+		if indices != nil {
+			count = len(indices)
+		}
+		rows := make([][]string, 0, count)
+		tones := make([][]cellTone, 0, count)
+		for pos := range count {
+			idx := pos
+			if indices != nil {
+				idx = indices[pos]
+			}
+			t := m.album.Tracks[idx]
 			marker, markerTone := "[ ]", toneMuted
-			if m.selected[i] {
+			if m.selected[idx] {
 				marker, markerTone = "[✓]", toneOK
 			}
 			rows = append(rows, []string{marker, fmt.Sprintf("%d-%02d", max(1, t.DiscNumber), t.TrackNumber),
@@ -154,7 +183,7 @@ func (m *Model) buildCatalogTable(width int) table {
 }
 
 func newTable(width int, columns []column, rows [][]string, tones ...[][]cellTone) table {
-	viewWidth := min(max(1, width), maxContentWidth)
+	viewWidth := max(1, width)
 	t := table{
 		rows:    rows,
 		header:  make([]string, len(columns)),
@@ -212,7 +241,53 @@ func newTable(width int, columns []column, rows [][]string, tones ...[][]cellTon
 
 	if totalNatural <= viewWidth {
 		copy(t.widths, natural)
-		t.width = totalNatural
+		// Expand flexible columns to fill the assigned pane width so right-hand metadata columns anchor cleanly.
+		extra := viewWidth - totalNatural
+		for extra > 0 {
+			totalWeight := 0
+			for i, col := range columns {
+				if col.weight > 0 && (col.max == 0 || t.widths[i] < col.max) {
+					totalWeight += col.weight
+				}
+			}
+			if totalWeight == 0 {
+				for _, col := range columns {
+					if col.weight > 0 {
+						totalWeight += col.weight
+					}
+				}
+			}
+			if totalWeight == 0 {
+				break
+			}
+			distributed := 0
+			for i, col := range columns {
+				if extra <= 0 || col.weight <= 0 {
+					continue
+				}
+				if col.max > 0 && t.widths[i] >= col.max && totalWeight > col.weight {
+					continue
+				}
+				share := (extra * col.weight) / totalWeight
+				if share == 0 {
+					share = 1
+				}
+				add := min(share, extra)
+				if col.max > 0 && t.widths[i] < col.max {
+					add = min(add, col.max-t.widths[i])
+				}
+				t.widths[i] += add
+				extra -= add
+				distributed += add
+			}
+			if distributed == 0 {
+				break
+			}
+		}
+		t.width = overhead
+		for _, w := range t.widths {
+			t.width += w
+		}
 		return t
 	}
 
@@ -336,7 +411,7 @@ func (m *Model) animateTable() tea.Cmd {
 		return nil
 	}
 	t := m.catalogTable()
-	s.pan = min(s.pan, t.maxPan(m.contentWidth()))
+	s.pan = min(s.pan, t.maxPan(m.layout().leftWidth))
 	overflow := t.overflow(m.cursor)
 	if overflow == 0 {
 		s.frame = 0
@@ -348,11 +423,12 @@ func (m *Model) animateTable() tea.Cmd {
 }
 
 func (t table) lines(cursor, rows, width int, scroll tableScroll) []string {
-	return t.render(cursor, rows, width, scroll, defaultTheme(), false)
+	lines, _ := t.render(cursor, rows, width, 0, scroll, defaultTheme())
+	return lines
 }
 
-func (t table) render(cursor, rows, width int, scroll tableScroll, th theme, showRule bool) []string {
-	viewWidth := min(max(1, width), maxContentWidth)
+func (t table) render(cursor, rows, width, scrollOff int, scroll tableScroll, th theme) ([]string, int) {
+	viewWidth := max(1, width)
 	pan := min(scroll.pan, t.maxPan(viewWidth))
 	bodyWidth := max(0, viewWidth-tablePrefix)
 	visWidth := min(max(0, t.width-tablePrefix), bodyWidth)
@@ -412,11 +488,8 @@ func (t table) render(cursor, rows, width int, scroll tableScroll, th theme, sho
 		return ansi.Truncate(b.String(), bodyWidth, "")
 	}
 
-	lines := []string{th.mutedText(tableGap + plainLine(t.header, 0, false))}
-	if showRule {
-		lines = append(lines, ruleMarker)
-	}
-	start := max(0, min(cursor-rows+1, len(t.rows)-rows))
+	lines := []string{th.mutedText(plainLine(t.header, 0, false))}
+	start := scrollWindow(cursor, len(t.rows), rows, scrollOff)
 	for i := start; i < min(len(t.rows), start+rows); i++ {
 		if i == cursor {
 			shift := max(0, scroll.frame-marqueePause) * marqueeStep
@@ -426,10 +499,10 @@ func (t table) render(cursor, rows, width int, scroll tableScroll, th theme, sho
 			if i < len(t.tones) {
 				rowTones = t.tones[i]
 			}
-			lines = append(lines, tableGap+styledLine(t.rows[i], rowTones))
+			lines = append(lines, styledLine(t.rows[i], rowTones))
 		}
 	}
-	return lines
+	return lines, start
 }
 
 // textWindow keeps later cells aligned when the edge cuts through a wide grapheme.

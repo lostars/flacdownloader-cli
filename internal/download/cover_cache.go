@@ -51,6 +51,18 @@ func NewCoverCache(maxEntries int, maxBytes int64) *CoverCache {
 	}
 }
 
+func (c *CoverCache) Peek(location string) (metadata.Cover, bool) {
+	if c == nil || location == "" {
+		return metadata.Cover{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if idx, ok := c.index[location]; ok {
+		return c.order[idx].cover, true
+	}
+	return metadata.Cover{}, false
+}
+
 func (c *CoverCache) Get(ctx context.Context, location string, fetch func(context.Context) (metadata.Cover, error)) (metadata.Cover, error) {
 	if c == nil {
 		return fetch(ctx)

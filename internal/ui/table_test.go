@@ -58,9 +58,9 @@ func TestAlbumDetailKeepsYearVisibleWithLongTitle(t *testing.T) {
 	m.album = site.Album{Title: strings.Repeat("长专辑", 12), Artist: "艺人", Date: "2025-11-30"}
 	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
 	header := ""
-	for i, line := range lines {
-		if line != "" && strings.Trim(line, "─") == "" && i+1 < len(lines) {
-			header = lines[i+1]
+	for _, line := range lines {
+		if strings.Contains(line, "长专辑") {
+			header = line
 			break
 		}
 	}
@@ -82,7 +82,7 @@ func TestTablePansAndScrollsLongCells(t *testing.T) {
 		t.Fatal("expected a scheduled marquee and off-screen columns")
 	}
 	for range 100 {
-		m.Update(key(tea.KeyRight))
+		m.Update(key('L'))
 	}
 	right := ansi.Strip(m.View().Content)
 	if !strings.Contains(right, "年份") || !strings.Contains(right, "2024") || m.tableScroll.pan != m.catalogTable().maxPan(m.width) {
@@ -94,7 +94,7 @@ func TestTablePansAndScrollsLongCells(t *testing.T) {
 		}
 	}
 	for range 100 {
-		m.Update(key(tea.KeyLeft))
+		m.Update(key('H'))
 	}
 	m.Update(tea.WindowSizeMsg{Width: 70, Height: 12})
 	grid := m.catalogTable()
@@ -143,80 +143,83 @@ func TestTrackQualityUsesAvailableInformation(t *testing.T) {
 }
 
 func TestResponsiveWideAndShortViewports(t *testing.T) {
+	longTitle := "Symphony No. 9 in D Minor Op. 125 (Remastered Edition)"
 	m := testModel(t, config.Defaults())
 	m.cfg.OutputDir = "./downloads"
-	m.page = menu
-	m.Update(tea.WindowSizeMsg{Width: 240, Height: 30})
-	menuLines := strings.Split(ansi.Strip(m.View().Content), "\n")
-	if !strings.HasPrefix(menuLines[0], "Flac Downloader  ") {
-		t.Fatalf("top bar is not left-aligned: %q", menuLines[0])
-	}
-	menuRuleW := ansi.StringWidth(menuLines[1])
-	if menuRuleW >= maxContentWidth || menuRuleW != ansi.StringWidth(menuLines[len(menuLines)-3]) {
-		t.Fatalf("menu rules did not fit occupied width: top=%d bottom=%d", menuRuleW, ansi.StringWidth(menuLines[len(menuLines)-3]))
-	}
-	maxMenuContent := 0
-	for i, line := range menuLines {
-		if i == 1 || i == len(menuLines)-3 {
-			continue
-		}
-		maxMenuContent = max(maxMenuContent, ansi.StringWidth(line))
-	}
-	if menuRuleW != maxMenuContent {
-		t.Fatalf("menu rule width = %d, want occupied content width %d", menuRuleW, maxMenuContent)
-	}
-
-	longTitle := "Symphony No. 9 in D Minor Op. 125 (Remastered Edition)"
 	m.page = tracks
 	m.source = site.Qobuz
 	m.tracks = []site.Track{
-		{Title: longTitle, Artist: "Berlin Philharmonic", BitDepth: 24, SamplingRate: 96},
+		{
+			Title: longTitle, Artist: "Berlin Philharmonic", Album: "Beethoven Complete",
+			DurationMS: 369000, Date: "2013-05-20", Label: "Deutsche Grammophon", Genre: "Classical",
+			ISRC: "USQX91300108", BitDepth: 24, SamplingRate: 96,
+		},
 		{Title: "Short Track", Artist: "Solo", BitDepth: 16, SamplingRate: 44.1},
 	}
-	m.catalogRev++
-	m.bodyCache = nil
 
-	// Ultrawide terminal expands naturally up to maxContentWidth (110) without stretching past occupied width.
-	wide := ansi.Strip(m.View().Content)
-	if !strings.Contains(wide, longTitle) {
-		t.Fatalf("wide viewport needlessly truncated title:\n%s", wide)
+	// Standard screen (105x30): full-width single pane with 1-col horizontal margin.
+	m.Update(tea.WindowSizeMsg{Width: 105, Height: 30})
+	if m.layout().split || m.layout().leftWidth != m.layout().innerWidth || m.layout().innerWidth != 103 {
+		t.Fatalf("unexpected standard layout: %+v", m.layout())
 	}
-	if !strings.Contains(wide, "1/2") {
-		t.Fatalf("list heading missing position counter:\n%s", wide)
+	std := ansi.Strip(m.View().Content)
+	if !strings.Contains(std, longTitle) {
+		t.Fatalf("standard viewport truncated title:\n%s", std)
 	}
-	wideLines := strings.Split(wide, "\n")
-	if !strings.HasPrefix(wideLines[0], "Flac Downloader  ") {
-		t.Fatalf("tracks top bar is not left-aligned: %q", wideLines[0])
-	}
-	wantWideRule := m.catalogTable().width
-	if got := ansi.StringWidth(wideLines[1]); got != wantWideRule || got >= maxContentWidth {
-		t.Fatalf("tracks top rule width = %d, want natural table width %d (< %d)", got, wantWideRule, maxContentWidth)
-	}
-	if got := ansi.StringWidth(wideLines[len(wideLines)-3]); got != wantWideRule {
-		t.Fatalf("tracks bottom rule width = %d, want %d", got, wantWideRule)
-	}
-	for _, line := range wideLines {
-		if ansi.StringWidth(line) > maxContentWidth {
-			t.Fatalf("line exceeded maxContentWidth (%d): width=%d %q", maxContentWidth, ansi.StringWidth(line), line)
+	for _, line := range strings.Split(std, "\n") {
+		if ansi.StringWidth(line) > 105 {
+			t.Fatalf("standard line exceeded 105: %q", line)
 		}
 	}
 
-	// Short terminal preserves the page title and table header instead of slicing them off.
-	m.Update(tea.WindowSizeMsg{Width: 60, Height: 10})
+	// Wide screen (150x30): proportional split pane (left list + right local metadata preview, 0 extra requests).
+	m.Update(tea.WindowSizeMsg{Width: 150, Height: 30})
+	if !m.layout().split || m.layout().leftWidth+m.layout().rightWidth+paneDividerWidth != m.layout().innerWidth {
+		t.Fatalf("unexpected wide layout: %+v", m.layout())
+	}
+	wide := ansi.Strip(m.View().Content)
+	for _, want := range []string{longTitle, "Beethoven Complete", "06:09", "Deutsche Grammophon", "USQX91300108", " │ "} {
+		if !strings.Contains(wide, want) {
+			t.Fatalf("wide preview pane missing %q:\n%s", want, wide)
+		}
+	}
+	for _, line := range strings.Split(wide, "\n") {
+		if ansi.StringWidth(line) > 150 {
+			t.Fatalf("wide line exceeded 150: %q", line)
+		}
+	}
+
+	// Ultrawide screen (200x40): uses full 200 columns with 58/42 split ratio (no 110 cap).
+	m.Update(tea.WindowSizeMsg{Width: 200, Height: 40})
+	ul := m.layout()
+	if !ul.split || ul.width != 200 || ul.leftWidth != (ul.innerWidth*58)/100 {
+		t.Fatalf("unexpected ultrawide layout: %+v", ul)
+	}
+	ultraLines := strings.Split(ansi.Strip(m.View().Content), "\n")
+	if statusW := ansi.StringWidth(ultraLines[len(ultraLines)-2]); statusW != ul.padX+ul.innerWidth {
+		t.Fatalf("ultrawide statusline width = %d, want %d", statusW, ul.padX+ul.innerWidth)
+	}
+
+	// Short wide screen (140x10): gracefully collapses split pane to preserve list rows.
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 10})
+	if m.layout().split {
+		t.Fatalf("short viewport should not split: %+v", m.layout())
+	}
 	short := ansi.Strip(m.View().Content)
 	if !strings.Contains(short, "Qobuz 曲目") || !strings.Contains(short, "曲名") {
 		t.Fatalf("short viewport dropped title or table header:\n%s", short)
 	}
 	for _, line := range strings.Split(short, "\n") {
-		if ansi.StringWidth(line) > 60 {
-			t.Fatalf("short viewport line wider than 60: %q", line)
+		if ansi.StringWidth(line) > 140 {
+			t.Fatalf("short line wider than 140: %q", line)
 		}
 	}
 }
 
 func TestAdaptiveDarkLightAndNoColorThemes(t *testing.T) {
 	m := testModel(t, config.Defaults())
-	m.page = menu
+	m.page = tracks
+	m.tracks = []site.Track{{ID: "1", Title: "One", Artist: "A"}}
 
 	m.Update(tea.BackgroundColorMsg{Color: color.White})
 	if m.theme.dark {
@@ -244,56 +247,86 @@ func TestAdaptiveDarkLightAndNoColorThemes(t *testing.T) {
 	}
 }
 
-func TestAllDividersMatchWidestContent(t *testing.T) {
-	checkAligned := func(t *testing.T, view string, wantCount int) {
+func TestUniformListStyleAcrossPages(t *testing.T) {
+	checkUnified := func(t *testing.T, name, view string, width int, expectSplit bool) {
 		t.Helper()
 		lines := strings.Split(ansi.Strip(view), "\n")
-		var ruleWidths []int
-		maxContent := 0
-		selectedW := -1
+		foundSelect := strings.Contains(view, "\x1b[48;5;236m") || strings.Contains(view, "\x1b[48;5;254m") || strings.Contains(view, ansiReverse)
+		foundSplit := false
 		for _, line := range lines {
-			if line != "" && strings.Trim(line, "─") == "" {
-				ruleWidths = append(ruleWidths, ansi.StringWidth(line))
-				continue
+			if ansi.StringWidth(line) > width {
+				t.Fatalf("%s line wider than %d: %q", name, width, line)
 			}
-			w := ansi.StringWidth(line)
-			maxContent = max(maxContent, w)
-			if strings.HasPrefix(line, "▶ ") {
-				selectedW = w
+			if strings.Contains(line, " │ ") {
+				foundSplit = true
 			}
 		}
-		if len(ruleWidths) != wantCount {
-			t.Fatalf("rule count = %d, want %d:\n%s", len(ruleWidths), wantCount, ansi.Strip(view))
+		if !foundSelect {
+			t.Fatalf("%s missing selection highlight:\n%s", name, ansi.Strip(view))
 		}
-		for i, rw := range ruleWidths {
-			if rw != maxContent {
-				t.Fatalf("rule[%d] width = %d, want widest content width %d:\n%s", i, rw, maxContent, ansi.Strip(view))
-			}
+		if foundSplit != expectSplit {
+			t.Fatalf("%s split=%v, want %v:\n%s", name, foundSplit, expectSplit, ansi.Strip(view))
 		}
-		if selectedW != maxContent {
-			t.Fatalf("selected list row width = %d, want widest content width %d:\n%s", selectedW, maxContent, ansi.Strip(view))
+		wantStatusW := computeLayout(width, 24).padX + computeLayout(width, 24).innerWidth
+		if statusW := ansi.StringWidth(lines[len(lines)-2]); statusW != wantStatusW {
+			t.Fatalf("%s statusline width = %d, want %d", name, statusW, wantStatusW)
 		}
 	}
 
-	// Home menu: selected highlight bar and top/bottom dividers align to widest chrome width.
 	m := testModel(t, config.Defaults())
 	m.cfg.OutputDir = "./downloads"
-	m.page = menu
-	m.Update(tea.WindowSizeMsg{Width: 160, Height: 24})
-	checkAligned(t, m.View().Content, 2)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 24})
 
-	// Short search table where footer is wider than the table: table rows, selection bar, and all 3 dividers align.
 	m.page = tracks
 	m.source = site.Deezer
 	m.tracks = []site.Track{{Title: "Hi", Artist: "A"}}
 	m.bodyCache = nil
-	checkAligned(t, m.View().Content, 3)
+	checkUnified(t, "tracks", m.View().Content, 140, true)
 
-	// Queue view where job table is narrower than queue heading / footer: job table, selection bar, and all 4 dividers align.
+	m.page = albums
+	m.source = site.Qobuz
+	m.albums = []site.Album{
+		{Title: "Discovery", Artist: "Daft Punk", Label: "Virgin", Genre: "Electronic", Year: "2001", TrackCount: 14},
+		{Title: "Homework", Artist: "Daft Punk", Label: "Virgin", Genre: "Electronic", Year: "1997", TrackCount: 16},
+	}
+	m.bodyCache = nil
+	albumsView := m.View().Content
+	checkUnified(t, "albums", albumsView, 140, true)
+	// Header, selected row, and unselected row must all align flush with the outer left border (same column as Flac Downloader).
+	brandCol, headerCol, selCol, unselCol := -1, -1, -1, -1
+	for _, line := range strings.Split(ansi.Strip(albumsView), "\n") {
+		leftPane := strings.Split(line, " │ ")[0]
+		if idx := strings.Index(line, "Flac Downloader"); idx >= 0 && brandCol < 0 {
+			brandCol = idx
+		}
+		if idx := strings.Index(leftPane, "专辑"); idx >= 0 && !strings.Contains(line, "Flac Downloader") && headerCol < 0 {
+			headerCol = idx
+		}
+		if idx := strings.Index(leftPane, "Album"); idx >= 0 && !strings.Contains(line, "Flac Downloader") && headerCol < 0 {
+			headerCol = idx
+		}
+		if idx := strings.Index(leftPane, "Discovery"); idx >= 0 && selCol < 0 {
+			selCol = idx
+		}
+		if idx := strings.Index(leftPane, "Homework"); idx >= 0 && unselCol < 0 {
+			unselCol = idx
+		}
+	}
+	if brandCol < 0 || headerCol != brandCol || selCol != brandCol || unselCol != brandCol {
+		t.Fatalf("left alignment mismatch: brand=%d header=%d selected=%d unselected=%d\n%s",
+			brandCol, headerCol, selCol, unselCol, ansi.Strip(albumsView))
+	}
+
+	m.page = formats
+	m.candidates = m.tracks
+	m.formats = []site.Format{{ID: "flac", Label: "FLAC"}}
+	m.bodyCache = nil
+	checkUnified(t, "formats", m.View().Content, 140, true)
+
 	m.queue = downloadQueue{
 		open:  true,
 		items: []queueItem{{title: "Hi", tracks: []queueTrack{{state: completed}}}},
 	}
 	m.bodyCache = nil
-	checkAligned(t, m.View().Content, 4)
+	checkUnified(t, "queue", m.View().Content, 140, true)
 }

@@ -86,6 +86,7 @@ type downloadQueue struct {
 
 	open, confirming bool
 	cursor, choice   int
+	scrollOff        int
 	confirmTrack     int
 	pan              int
 
@@ -98,12 +99,13 @@ type downloadQueue struct {
 }
 
 type queueTableCache struct {
-	valid bool
-	lang  i18n.Lang
-	width int
-	rev   int
-	count int
-	grid  table
+	valid  bool
+	lang   i18n.Lang
+	width  int
+	rev    int
+	filter string
+	count  int
+	grid   table
 }
 
 type downloadRun struct {
@@ -191,7 +193,7 @@ func (m *Model) enqueue(tasks []download.Task, name string) tea.Cmd {
 	q.items = append(q.items, job)
 	q.rev++
 	m.bodyCache = nil
-	m.note = i18n.Tf("Added to download queue #%d", "已加入下载队列 #%d", len(q.items))
+	m.showToast(i18n.Tf("Added to download queue #%d", "已加入下载队列 #%d", len(q.items)))
 	return m.startQueued()
 }
 
@@ -528,14 +530,18 @@ func (m *Model) quit() tea.Cmd {
 	if m.cancel != nil {
 		m.cancel()
 	}
+	cleanup := m.clearKittyCover()
 	m.quitting = true
 	if len(m.queue.runs) == 0 {
+		if cleanup != nil {
+			return tea.Sequence(cleanup, tea.Quit)
+		}
 		return tea.Quit
 	}
 	for key, run := range m.queue.runs {
 		m.queue.cancelRun(key, run)
 	}
-	return nil
+	return cleanup
 }
 
 func (q *downloadQueue) sample(now time.Time) {

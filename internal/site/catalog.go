@@ -39,6 +39,10 @@ func (c *Client) Maintenance(ctx context.Context) (bool, error) {
 }
 
 func (c *Client) Search(ctx context.Context, source Source, query string, offset int) (Tracks, error) {
+	return c.SearchWithLimit(ctx, source, query, offset, 0)
+}
+
+func (c *Client) SearchWithLimit(ctx context.Context, source Source, query string, offset, limit int) (Tracks, error) {
 	q := url.Values{"q": {query}, "offset": {strconv.Itoa(offset)}}
 	var out Tracks
 	switch source {
@@ -49,13 +53,17 @@ func (c *Client) Search(ctx context.Context, source Source, query string, offset
 		}
 	case Deezer:
 		index := strconv.Itoa(offset)
+		pageLimit := 20
+		if limit > 0 {
+			pageLimit = min(max(limit, 1), 50)
+		}
 		var direct struct {
 			Data  []deezerTrack
 			Next  string
 			Error *struct{ Code int }
 		}
 		err := c.json(ctx, deezerURL, http.MethodGet, "Deezer /search", "/search",
-			url.Values{"q": {query}, "index": {index}, "limit": {"20"}}, "", nil, &direct)
+			url.Values{"q": {query}, "index": {index}, "limit": {strconv.Itoa(pageLimit)}}, "", nil, &direct)
 		if err == nil && direct.Error == nil {
 			for _, track := range direct.Data {
 				out.Tracks = append(out.Tracks, track.track())
@@ -280,6 +288,42 @@ func (c *Client) SearchAlbums(ctx context.Context, query string, offset int) (Al
 	return out, err
 }
 
+type albumMessageError struct {
+	message string
+	cause   error
+}
+
+func (e albumMessageError) Error() string { return e.message }
+func (e albumMessageError) Unwrap() error { return e.cause }
+
+func albumError(source Source, err error) error {
+	var h *HTTPError
+	if !errors.As(err, &h) || h.Challenged {
+		return err
+	}
+	switch h.Status {
+	case http.StatusNotFound:
+		return albumMessageError{
+			message: i18n.T(
+				"This album isn't available in our region. Try another edition of the same album.",
+				"此专辑在我们的地区不可用。请尝试同一专辑的其他版本。",
+			),
+			cause: err,
+		}
+	case http.StatusServiceUnavailable:
+		return albumMessageError{
+			message: i18n.Tf(
+				"%s is unavailable right now. Try again later.",
+				"%s 暂时不可用，请稍后再试。",
+				source.String(),
+			),
+			cause: err,
+		}
+	default:
+		return err
+	}
+}
+
 func (c *Client) Album(ctx context.Context, id ID) (Album, error) {
 	var out struct {
 		Album  Album
@@ -287,7 +331,7 @@ func (c *Client) Album(ctx context.Context, id ID) (Album, error) {
 	}
 	const endpoint = "/api/qobuz/album/{id}"
 	if err := c.json(ctx, mainURL, http.MethodGet, endpoint, "/api/qobuz/album/"+url.PathEscape(string(id)), nil, "", nil, &out); err != nil {
-		return Album{}, err
+		return Album{}, albumError(Qobuz, err)
 	}
 	if out.Album.Title == "" || len(out.Tracks) == 0 {
 		return Album{}, i18n.Error("site returned no album tracks", "站点未返回专辑曲目")
@@ -496,6 +540,7 @@ func (r tidalAlbumRaw) album() Album {
 		Date:       date,
 		Year:       year,
 		UPC:        r.UPC,
+		Copyright:  r.Copyright,
 		DiscCount:  r.NumberOfVolumes,
 		TrackCount: r.NumberOfTracks,
 		Hires:      hires,
@@ -534,13 +579,21 @@ func (r tidalTrackRaw) track(album Album, albumCopyright string) Track {
 }
 
 func (c *Client) SearchTidalAlbums(ctx context.Context, query string, offset int) (Albums, error) {
+	return c.SearchTidalAlbumsWithLimit(ctx, query, offset, 0)
+}
+
+func (c *Client) SearchTidalAlbumsWithLimit(ctx context.Context, query string, offset, limit int) (Albums, error) {
+	pageLimit := tidalAlbumSearchLimit
+	if limit > 0 {
+		pageLimit = min(max(limit, 1), 50)
+	}
 	var raw struct {
 		Items              []tidalAlbumRaw `json:"items"`
 		TotalNumberOfItems int             `json:"totalNumberOfItems"`
 	}
 	q := url.Values{
 		"query":  {query},
-		"limit":  {strconv.Itoa(tidalAlbumSearchLimit)},
+		"limit":  {strconv.Itoa(pageLimit)},
 		"offset": {strconv.Itoa(offset)},
 	}
 	if err := c.tidalAPI(ctx, "TIDAL /search/albums", "/search/albums", q, &raw); err != nil {
@@ -563,7 +616,7 @@ func (c *Client) TidalAlbum(ctx context.Context, id ID) (Album, error) {
 	var rawAlbum tidalAlbumRaw
 	albumPath := "/albums/" + url.PathEscape(string(id))
 	if err := c.tidalAPI(ctx, "TIDAL /albums/{id}", albumPath, nil, &rawAlbum); err != nil {
-		return Album{}, err
+		return Album{}, albumError(Tidal, err)
 	}
 	album := rawAlbum.album()
 	if album.ID == "" {
@@ -581,7 +634,7 @@ func (c *Client) TidalAlbum(ctx context.Context, id ID) (Album, error) {
 			"offset": {strconv.Itoa(offset)},
 		}
 		if err := c.tidalAPI(ctx, "TIDAL /albums/{id}/tracks", albumPath+"/tracks", q, &page); err != nil {
-			return Album{}, err
+			return Album{}, albumError(Tidal, err)
 		}
 		if len(page.Items) == 0 {
 			break
@@ -626,29 +679,200 @@ func (c *Client) TidalAlbum(ctx context.Context, id ID) (Album, error) {
 	return album, nil
 }
 
-func (c *Client) Top(ctx context.Context) ([]Track, error) {
+type TopRegion struct {
+	ISO  string `json:"iso"`
+	Name string `json:"name"`
+}
+
+type TopChartTab struct {
+	Key      string // "global", country name, or "p:qobuz"/"p:tidal"/"p:deezer"
+	ISO      string
+	Label    string
+	IsSource bool
+	Source   Source
+	Tracks   []Track
+}
+
+type TopCharts struct {
+	Regions   []TopRegion
+	MyRegion  string
+	ByRegion  map[string][]Track
+	BySource  map[Source][]Track
+	UpdatedAt int64
+}
+
+func localizedRegionName(iso, fallback string) string {
+	switch strings.ToLower(strings.TrimSpace(iso)) {
+	case "us":
+		return i18n.T("United States", "美国")
+	case "es":
+		return i18n.T("Spain", "西班牙")
+	case "mx":
+		return i18n.T("Mexico", "墨西哥")
+	case "fr":
+		return i18n.T("France", "法国")
+	case "co":
+		return i18n.T("Colombia", "哥伦比亚")
+	case "gb", "uk":
+		return i18n.T("United Kingdom", "英国")
+	case "de":
+		return i18n.T("Germany", "德国")
+	case "it":
+		return i18n.T("Italy", "意大利")
+	case "jp":
+		return i18n.T("Japan", "日本")
+	case "kr":
+		return i18n.T("South Korea", "韩国")
+	case "br":
+		return i18n.T("Brazil", "巴西")
+	case "ca":
+		return i18n.T("Canada", "加拿大")
+	case "au":
+		return i18n.T("Australia", "澳大利亚")
+	case "ar":
+		return i18n.T("Argentina", "阿根廷")
+	case "cl":
+		return i18n.T("Chile", "智利")
+	case "cn":
+		return i18n.T("China", "中国")
+	default:
+		if fallback != "" {
+			return fallback
+		}
+		return strings.ToUpper(strings.TrimSpace(iso))
+	}
+}
+
+func (tc TopCharts) Tabs() []TopChartTab {
+	var tabs []TopChartTab
+	if global := tc.ByRegion["global"]; len(global) > 0 || len(tc.Regions) > 0 {
+		tabs = append(tabs, TopChartTab{
+			Key:    "global",
+			Label:  i18n.T("Global", "全球"),
+			Tracks: global,
+		})
+	}
+	seenRegion := map[string]bool{"global": true}
+	for _, r := range tc.Regions {
+		if r.Name == "" || seenRegion[r.Name] {
+			continue
+		}
+		tracks := tc.ByRegion[r.Name]
+		if len(tracks) == 0 {
+			continue
+		}
+		seenRegion[r.Name] = true
+		tabs = append(tabs, TopChartTab{
+			Key:    r.Name,
+			ISO:    r.ISO,
+			Label:  localizedRegionName(r.ISO, r.Name),
+			Tracks: tracks,
+		})
+	}
+	for _, src := range []Source{Qobuz, Tidal, Deezer} {
+		if list := tc.BySource[src]; len(list) > 0 {
+			tabs = append(tabs, TopChartTab{
+				Key:      "p:" + string(src),
+				Label:    src.String(),
+				IsSource: true,
+				Source:   src,
+				Tracks:   list,
+			})
+		}
+	}
+	return tabs
+}
+
+func (tc TopCharts) DefaultTabIndex() int {
+	tabs := tc.Tabs()
+	if tc.MyRegion != "" {
+		for i, tab := range tabs {
+			if !tab.IsSource && tab.Key == tc.MyRegion {
+				return i
+			}
+		}
+	}
+	return 0
+}
+
+func normalizeTopTracks(raw []Track, fallbackSource Source) []Track {
+	if len(raw) == 0 {
+		return nil
+	}
+	tracks := make([]Track, 0, len(raw))
+	for _, track := range raw {
+		if track.ID == "" {
+			continue
+		}
+		src := track.Source
+		if src == "" {
+			src = SourceForURL(track.URL)
+		}
+		if src == "" {
+			src = fallbackSource
+		}
+		if src != Deezer && src != Qobuz && src != Tidal {
+			continue
+		}
+		track.setSource(src)
+		tracks = append(tracks, track)
+	}
+	return tracks
+}
+
+func (c *Client) TopCharts(ctx context.Context) (TopCharts, error) {
 	var out struct {
-		Tops  struct{ Global []Track }
-		Items []Track
+		Paises      []TopRegion        `json:"paises"`
+		TuPais      string             `json:"tuPais"`
+		Tops        map[string][]Track `json:"tops"`
+		Plataformas map[string][]Track `json:"plataformas"`
+		Items       []Track            `json:"items"`
+		UpdatedAt   int64              `json:"updated_at"`
 	}
 	for _, path := range []string{"/api/top/web", "/api/top"} {
 		if err := c.json(ctx, mainURL, http.MethodGet, path, path, nil, "", nil, &out); err != nil {
 			if path == "/api/top" || !mayFallback(ctx, err) {
-				return nil, err
+				return TopCharts{}, err
 			}
 			continue
 		}
 		break
 	}
-	var tracks []Track
-	for _, track := range append(out.Tops.Global, out.Items...) {
-		if track.ID == "" || (track.Source != Deezer && track.Source != Qobuz && track.Source != Tidal) {
+	charts := TopCharts{
+		Regions:   out.Paises,
+		MyRegion:  strings.TrimSpace(out.TuPais),
+		ByRegion:  make(map[string][]Track, len(out.Tops)+1),
+		BySource:  make(map[Source][]Track, len(out.Plataformas)),
+		UpdatedAt: out.UpdatedAt,
+	}
+	for key, list := range out.Tops {
+		if normalized := normalizeTopTracks(list, ""); len(normalized) > 0 {
+			charts.ByRegion[key] = normalized
+		}
+	}
+	if len(out.Items) > 0 {
+		if normalized := normalizeTopTracks(out.Items, ""); len(normalized) > 0 {
+			charts.ByRegion["global"] = append(charts.ByRegion["global"], normalized...)
+		}
+	}
+	for key, list := range out.Plataformas {
+		src := Source(strings.ToLower(strings.TrimSpace(key)))
+		if src != Deezer && src != Qobuz && src != Tidal {
 			continue
 		}
-		track.setSource(track.Source)
-		tracks = append(tracks, track)
+		if normalized := normalizeTopTracks(list, src); len(normalized) > 0 {
+			charts.BySource[src] = normalized
+		}
 	}
-	return tracks, nil
+	return charts, nil
+}
+
+func (c *Client) Top(ctx context.Context) ([]Track, error) {
+	charts, err := c.TopCharts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return charts.ByRegion["global"], nil
 }
 
 func SourceForURL(raw string) Source {

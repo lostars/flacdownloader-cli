@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"image"
 	"slices"
 	"strings"
 	"time"
@@ -12,19 +13,18 @@ import (
 	"flacdownloader/internal/config"
 	"flacdownloader/internal/download"
 	"flacdownloader/internal/i18n"
+	"flacdownloader/internal/metadata"
 	"flacdownloader/internal/site"
 )
 
 type page uint8
 
 const (
-	menu page = iota
-	query
+	query page = iota
 	tracks
 	albums
 	albumTracks
 	formats
-	loading
 	queuePage
 )
 
@@ -46,16 +46,33 @@ type Model struct {
 	albumMode                  bool
 	topMode                    bool
 	cursor, width, height      int
+	scrollOff                  int
 	theme                      theme
 	input                      textInput
+	queryPick                  bool
+	queryPickCursor            int
+	queryReturnPage            page
+	queryReturnCursor          int
+	queryReturnQueue           bool
+	searchHistory              []string
+	historyPos                 int
+	historyDraft               []rune
 	status, note               string
+	toastUntil                 time.Time
 	maintenance                bool
+	helpOpen                   bool
+	pendingG                   bool
+	filterActive               bool
+	filterInput                textInput
+	filterQuery                string
+	visualMode                 bool
+	visualAnchor               int
+	visualValue                bool
+	visualBase                 map[int]bool
 	tableScroll                tableScroll
 	catalogRev                 int
 	tableCache                 tableCache
 	bodyCache                  []string
-	bodyWidth                  int
-	bodyMinWidth               int
 
 	grantExpiry   time.Time
 	grantRejected bool
@@ -65,13 +82,20 @@ type Model struct {
 	savePending   bool
 	saveDirty     bool
 
-	requestID  int
-	cancel     context.CancelFunc
-	queryText  string
-	offset     int
-	more       bool
-	tracks       []site.Track
-	albums       []site.Album
+	requestID     int
+	loading       bool
+	cancel        context.CancelFunc
+	queryText     string
+	offset        int
+	more          bool
+	resultPageIdx int
+	trackPages    []resultPage[site.Track]
+	albumPages    []resultPage[site.Album]
+	topCharts     site.TopCharts
+	topTabs       []site.TopChartTab
+	topTabIdx     int
+	tracks        []site.Track
+	albums        []site.Album
 	album        site.Album
 	albumFormats []site.Format
 	selected     map[int]bool
@@ -79,8 +103,58 @@ type Model struct {
 	formats      []site.Format
 
 	covers   *download.CoverCache
+	cover    coverPreview
 	queue    downloadQueue
 	quitting bool
+}
+
+type resultPage[T any] struct {
+	items      []T
+	hasMore    bool
+	nextOffset int
+}
+
+const coverDebounceDelay = 150 * time.Millisecond
+
+type coverPreview struct {
+	url              string
+	loadingURL       string
+	debounceSeq      int
+	errURL           string
+	err              string
+	img              image.Image
+	pngData          []byte
+	nextID           uint8
+	kittyID          uint8
+	kittyURL         string
+	kittyCols        int
+	kittyRows        int
+	pendingKittyID   uint8
+	pendingKittyURL  string
+	pendingKittyCols int
+	pendingKittyRows int
+	halfLines        []string
+	halfCols         int
+	halfRows         int
+}
+
+type coverDebounce struct {
+	seq int
+	url string
+}
+
+type coverLoaded struct {
+	url     string
+	img     image.Image
+	pngData []byte
+	err     error
+}
+
+type coverUploaded struct {
+	url  string
+	id   uint8
+	cols int
+	rows int
 }
 
 func New(ctx context.Context, client *site.Client, cfg config.Config, paths config.Paths) *Model {
@@ -88,6 +162,7 @@ func New(ctx context.Context, client *site.Client, cfg config.Config, paths conf
 	expiry, _ := config.Expiry(cfg.FDSP)
 	return &Model{
 		ctx: ctx, client: client, cfg: cfg, paths: paths,
+		page: query, source: site.Qobuz, queryReturnPage: query,
 		width: 80, height: 24, theme: defaultTheme(), statusNow: now, grantExpiry: expiry,
 		covers: download.NewCoverCache(0, 0),
 	}
@@ -109,6 +184,12 @@ type configSaved struct {
 	err error
 }
 
+func (m *Model) showToast(text string) tea.Cmd {
+	m.note = text
+	m.toastUntil = time.Now().Add(2500 * time.Millisecond)
+	return nil
+}
+
 func (m *Model) Init() tea.Cmd {
 	maintenance := func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, 8*time.Second)
@@ -125,6 +206,7 @@ type loaded struct {
 	err        error
 	appendPage bool
 	tracks     []site.Track
+	topCharts  *site.TopCharts
 	albums     []site.Album
 	album      site.Album
 	formats    []site.Format
@@ -133,8 +215,23 @@ type loaded struct {
 	advance    int
 }
 
+func (m *Model) cancelLoad() {
+	if !m.loading {
+		return
+	}
+	if m.cancel != nil {
+		m.cancel()
+		m.cancel = nil
+	}
+	m.requestID++
+	m.loading = false
+}
+
 func (m *Model) load(prev page, operation func(context.Context) loaded) tea.Cmd {
-	m.page, m.previous, m.status = loading, prev, ""
+	if m.loading && m.cancel != nil {
+		m.cancel()
+	}
+	m.loading, m.previous, m.status = true, prev, ""
 	m.requestID++
 	id := m.requestID
 	ctx, cancel := context.WithCancel(m.ctx)
@@ -153,6 +250,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.statusPending = false
 		if msg.now.After(m.statusNow) {
 			m.statusNow = msg.now
+		}
+		if !m.toastUntil.IsZero() && !m.statusNow.Before(m.toastUntil) {
+			m.note = ""
+			m.toastUntil = time.Time{}
 		}
 		m.queue.sample(m.statusNow)
 		return m, m.statusClock()
@@ -184,11 +285,49 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		cmd = m.syncActiveCover(false)
 	case tea.BackgroundColorMsg:
 		m.theme = newTheme(msg.IsDark())
+		cmd = m.syncActiveCover(false)
+	case coverDebounce:
+		if msg.seq == m.cover.debounceSeq && msg.url != "" && m.activeCoverURL() == msg.url {
+			cmd = m.fetchCover(msg.url)
+		}
+	case coverLoaded:
+		if m.cover.loadingURL == msg.url {
+			m.cover.loadingURL = ""
+		}
+		if m.activeCoverURL() == msg.url {
+			if msg.err != nil {
+				m.cover.errURL = msg.url
+				m.cover.err = msg.err.Error()
+			} else if msg.img != nil {
+				m.cover.errURL = ""
+				m.cover.err = ""
+				m.cover.url = msg.url
+				m.cover.img = msg.img
+				m.cover.pngData = msg.pngData
+				m.cover.halfLines = nil
+				m.cover.halfCols, m.cover.halfRows = 0, 0
+				cmd = m.syncCoverRender()
+			}
+		}
+	case coverUploaded:
+		if m.activeCoverURL() == msg.url && m.cover.pendingKittyID == msg.id && m.cover.pendingKittyURL == msg.url && m.cover.img != nil {
+			m.cover.pendingKittyID, m.cover.pendingKittyURL, m.cover.pendingKittyCols, m.cover.pendingKittyRows = 0, "", 0, 0
+			m.cover.kittyID, m.cover.kittyURL, m.cover.kittyCols, m.cover.kittyRows = msg.id, msg.url, msg.cols, msg.rows
+		}
 	case tea.PasteMsg:
-		if m.inputPage() {
+		prevCover := m.activeCoverURL()
+		if m.filterActive {
+			m.insertInto(&m.filterInput, msg.Content)
+			m.syncFilter()
+		} else if m.inputPage() && !m.queryPick {
 			m.insert(msg.Content)
+			m.resetHistoryBrowse()
+		}
+		if m.activeCoverURL() != prevCover {
+			cmd = m.syncActiveCover(true)
 		}
 	case loaded:
 		cmd = m.finishLoad(msg)
@@ -208,7 +347,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.tableScroll.pending = false
 		m.tableScroll.frame++
 	case tea.KeyPressMsg:
+		prevCover := m.activeCoverURL()
 		cmd = m.key(msg)
+		if m.activeCoverURL() != prevCover {
+			cmd = tea.Batch(cmd, m.syncActiveCover(true))
+		}
 	}
 	return m, tea.Batch(cmd, m.animateTable(), m.statusClock())
 }
@@ -225,6 +368,10 @@ func (m *Model) inputPage() bool {
 }
 
 func (m *Model) insert(value string) {
+	m.insertInto(&m.input, value)
+}
+
+func (m *Model) insertInto(input *textInput, value string) {
 	value = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			if r == '\n' || r == '\r' || r == '\t' {
@@ -234,7 +381,6 @@ func (m *Model) insert(value string) {
 		}
 		return r
 	}, value)
-	input := &m.input
 	text := []rune(value)
 	if n := 4096 - len(input.value); n < len(text) {
 		text = text[:max(n, 0)]
@@ -243,11 +389,8 @@ func (m *Model) insert(value string) {
 	input.at += len(text)
 }
 
-func (m *Model) edit(key tea.KeyPressMsg) tea.Cmd {
-	input := &m.input
+func (m *Model) editInput(input *textInput, key tea.KeyPressMsg) bool {
 	switch key.String() {
-	case "enter":
-		return m.submit(strings.TrimSpace(string(input.value)))
 	case "left":
 		input.at = max(0, input.at-1)
 	case "right":
@@ -269,14 +412,373 @@ func (m *Model) edit(key tea.KeyPressMsg) tea.Cmd {
 			input.value = slices.Delete(input.value, input.at, input.at+1)
 		}
 	default:
-		m.insert(key.Key().Text)
+		if text := key.Key().Text; text != "" {
+			m.insertInto(input, text)
+			return true
+		}
+		return false
+	}
+	return true
+}
+
+func (m *Model) resetHistoryBrowse() {
+	m.historyPos = 0
+	m.historyDraft = nil
+}
+
+func (m *Model) recordSearchHistory(q string) {
+	q = strings.TrimSpace(q)
+	if q == "" {
+		return
+	}
+	filtered := make([]string, 0, min(len(m.searchHistory)+1, maxSearchHistory))
+	filtered = append(filtered, q)
+	for _, item := range m.searchHistory {
+		if item == q {
+			continue
+		}
+		if len(filtered) >= maxSearchHistory {
+			break
+		}
+		filtered = append(filtered, item)
+	}
+	m.searchHistory = filtered
+	m.resetHistoryBrowse()
+}
+
+func (m *Model) historyDown() {
+	if len(m.searchHistory) == 0 {
+		return
+	}
+	if m.historyPos == 0 {
+		m.historyDraft = slices.Clone(m.input.value)
+		if len(m.searchHistory) > 1 && strings.TrimSpace(string(m.input.value)) == m.searchHistory[0] {
+			m.historyPos = 2
+		} else {
+			m.historyPos = 1
+		}
+	} else if m.historyPos < len(m.searchHistory) {
+		m.historyPos++
+	} else {
+		draft := slices.Clone(m.historyDraft)
+		m.input = textInput{value: draft, at: len(draft)}
+		m.resetHistoryBrowse()
+		return
+	}
+	runes := []rune(m.searchHistory[m.historyPos-1])
+	m.input = textInput{value: runes, at: len(runes)}
+}
+
+func (m *Model) historyUp() {
+	if len(m.searchHistory) == 0 {
+		return
+	}
+	if m.historyPos == 0 {
+		m.historyDraft = slices.Clone(m.input.value)
+		m.historyPos = len(m.searchHistory)
+	} else if m.historyPos > 1 {
+		m.historyPos--
+	} else {
+		draft := slices.Clone(m.historyDraft)
+		m.input = textInput{value: draft, at: len(draft)}
+		m.resetHistoryBrowse()
+		return
+	}
+	runes := []rune(m.searchHistory[m.historyPos-1])
+	m.input = textInput{value: runes, at: len(runes)}
+}
+
+func (m *Model) checkSourceStatus(source site.Source) tea.Cmd {
+	if source == "" || source == site.Deezer || m.client == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, 8*time.Second)
+		defer cancel()
+		status, _ := m.client.Status(ctx, source)
+		return sourceStatus{source, status}
+	}
+}
+
+func (m *Model) applySearchTarget(idx int) tea.Cmd {
+	if idx < 0 || idx >= len(searchTargets) {
+		return nil
+	}
+	t := searchTargets[idx]
+	m.source = t.source
+	m.albumMode = t.albumMode
+	m.topMode = false
+	m.queryPick = false
+	m.note, m.status = "", ""
+	return m.checkSourceStatus(t.source)
+}
+
+func (m *Model) isHomeQuery() bool {
+	return m.page == query && !m.queryReturnQueue && m.queryReturnPage == query
+}
+
+func (m *Model) openTopCharts() tea.Cmd {
+	m.queryPick = false
+	m.resetHistoryBrowse()
+	m.albumMode, m.topMode, m.more, m.resultPageIdx = false, true, false, 0
+	m.trackPages = nil
+	m.note, m.status = "", ""
+	return m.load(m.page, func(ctx context.Context) loaded {
+		charts, err := m.client.TopCharts(ctx)
+		return loaded{dest: tracks, topCharts: &charts, err: err}
+	})
+}
+
+func (m *Model) switchTopTab(idx int) tea.Cmd {
+	if !m.topMode || len(m.topTabs) == 0 {
+		return nil
+	}
+	n := len(m.topTabs)
+	idx = ((idx % n) + n) % n
+	m.topTabIdx = idx
+	m.tracks = m.topTabs[idx].Tracks
+	m.cursor = 0
+	m.scrollOff = 0
+	m.clearFilter()
+	m.status = ""
+	m.catalogRev++
+	return m.syncActiveCover(false)
+}
+
+func (m *Model) edit(key tea.KeyPressMsg) tea.Cmd {
+	k := key.String()
+	if m.queryPick {
+		maxIdx := len(searchTargets) // last row is Top Charts
+		switch k {
+		case "up", "k":
+			m.queryPickCursor = max(0, m.queryPickCursor-1)
+		case "down", "j":
+			m.queryPickCursor = min(maxIdx, m.queryPickCursor+1)
+		case "1", "2", "3", "4", "5":
+			return m.applySearchTarget(int(k[0] - '1'))
+		case "6":
+			return m.openTopCharts()
+		case "enter", "l", "right":
+			if m.queryPickCursor == len(searchTargets) {
+				return m.openTopCharts()
+			}
+			return m.applySearchTarget(m.queryPickCursor)
+		case "h", "left", "ctrl+s", "ctrl+p":
+			m.queryPick = false
+		}
+		return nil
+	}
+	switch k {
+	case "enter":
+		return m.submit(strings.TrimSpace(string(m.input.value)))
+	case "ctrl+t":
+		return m.openTopCharts()
+	case "ctrl+s", "ctrl+p":
+		m.queryPick = true
+		m.queryPickCursor = m.currentSearchTargetIndex()
+		return nil
+	case "up":
+		m.historyUp()
+		return nil
+	case "down":
+		m.historyDown()
+		return nil
+	}
+	if m.editInput(&m.input, key) {
+		m.resetHistoryBrowse()
 	}
 	return nil
 }
 
+func (m *Model) canFilter(p page) bool {
+	return p == tracks || p == albums || p == albumTracks || p == queuePage
+}
+
+func (m *Model) clearFilter() {
+	m.filterActive = false
+	m.filterInput = textInput{}
+	m.filterQuery = ""
+	m.clampCursor(m.displayPage())
+}
+
+func (m *Model) syncFilter() {
+	m.filterQuery = strings.ToLower(strings.TrimSpace(string(m.filterInput.value)))
+	m.clampCursor(m.displayPage())
+}
+
+func (m *Model) clampCursor(p page) {
+	if p == queuePage {
+		n := m.visibleCount(queuePage)
+		if n == 0 {
+			m.queue.cursor, m.queue.scrollOff = 0, 0
+		} else {
+			m.queue.cursor = min(max(0, m.queue.cursor), n-1)
+		}
+		return
+	}
+	n := m.visibleCount(p)
+	if n == 0 {
+		m.cursor, m.scrollOff = 0, 0
+	} else {
+		m.cursor = min(max(0, m.cursor), n-1)
+	}
+}
+
+func matchesFilter(q string, fields ...string) bool {
+	for _, f := range fields {
+		if f != "" && strings.Contains(strings.ToLower(f), q) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Model) visibleIndices(p page) []int {
+	q := m.filterQuery
+	if q == "" || !m.canFilter(p) {
+		return nil
+	}
+	var out []int
+	switch p {
+	case tracks:
+		for i, t := range m.tracks {
+			if matchesFilter(q, t.Title, t.Artist, t.Album, t.Version, t.Source.String()) {
+				out = append(out, i)
+			}
+		}
+	case albums:
+		for i, a := range m.albums {
+			if matchesFilter(q, a.Title, a.Version, a.Artist, a.Label, a.Genre, releaseYear(a)) {
+				out = append(out, i)
+			}
+		}
+	case albumTracks:
+		for i, t := range m.album.Tracks {
+			if matchesFilter(q, t.Title, t.Artist, t.Version) {
+				out = append(out, i)
+			}
+		}
+	case queuePage:
+		for i, j := range m.queue.items {
+			if matchesFilter(q, j.title, j.label()) {
+				out = append(out, i)
+			}
+		}
+	}
+	return out
+}
+
+func (m *Model) visibleCount(p page) int {
+	if indices := m.visibleIndices(p); indices != nil {
+		return len(indices)
+	}
+	switch p {
+	case tracks:
+		return len(m.tracks)
+	case albums:
+		return len(m.albums)
+	case albumTracks:
+		return len(m.album.Tracks)
+	case formats:
+		return len(m.formats)
+	case queuePage:
+		return len(m.queue.items)
+	default:
+		return 0
+	}
+}
+
+func (m *Model) realIndex(p page, visIdx int) int {
+	if visIdx < 0 {
+		return -1
+	}
+	if indices := m.visibleIndices(p); indices != nil {
+		if visIdx >= len(indices) {
+			return -1
+		}
+		return indices[visIdx]
+	}
+	if visIdx >= m.visibleCount(p) {
+		return -1
+	}
+	return visIdx
+}
+
+func (m *Model) exitVisual(commit bool) {
+	if !m.visualMode {
+		return
+	}
+	if !commit && m.visualBase != nil {
+		m.selected = m.visualBase
+		m.catalogRev++
+	}
+	m.visualMode = false
+	m.visualBase = nil
+}
+
+func (m *Model) applyVisualRange() {
+	if !m.visualMode {
+		return
+	}
+	next := make(map[int]bool, len(m.visualBase)+4)
+	for k, v := range m.visualBase {
+		if v {
+			next[k] = true
+		}
+	}
+	lo, hi := min(m.visualAnchor, m.cursor), max(m.visualAnchor, m.cursor)
+	for pos := lo; pos <= hi; pos++ {
+		if real := m.realIndex(albumTracks, pos); real >= 0 {
+			if m.visualValue {
+				next[real] = true
+			} else {
+				delete(next, real)
+			}
+		}
+	}
+	m.selected = next
+	m.catalogRev++
+}
+
+func (m *Model) openGlobalSearch() tea.Cmd {
+	fromQueue := m.queue.open
+	fromPage := m.page
+	fromCursor := m.cursor
+	m.cancelLoad()
+	m.exitVisual(false)
+	m.clearFilter()
+	m.queue.open = false
+	m.queryPick = false
+	m.resetHistoryBrowse()
+	m.status, m.note = "", ""
+
+	m.queryReturnPage = fromPage
+	m.queryReturnCursor = fromCursor
+	m.queryReturnQueue = fromQueue
+
+	var statusCmd tea.Cmd
+	if m.source == "" {
+		statusCmd = m.applySearchTarget(0)
+	}
+
+	if !fromQueue && !m.topMode && (fromPage == tracks || fromPage == albums || fromPage == albumTracks) && m.queryText != "" {
+		runes := []rune(m.queryText)
+		m.input = textInput{value: runes, at: len(runes)}
+	} else {
+		m.input = textInput{}
+	}
+	m.page = query
+	return statusCmd
+}
+
 func (m *Model) submit(value string) tea.Cmd {
 	if m.displayPage() == query && value != "" {
-		m.queryText, m.offset, m.more = value, 0, false
+		m.recordSearchHistory(value)
+		m.queryPick = false
+		m.topMode = false
+		m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
+		m.queryText, m.offset, m.more, m.resultPageIdx = value, 0, false, 0
+		m.trackPages, m.albumPages = nil, nil
 		m.tracks, m.albums = nil, nil
 		m.catalogRev++
 		return m.search(false)
@@ -324,10 +826,37 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
-	switch key.String() {
-	case "ctrl+c":
+	k := key.String()
+	if k == "ctrl+c" {
 		return m.quit()
+	}
+	if m.helpOpen {
+		if k == "?" || k == "esc" || k == "q" {
+			m.helpOpen = false
+		}
+		return nil
+	}
+	if m.filterActive {
+		switch k {
+		case "esc":
+			m.clearFilter()
+		case "enter":
+			m.filterActive = false
+		default:
+			if m.editInput(&m.filterInput, key) {
+				m.syncFilter()
+			}
+		}
+		return nil
+	}
+	if k != "g" {
+		m.pendingG = false
+	}
+	switch k {
 	case "tab":
+		m.exitVisual(false)
+		m.clearFilter()
+		m.queryPick = false
 		m.queue.open = !m.queue.open
 		m.queue.confirming = false
 		return nil
@@ -335,9 +864,27 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 		if m.queue.open {
 			if m.queue.confirming {
 				m.queue.confirming = false
+			} else if m.filterQuery != "" {
+				m.clearFilter()
 			} else {
 				m.queue.open = false
 			}
+			return nil
+		}
+		if m.page == query && m.queryPick {
+			m.queryPick = false
+			return nil
+		}
+		if m.visualMode {
+			m.exitVisual(false)
+			return nil
+		}
+		if m.filterQuery != "" {
+			m.clearFilter()
+			return nil
+		}
+		if m.loading {
+			m.cancelLoad()
 			return nil
 		}
 		return m.back()
@@ -345,52 +892,189 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 	if m.inputPage() {
 		return m.edit(key)
 	}
-	if key.String() == "q" {
+	switch k {
+	case "?":
+		m.helpOpen = true
+		return nil
+	case "q":
 		return m.quit()
+	case "w":
+		if !m.queue.confirming {
+			m.exitVisual(false)
+			m.clearFilter()
+			m.queue.open = !m.queue.open
+			return nil
+		}
+	case "s":
+		if !m.queue.confirming {
+			return m.openGlobalSearch()
+		}
 	}
 	if m.queue.open {
 		return m.queueKey(key)
 	}
-	switch key.String() {
+	halfPage := max(1, (m.height-4)/2)
+	count := m.itemCount()
+	moveCursor := func(next int) {
+		if count <= 0 {
+			m.cursor = 0
+			return
+		}
+		m.cursor = min(max(0, next), count-1)
+		if m.visualMode {
+			m.applyVisualRange()
+		}
+	}
+	switch k {
+	case "g":
+		if m.pendingG {
+			m.pendingG = false
+			moveCursor(0)
+		} else {
+			m.pendingG = true
+		}
+		return nil
+	case "G":
+		moveCursor(count - 1)
 	case "up", "k":
-		m.cursor = max(0, m.cursor-1)
+		moveCursor(m.cursor - 1)
 	case "down", "j":
-		m.cursor = min(max(0, m.itemCount()-1), m.cursor+1)
-	case "left":
-		m.tableScroll.pan = max(0, m.tableScroll.pan-4)
-	case "right":
-		m.tableScroll.pan = min(m.tableScroll.pan+4, m.catalogTable().maxPan(m.contentWidth()))
+		moveCursor(m.cursor + 1)
+	case "ctrl+u":
+		moveCursor(m.cursor - halfPage)
+	case "ctrl+d":
+		moveCursor(m.cursor + halfPage)
 	case "pgup":
-		m.cursor = max(0, m.cursor-max(1, m.height-8))
+		moveCursor(m.cursor - max(1, m.height-8))
 	case "pgdown":
-		m.cursor = min(max(0, m.itemCount()-1), m.cursor+max(1, m.height-8))
+		moveCursor(m.cursor + max(1, m.height-8))
 	case "home":
-		m.cursor = 0
+		moveCursor(0)
 	case "end":
-		m.cursor = max(0, m.itemCount()-1)
-	case "enter":
+		moveCursor(count - 1)
+	case "H":
+		m.tableScroll.pan = max(0, m.tableScroll.pan-4)
+	case "L":
+		m.tableScroll.pan = min(m.tableScroll.pan+4, m.catalogTable().maxPan(m.layout().leftWidth))
+	case "h", "left":
+		if m.visualMode {
+			m.exitVisual(false)
+			return nil
+		}
+		return m.back()
+	case "l", "right", "enter":
+		if m.visualMode {
+			m.exitVisual(true)
+			return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", len(m.selected), len(m.album.Tracks)))
+		}
 		return m.enter()
-	case "n":
-		if m.more && (m.page == tracks || m.page == albums) {
-			return m.search(true)
+	case "/":
+		if m.canFilter(m.page) && !m.visualMode {
+			m.filterActive = true
+			runes := []rune(m.filterQuery)
+			m.filterInput = textInput{value: runes, at: len(runes)}
+		}
+	case "n", "]":
+		if m.page == tracks && m.topMode {
+			return m.switchTopTab(m.topTabIdx + 1)
+		}
+		if (m.page == tracks || m.page == albums) && !m.topMode {
+			return m.nextPage()
+		}
+	case "p", "[":
+		if m.page == tracks && m.topMode {
+			return m.switchTopTab(m.topTabIdx - 1)
+		}
+		if (m.page == tracks || m.page == albums) && !m.topMode {
+			return m.prevPage()
+		}
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+		if m.page == tracks && m.topMode {
+			if idx := int(k[0] - '1'); idx < len(m.topTabs) {
+				return m.switchTopTab(idx)
+			}
 		}
 	case "space":
-		if m.page == albumTracks && m.cursor < len(m.album.Tracks) {
-			m.selected[m.cursor] = !m.selected[m.cursor]
-			m.status = ""
-			m.catalogRev++
+		if m.page == albumTracks {
+			if m.visualMode {
+				m.exitVisual(true)
+				return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", len(m.selected), len(m.album.Tracks)))
+			}
+			if real := m.realIndex(albumTracks, m.cursor); real >= 0 {
+				if m.selected[real] {
+					delete(m.selected, real)
+				} else {
+					m.selected[real] = true
+				}
+				m.status = ""
+				m.catalogRev++
+				if m.cursor+1 < count {
+					m.cursor++
+				}
+			}
+		}
+	case "v":
+		if m.page == albumTracks {
+			if m.visualMode {
+				m.exitVisual(true)
+				return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", len(m.selected), len(m.album.Tracks)))
+			}
+			if real := m.realIndex(albumTracks, m.cursor); real >= 0 {
+				base := make(map[int]bool, len(m.selected))
+				for idx, sel := range m.selected {
+					if sel {
+						base[idx] = true
+					}
+				}
+				m.visualBase = base
+				m.visualMode = true
+				m.visualAnchor = m.cursor
+				m.visualValue = !m.selected[real]
+				m.applyVisualRange()
+			}
 		}
 	case "a":
-		if m.page == albumTracks {
-			any := len(m.album.Tracks) != 0
-			for i := range m.album.Tracks {
-				any = any && m.selected[i]
+		if m.page == albumTracks && !m.visualMode {
+			vis := m.visibleIndices(albumTracks)
+			total := len(m.album.Tracks)
+			if vis != nil {
+				total = len(vis)
 			}
-			for i := range m.album.Tracks {
-				m.selected[i] = !any
+			allSelected := total > 0
+			for pos := range total {
+				idx := pos
+				if vis != nil {
+					idx = vis[pos]
+				}
+				if !m.selected[idx] {
+					allSelected = false
+					break
+				}
+			}
+			for pos := range total {
+				idx := pos
+				if vis != nil {
+					idx = vis[pos]
+				}
+				if allSelected {
+					delete(m.selected, idx)
+				} else {
+					m.selected[idx] = true
+				}
 			}
 			m.status = ""
 			m.catalogRev++
+			if allSelected {
+				return m.showToast(i18n.T("Cleared selection", "已取消全选"))
+			}
+			return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", len(m.selected), len(m.album.Tracks)))
+		}
+	case "u":
+		if m.page == albumTracks && !m.visualMode {
+			clear(m.selected)
+			m.status = ""
+			m.catalogRev++
+			return m.showToast(i18n.T("Cleared selection", "已清空选择"))
 		}
 	}
 	return nil
@@ -398,42 +1082,20 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 
 func (m *Model) enter() tea.Cmd {
 	switch m.page {
-	case menu:
-		m.note, m.status = "", ""
-		switch m.cursor {
-		case 0, 1, 2, 3, 4:
-			m.source = []site.Source{site.Qobuz, site.Tidal, site.Deezer, site.Qobuz, site.Tidal}[m.cursor]
-			m.albumMode, m.topMode = m.cursor == 3 || m.cursor == 4, false
-			m.page, m.input = query, textInput{}
-			source := m.source
-			if source != site.Deezer {
-				return func() tea.Msg {
-					ctx, cancel := context.WithTimeout(m.ctx, 8*time.Second)
-					defer cancel()
-					status, _ := m.client.Status(ctx, source)
-					return sourceStatus{source, status}
-				}
-			}
-		case 5:
-			m.albumMode, m.topMode, m.more = false, true, false
-			return m.load(menu, func(ctx context.Context) loaded {
-				results, err := m.client.Top(ctx)
-				return loaded{dest: tracks, tracks: results, err: err}
-			})
-		}
 	case tracks:
-		if m.cursor < len(m.tracks) {
-			t := m.tracks[m.cursor]
+		if real := m.realIndex(tracks, m.cursor); real >= 0 {
+			t := m.tracks[real]
 			return m.selectTrack(t, m.topMode)
 		}
 	case albums:
-		if m.cursor < len(m.albums) {
-			item := m.albums[m.cursor]
+		if real := m.realIndex(albums, m.cursor); real >= 0 {
+			item := m.albums[real]
 			source := item.Source
 			if source == "" {
 				source = m.source
 			}
 			id := item.ID
+			m.clearFilter()
 			return m.load(albums, func(ctx context.Context) loaded {
 				album, opts, err := m.fetchAlbum(ctx, source, id)
 				return loaded{dest: albumTracks, album: album, formats: opts, err: err}
@@ -451,6 +1113,7 @@ func (m *Model) enter() tea.Cmd {
 			return nil
 		}
 		m.formatBack, m.formatCursor = albumTracks, m.cursor
+		m.clearFilter()
 		if m.album.Source == site.Tidal {
 			sample := m.candidates[0]
 			hasLossless := false
@@ -496,32 +1159,50 @@ func (m *Model) enter() tea.Cmd {
 }
 
 func (m *Model) back() tea.Cmd {
+	m.cancelLoad()
 	m.status, m.note = "", ""
+	m.exitVisual(false)
+	m.clearFilter()
+	m.scrollOff = 0
 	switch m.page {
-	case menu:
-		return m.quit()
 	case query:
-		m.page, m.cursor = menu, 0
-	case loading:
-		m.cancel()
-		m.requestID++
-		m.page = m.previous
+		m.queryPick = false
+		m.resetHistoryBrowse()
+		if m.queryReturnQueue {
+			m.page = m.queryReturnPage
+			m.cursor = m.queryReturnCursor
+			m.queue.open = true
+			m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
+			return nil
+		}
+		if m.queryReturnPage != query {
+			m.page = m.queryReturnPage
+			m.cursor = m.queryReturnCursor
+			m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
+			return nil
+		}
+		if len(m.input.value) > 0 {
+			m.input = textInput{}
+			return nil
+		}
+		return m.quit()
 	case tracks:
 		m.cursor = 0
-		if m.topMode {
-			m.page = menu
-		} else {
-			m.page = query
-		}
+		m.topMode = false
+		m.page = query
+		m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
 	case albums:
 		m.page, m.cursor = query, 0
+		m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
 	case albumTracks:
 		if len(m.albums) == 0 {
 			m.page = query
+			m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
 		} else {
 			m.page = albums
 		}
 		m.cursor = 0
+		return nil
 	case formats:
 		m.page, m.cursor = m.formatBack, m.formatCursor
 	}
@@ -530,16 +1211,8 @@ func (m *Model) back() tea.Cmd {
 
 func (m *Model) itemCount() int {
 	switch m.page {
-	case menu:
-		return len(menuEntries())
-	case tracks:
-		return len(m.tracks)
-	case albums:
-		return len(m.albums)
-	case albumTracks:
-		return len(m.album.Tracks)
-	case formats:
-		return len(m.formats)
+	case tracks, albums, albumTracks, formats:
+		return m.visibleCount(m.page)
 	default:
 		return 1
 	}
@@ -579,8 +1252,101 @@ func (m *Model) fetchAlbum(ctx context.Context, source site.Source, id site.ID) 
 	return album, album.Formats(), nil
 }
 
+func (m *Model) desiredPageSize() int {
+	l := m.layout()
+	overhead := 4 // header (1) + footer (2) + table header (1)
+	if !l.compact {
+		overhead += 2 // top and bottom breathing room
+	}
+	return min(max(l.height-overhead, 10), 50)
+}
+
+func (m *Model) hasNextPage() bool {
+	if m.topMode {
+		return false
+	}
+	switch m.page {
+	case tracks:
+		if len(m.trackPages) == 0 {
+			return m.more
+		}
+		if m.resultPageIdx+1 < len(m.trackPages) {
+			return true
+		}
+		return m.trackPages[len(m.trackPages)-1].hasMore
+	case albums:
+		if len(m.albumPages) == 0 {
+			return m.more
+		}
+		if m.resultPageIdx+1 < len(m.albumPages) {
+			return true
+		}
+		return m.albumPages[len(m.albumPages)-1].hasMore
+	default:
+		return false
+	}
+}
+
+func (m *Model) hasPrevPage() bool {
+	return !m.topMode && (m.page == tracks || m.page == albums) && m.resultPageIdx > 0
+}
+
+func (m *Model) isPaginated(active page) bool {
+	if m.topMode || (active != tracks && active != albums) {
+		return false
+	}
+	if active == tracks {
+		return len(m.trackPages) > 1 || m.hasNextPage()
+	}
+	return len(m.albumPages) > 1 || m.hasNextPage()
+}
+
+func (m *Model) switchResultPage(idx int) tea.Cmd {
+	m.cancelLoad()
+	m.resultPageIdx = idx
+	m.cursor = 0
+	m.scrollOff = 0
+	m.clearFilter()
+	m.status = ""
+	if m.page == tracks && idx >= 0 && idx < len(m.trackPages) {
+		m.tracks = m.trackPages[idx].items
+	} else if m.page == albums && idx >= 0 && idx < len(m.albumPages) {
+		m.albums = m.albumPages[idx].items
+	}
+	m.more = m.hasNextPage()
+	m.catalogRev++
+	return m.syncActiveCover(false)
+}
+
+func (m *Model) prevPage() tea.Cmd {
+	if !m.hasPrevPage() {
+		return nil
+	}
+	return m.switchResultPage(m.resultPageIdx - 1)
+}
+
+func (m *Model) nextPage() tea.Cmd {
+	switch m.page {
+	case tracks:
+		if m.resultPageIdx+1 < len(m.trackPages) {
+			return m.switchResultPage(m.resultPageIdx + 1)
+		}
+	case albums:
+		if m.resultPageIdx+1 < len(m.albumPages) {
+			return m.switchResultPage(m.resultPageIdx + 1)
+		}
+	default:
+		return nil
+	}
+	if !m.hasNextPage() {
+		return nil
+	}
+	return m.search(true)
+}
+
 func (m *Model) search(appendPage bool) tea.Cmd {
 	q, offset, source, albumsOnly := m.queryText, m.offset, m.source, m.albumMode
+	limit := m.desiredPageSize()
 	previous := m.page
 	return m.load(previous, func(ctx context.Context) loaded {
 		if albumsOnly {
@@ -605,7 +1371,7 @@ func (m *Model) search(appendPage bool) tea.Cmd {
 			var result site.Albums
 			var err error
 			if source == site.Tidal {
-				result, err = m.client.SearchTidalAlbums(ctx, q, offset)
+				result, err = m.client.SearchTidalAlbumsWithLimit(ctx, q, offset, limit)
 			} else {
 				result, err = m.client.SearchAlbums(ctx, q, offset)
 			}
@@ -620,7 +1386,7 @@ func (m *Model) search(appendPage bool) tea.Cmd {
 			t, err := m.client.Resolve(ctx, source, q)
 			return loaded{err: err, resolved: &t}
 		}
-		result, err := m.client.Search(ctx, source, q, offset)
+		result, err := m.client.SearchWithLimit(ctx, source, q, offset, limit)
 		return loaded{dest: tracks, tracks: result.Tracks, err: err, more: result.HasMore, advance: len(result.Tracks), appendPage: appendPage}
 	})
 }
@@ -641,40 +1407,105 @@ func (m *Model) selectTrack(t site.Track, resolve bool) tea.Cmd {
 }
 
 func (m *Model) finishLoad(msg loaded) tea.Cmd {
-	if msg.id != m.requestID || m.page != loading {
+	if msg.id != m.requestID || !m.loading {
 		return nil
 	}
+	m.loading = false
+	m.cancel = nil
 	if msg.err != nil {
-		m.page, m.status = m.previous, msg.err.Error()
+		m.status = msg.err.Error()
 		return nil
 	}
 	if msg.resolved != nil {
-		m.page = m.previous
 		return m.selectTrack(*msg.resolved, false)
 	}
 	m.page = msg.dest
-	if !msg.appendPage {
-		m.cursor = 0
-	}
+	m.cursor = 0
+	m.scrollOff = 0
+	m.clearFilter()
+	m.exitVisual(false)
 	switch msg.dest {
 	case tracks:
+		if msg.topCharts != nil {
+			m.topMode = true
+			m.topCharts = *msg.topCharts
+			m.topTabs = m.topCharts.Tabs()
+			m.topTabIdx = m.topCharts.DefaultTabIndex()
+			if m.topTabIdx >= 0 && m.topTabIdx < len(m.topTabs) {
+				m.tracks = m.topTabs[m.topTabIdx].Tracks
+			} else {
+				m.tracks = nil
+			}
+			m.trackPages = nil
+			m.resultPageIdx = 0
+			m.offset = 0
+			m.more = false
+			m.catalogRev++
+			return m.syncActiveCover(false)
+		}
 		if msg.appendPage {
-			m.tracks = append(m.tracks, msg.tracks...)
+			if len(msg.tracks) == 0 {
+				if n := len(m.trackPages); n > 0 {
+					m.trackPages[n-1].hasMore = false
+				}
+				m.more = false
+				return m.showToast(i18n.T("No more results", "没有更多结果了"))
+			}
+			m.offset += msg.advance
+			hasMore := msg.more && msg.advance != 0
+			m.trackPages = append(m.trackPages, resultPage[site.Track]{
+				items:      msg.tracks,
+				hasMore:    hasMore,
+				nextOffset: m.offset,
+			})
+			m.resultPageIdx = len(m.trackPages) - 1
+			m.tracks = msg.tracks
 		} else {
+			m.offset = msg.advance
+			hasMore := msg.more && msg.advance != 0
+			m.trackPages = []resultPage[site.Track]{{
+				items:      msg.tracks,
+				hasMore:    hasMore,
+				nextOffset: m.offset,
+			}}
+			m.resultPageIdx = 0
 			m.tracks = msg.tracks
 		}
-		m.offset += msg.advance
-		m.more = msg.more && msg.advance != 0
+		m.more = m.hasNextPage()
 		m.catalogRev++
+		return m.syncActiveCover(false)
 	case albums:
 		if msg.appendPage {
-			m.albums = append(m.albums, msg.albums...)
+			if len(msg.albums) == 0 {
+				if n := len(m.albumPages); n > 0 {
+					m.albumPages[n-1].hasMore = false
+				}
+				m.more = false
+				return m.showToast(i18n.T("No more results", "没有更多结果了"))
+			}
+			m.offset += msg.advance
+			hasMore := msg.more && msg.advance != 0
+			m.albumPages = append(m.albumPages, resultPage[site.Album]{
+				items:      msg.albums,
+				hasMore:    hasMore,
+				nextOffset: m.offset,
+			})
+			m.resultPageIdx = len(m.albumPages) - 1
+			m.albums = msg.albums
 		} else {
+			m.offset = msg.advance
+			hasMore := msg.more && msg.advance != 0
+			m.albumPages = []resultPage[site.Album]{{
+				items:      msg.albums,
+				hasMore:    hasMore,
+				nextOffset: m.offset,
+			}}
+			m.resultPageIdx = 0
 			m.albums = msg.albums
 		}
-		m.offset += msg.advance
-		m.more = msg.more && msg.advance != 0
+		m.more = m.hasNextPage()
 		m.catalogRev++
+		return m.syncActiveCover(false)
 	case albumTracks:
 		m.album = msg.album
 		m.albumFormats = msg.formats
@@ -683,10 +1514,216 @@ func (m *Model) finishLoad(msg loaded) tea.Cmd {
 			m.selected[i] = true
 		}
 		m.catalogRev++
+		return m.syncActiveCover(false)
 	case formats:
 		m.candidates, m.formats = msg.tracks, msg.formats
 	}
 	return nil
+}
+
+func (m *Model) activeCoverURL() string {
+	switch m.displayPage() {
+	case albumTracks:
+		return strings.TrimSpace(m.album.Cover)
+	case albums:
+		if real := m.realIndex(albums, m.cursor); real >= 0 && real < len(m.albums) {
+			return strings.TrimSpace(m.albums[real].Cover)
+		}
+	case tracks:
+		if real := m.realIndex(tracks, m.cursor); real >= 0 && real < len(m.tracks) {
+			return strings.TrimSpace(m.tracks[real].Cover)
+		}
+	}
+	return ""
+}
+
+func (m *Model) hasCachedPreviewCover(coverURL string) bool {
+	if m.covers == nil {
+		return false
+	}
+	for _, candidate := range previewCoverURLs(coverURL) {
+		if _, ok := m.covers.Peek(candidate); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Model) syncActiveCover(debounce bool) tea.Cmd {
+	target := m.activeCoverURL()
+	if target == "" {
+		m.cover.debounceSeq++
+		if !m.queue.open && !m.helpOpen && m.page != formats {
+			return m.clearKittyCover()
+		}
+		return nil
+	}
+	mode := detectCoverMode(m.theme)
+	if mode == coverNone {
+		return m.clearKittyCover()
+	}
+	if !m.layout().split {
+		return nil
+	}
+	if m.cover.url == target && m.cover.img != nil {
+		m.cover.debounceSeq++
+		return m.syncCoverRender()
+	}
+	if m.client == nil || m.covers == nil {
+		return nil
+	}
+	if m.cover.loadingURL == target {
+		return nil
+	}
+	if debounce && m.displayPage() != albumTracks && !m.hasCachedPreviewCover(target) {
+		m.cover.debounceSeq++
+		seq := m.cover.debounceSeq
+		return tea.Tick(coverDebounceDelay, func(time.Time) tea.Msg {
+			return coverDebounce{seq: seq, url: target}
+		})
+	}
+	m.cover.debounceSeq++
+	return m.fetchCover(target)
+}
+
+func (m *Model) fetchCover(coverURL string) tea.Cmd {
+	if coverURL == "" || m.client == nil || m.covers == nil {
+		return nil
+	}
+	mode := detectCoverMode(m.theme)
+	if mode == coverNone || !m.layout().split {
+		return nil
+	}
+	if m.cover.url == coverURL && m.cover.img != nil {
+		return m.syncCoverRender()
+	}
+	if m.cover.loadingURL == coverURL {
+		return nil
+	}
+	m.cover.loadingURL = coverURL
+	if m.cover.errURL == coverURL {
+		m.cover.errURL, m.cover.err = "", ""
+	}
+	candidates := previewCoverURLs(coverURL)
+	client, cache, parent := m.client, m.covers, m.ctx
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+		defer cancel()
+		var cover metadata.Cover
+		var lastErr error
+		for _, candidate := range candidates {
+			fetched, err := cache.Get(ctx, candidate, func(fetchCtx context.Context) (metadata.Cover, error) {
+				data, err := client.Cover(fetchCtx, candidate)
+				if err != nil {
+					return metadata.Cover{}, err
+				}
+				return metadata.ReadCover(data)
+			})
+			if err == nil {
+				cover = fetched
+				lastErr = nil
+				break
+			}
+			lastErr = err
+		}
+		if lastErr != nil {
+			return coverLoaded{url: coverURL, err: lastErr}
+		}
+		img, err := decodeCoverImage(cover.Data)
+		if err != nil {
+			return coverLoaded{url: coverURL, err: err}
+		}
+		var pngData []byte
+		if mode == coverKitty {
+			pngData, err = encodeKittyPNG(img)
+			if err != nil {
+				return coverLoaded{url: coverURL, err: err}
+			}
+		}
+		return coverLoaded{url: coverURL, img: img, pngData: pngData}
+	}
+}
+
+func (m *Model) syncCoverRender() tea.Cmd {
+	target := m.activeCoverURL()
+	if target == "" || m.cover.img == nil || m.cover.url != target {
+		return nil
+	}
+	mode := detectCoverMode(m.theme)
+	if mode == coverNone {
+		return m.clearKittyCover()
+	}
+	l := m.layout()
+	if !l.split {
+		return nil
+	}
+	rightH := max(1, l.height-5)
+	b := m.cover.img.Bounds()
+	cols, rows := coverBox(l.rightWidth, rightH, b.Dx(), b.Dy(), terminalCellAspect())
+	if cols == 0 || rows == 0 {
+		return nil
+	}
+	if mode == coverKitty {
+		if (m.cover.kittyID != 0 && m.cover.kittyURL == target && m.cover.kittyCols == cols && m.cover.kittyRows == rows) ||
+			(m.cover.pendingKittyID != 0 && m.cover.pendingKittyURL == target && m.cover.pendingKittyCols == cols && m.cover.pendingKittyRows == rows) {
+			return nil
+		}
+		if len(m.cover.pngData) == 0 {
+			data, err := encodeKittyPNG(m.cover.img)
+			if err != nil {
+				m.cover.errURL, m.cover.err = target, err.Error()
+				return nil
+			}
+			m.cover.pngData = data
+		}
+		id := m.cover.nextID
+		if id < 16 {
+			id = 16
+		}
+		next := id + 1
+		if next < 16 {
+			next = 16
+		}
+		m.cover.nextID = next
+		var seq strings.Builder
+		if m.cover.kittyID != 0 {
+			seq.WriteString(kittyDelete(m.cover.kittyID))
+		}
+		if m.cover.pendingKittyID != 0 && m.cover.pendingKittyID != m.cover.kittyID {
+			seq.WriteString(kittyDelete(m.cover.pendingKittyID))
+		}
+		seq.WriteString(kittyTransmitPNG(id, cols, rows, m.cover.pngData))
+		m.cover.kittyID, m.cover.kittyURL, m.cover.kittyCols, m.cover.kittyRows = 0, "", 0, 0
+		m.cover.pendingKittyID, m.cover.pendingKittyURL, m.cover.pendingKittyCols, m.cover.pendingKittyRows = id, target, cols, rows
+		return tea.Sequence(
+			tea.Raw(seq.String()),
+			func() tea.Msg {
+				return coverUploaded{url: target, id: id, cols: cols, rows: rows}
+			},
+		)
+	}
+	if len(m.cover.halfLines) == rows && m.cover.halfCols == cols && m.cover.halfRows == rows {
+		return nil
+	}
+	m.cover.halfLines = renderHalfBlock(m.cover.img, cols, rows)
+	m.cover.halfCols, m.cover.halfRows = cols, rows
+	return nil
+}
+
+func (m *Model) clearKittyCover() tea.Cmd {
+	if m.cover.kittyID == 0 && m.cover.pendingKittyID == 0 {
+		return nil
+	}
+	var seq strings.Builder
+	if m.cover.kittyID != 0 {
+		seq.WriteString(kittyDelete(m.cover.kittyID))
+	}
+	if m.cover.pendingKittyID != 0 && m.cover.pendingKittyID != m.cover.kittyID {
+		seq.WriteString(kittyDelete(m.cover.pendingKittyID))
+	}
+	m.cover.kittyID, m.cover.kittyURL, m.cover.kittyCols, m.cover.kittyRows = 0, "", 0, 0
+	m.cover.pendingKittyID, m.cover.pendingKittyURL, m.cover.pendingKittyCols, m.cover.pendingKittyRows = 0, "", 0, 0
+	return tea.Raw(seq.String())
 }
 
 func (m *Model) grantStatus() string {
@@ -711,13 +1748,19 @@ type statusTick struct{ now time.Time }
 
 func (m *Model) statusClock() tea.Cmd {
 	grantValid := m.debug && m.grantExpiry.After(m.statusNow)
-	if m.statusPending || m.quitting || (!grantValid && len(m.queue.runs) == 0 && m.queue.cooldown().IsZero()) {
+	toastActive := !m.toastUntil.IsZero() && m.toastUntil.After(m.statusNow)
+	if m.statusPending || m.quitting || (!grantValid && !toastActive && len(m.queue.runs) == 0 && m.queue.cooldown().IsZero()) {
 		return nil
 	}
 	m.statusPending = true
 	delay := time.Second
-	if grantValid && len(m.queue.runs) == 0 {
-		delay = max(0, min(time.Second, time.Until(m.grantExpiry)))
+	if len(m.queue.runs) == 0 {
+		if grantValid {
+			delay = max(0, min(delay, time.Until(m.grantExpiry)))
+		}
+		if toastActive {
+			delay = max(0, min(delay, time.Until(m.toastUntil)))
+		}
 	}
 	return tea.Tick(delay, func(now time.Time) tea.Msg { return statusTick{now} })
 }

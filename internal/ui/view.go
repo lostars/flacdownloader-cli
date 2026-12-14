@@ -2,6 +2,8 @@ package ui
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"unicode"
 
@@ -12,21 +14,31 @@ import (
 	"flacdownloader/internal/site"
 )
 
-const ruleMarker = "\x00rule"
-
-func (m *Model) contentWidth() int {
-	return min(max(1, m.width), maxContentWidth)
+func (m *Model) layout() uiLayout {
+	return computeLayout(m.width, m.height)
 }
 
-func menuEntries() []string {
-	return []string{
-		i18n.T("Qobuz Tracks", "Qobuz 曲目"),
-		i18n.T("TIDAL Tracks", "TIDAL 曲目"),
-		i18n.T("Deezer Tracks", "Deezer 曲目"),
-		i18n.T("Qobuz Albums", "Qobuz 专辑"),
-		i18n.T("TIDAL Albums", "TIDAL 专辑"),
-		i18n.T("Top Charts", "站点榜单"),
+func (m *Model) contentWidth() int {
+	return max(1, m.width)
+}
+
+func shortPath(p string) string {
+	p = safe(p)
+	if p == "" {
+		return p
 	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	if p == home {
+		return "~"
+	}
+	prefix := home + string(filepath.Separator)
+	if strings.HasPrefix(p, prefix) {
+		return "~" + string(filepath.Separator) + strings.TrimPrefix(p, prefix)
+	}
+	return p
 }
 
 func safe(value string) string {
@@ -38,13 +50,17 @@ func safe(value string) string {
 	}, value)
 }
 
-func (m *Model) inputView() string {
-	before, after := string(m.input.value[:m.input.at]), string(m.input.value[m.input.at:])
-	width := max(1, m.contentWidth()-5)
-	if ansi.StringWidth(before) >= width {
-		before = "…" + ansi.Cut(before, ansi.StringWidth(before)-max(0, width-2), ansi.StringWidth(before))
+func (m *Model) renderInputLine(prefix string, input textInput, width int) string {
+	before, after := string(input.value[:input.at]), string(input.value[input.at:])
+	avail := max(1, width-ansi.StringWidth(prefix)-2)
+	if ansi.StringWidth(before) >= avail {
+		before = "…" + ansi.Cut(before, ansi.StringWidth(before)-max(0, avail-2), ansi.StringWidth(before))
 	}
-	return m.theme.prompt("> ") + safe(before) + ansiReverse + " " + ansiReset + safe(after)
+	return m.theme.prompt(prefix) + safe(before) + ansiReverse + " " + ansiReset + safe(after)
+}
+
+func (m *Model) inputView(width int) string {
+	return m.renderInputLine("> ", m.input, width)
 }
 
 func title(t site.Track) string {
@@ -59,83 +75,81 @@ func title(t site.Track) string {
 }
 
 func (m *Model) View() tea.View {
-	width := m.contentWidth()
+	l := m.layout()
 	active := m.displayPage()
-	showRules := m.height >= 14
 
-	header := m.headerLines(active, width)
-	queueHeading := ""
-	if active == queuePage {
-		queueHeading = m.theme.heading(ansi.Truncate(m.queueHeading(width), width, "…"))
+	header := m.headerLines(active, l)
+	footer := m.footerLines(active, l)
+	topGap, botGap := 0, 0
+	if !l.compact {
+		topGap, botGap = 1, 1
 	}
-	footer := m.footerLines(active, width)
+	bodyHeight := max(1, l.height-len(header)-len(footer)-topGap-botGap)
+	padStr := strings.Repeat(" ", l.padX)
 
-	headerRows := len(header)
-	if showRules {
-		headerRows++
-	}
-	if queueHeading != "" {
-		headerRows++
-	}
-	footerRows := len(footer)
-	if showRules {
-		footerRows++
-	}
-	bodyHeight := max(1, m.height-headerRows-footerRows)
-
-	chromeWidth := 0
-	for _, line := range header {
-		chromeWidth = max(chromeWidth, ansi.StringWidth(line))
-	}
-	if queueHeading != "" {
-		chromeWidth = max(chromeWidth, ansi.StringWidth(queueHeading))
-	}
-	for _, line := range footer {
-		chromeWidth = max(chromeWidth, ansi.StringWidth(line))
-	}
-	chromeWidth = min(chromeWidth, width)
-
-	if m.bodyCache == nil || m.bodyMinWidth != chromeWidth {
-		body := m.bodyView(active, width, bodyHeight, chromeWidth)
-		if len(body) > bodyHeight {
-			body = body[:bodyHeight]
+	var body []string
+	if m.helpOpen {
+		body = m.helpOverlay(active, l.width, bodyHeight)
+	} else if active == queuePage {
+		left := m.queue.body(l.leftWidth, bodyHeight, l.split, m.visibleIndices(queuePage), m.filterQuery, m.theme)
+		if len(left) > bodyHeight {
+			left = left[:bodyHeight]
 		}
-		bodyWidth := 0
-		for i, line := range body {
-			if line == ruleMarker {
-				continue
+		if l.split {
+			right := m.previewPane(queuePage, l.rightWidth, bodyHeight)
+			joined := joinPanes(left, right, l.leftWidth, l.rightWidth, bodyHeight, m.theme)
+			body = make([]string, len(joined))
+			for i, line := range joined {
+				body[i] = padStr + line
 			}
-			body[i] = ansi.Truncate(line, width, "…")
-			bodyWidth = max(bodyWidth, ansi.StringWidth(body[i]))
-		}
-		m.bodyCache = body
-		m.bodyWidth = bodyWidth
-		m.bodyMinWidth = chromeWidth
-	}
-
-	occupied := max(chromeWidth, m.bodyWidth)
-	rule := m.theme.rule(min(max(1, occupied), width))
-
-	lines := make([]string, 0, m.height)
-	lines = append(lines, header...)
-	if showRules {
-		lines = append(lines, rule)
-	}
-	if queueHeading != "" {
-		lines = append(lines, queueHeading)
-	}
-	for _, line := range m.bodyCache {
-		if line == ruleMarker {
-			lines = append(lines, rule)
 		} else {
-			lines = append(lines, line)
+			body = make([]string, len(left))
+			for i, line := range left {
+				body[i] = padStr + ansi.Truncate(line, l.innerWidth, "…")
+			}
 		}
+	} else {
+		if m.bodyCache == nil {
+			if active == query {
+				centered := m.queryPageView(l.innerWidth, bodyHeight)
+				cached := make([]string, len(centered))
+				for i, line := range centered {
+					cached[i] = padStr + ansi.Truncate(line, l.innerWidth, "…")
+				}
+				m.bodyCache = cached
+			} else {
+				left := m.leftBodyView(active, l.leftWidth, bodyHeight, l.split)
+				if len(left) > bodyHeight {
+					left = left[:bodyHeight]
+				}
+				if l.split {
+					right := m.previewPane(active, l.rightWidth, bodyHeight)
+					joined := joinPanes(left, right, l.leftWidth, l.rightWidth, bodyHeight, m.theme)
+					cached := make([]string, len(joined))
+					for i, line := range joined {
+						cached[i] = padStr + line
+					}
+					m.bodyCache = cached
+				} else {
+					cached := make([]string, len(left))
+					for i, line := range left {
+						cached[i] = padStr + ansi.Truncate(line, l.innerWidth, "…")
+					}
+					m.bodyCache = cached
+				}
+			}
+		}
+		body = m.bodyCache
 	}
-	for len(lines) < m.height-footerRows {
+
+	lines := make([]string, 0, l.height)
+	lines = append(lines, header...)
+	for range topGap {
 		lines = append(lines, "")
 	}
-	if showRules {
-		lines = append(lines, rule)
+	lines = append(lines, body...)
+	for len(lines) < l.height-len(footer) {
+		lines = append(lines, "")
 	}
 	lines = append(lines, footer...)
 	v := tea.NewView(strings.Join(lines, "\n"))
@@ -143,43 +157,410 @@ func (m *Model) View() tea.View {
 	return v
 }
 
-func (m *Model) headerLines(active page, width int) []string {
-	th := m.theme
-	brand := "Flac Downloader"
-	var meta string
-	if m.debug {
-		meta = safe(m.grantStatus())
-		if active == menu {
-			meta += i18n.T(" · Output ", " · 下载目录 ") + safe(m.cfg.OutputDir)
+func (m *Model) pageCrumb(active page, maxW int) string {
+	switch active {
+	case query:
+		if m.isHomeQuery() {
+			return ""
 		}
-	} else {
-		meta = i18n.T("Output ", "下载目录 ") + safe(m.cfg.OutputDir)
+		return m.queryTargetLabel()
+	case tracks:
+		if m.topMode {
+			base := i18n.T("Top Charts", "站点榜单")
+			if m.topTabIdx >= 0 && m.topTabIdx < len(m.topTabs) {
+				return ansi.Truncate(base+" · "+m.topTabs[m.topTabIdx].Label, maxW, "…")
+			}
+			return base
+		}
+		return m.source.String() + i18n.T(" Tracks", " 曲目")
+	case albums:
+		if m.source == "" {
+			return i18n.T("Qobuz Albums", "Qobuz 专辑")
+		}
+		return m.source.String() + i18n.T(" Albums", " 专辑")
+	case albumTracks:
+		label := safe(albumTitle(m.album))
+		if m.album.Artist != "" {
+			label += " · " + safe(m.album.Artist)
+		}
+		if year := releaseYear(m.album); year != "—" {
+			suffix := " · " + year
+			return ansi.Truncate(label, max(0, maxW-ansi.StringWidth(suffix)), "…") + suffix
+		}
+		return ansi.Truncate(label, maxW, "…")
+	case formats:
+		return i18n.T("Quality", "音质")
+	case queuePage:
+		return m.queueHeading(maxW)
+	default:
+		return ""
 	}
-	if ansi.StringWidth(brand)+2+ansi.StringWidth(meta) <= width {
-		return []string{th.title(brand) + "  " + th.mutedText(meta)}
+}
+
+func (m *Model) headerLines(active page, l uiLayout) []string {
+	th := m.theme
+	pad := strings.Repeat(" ", l.padX)
+	w := l.innerWidth
+
+	brand := "Flac Downloader"
+	output := i18n.T("Output ", "下载目录 ") + shortPath(m.cfg.OutputDir)
+	rightPlain := output
+	if m.debug {
+		grant := safe(m.grantStatus())
+		if active == query && m.isHomeQuery() {
+			rightPlain = grant + " · " + output
+		} else {
+			rightPlain = grant
+		}
+	}
+
+	crumbBudget := max(8, w-ansi.StringWidth(brand)-3)
+	if active == albumTracks && w < 45 {
+		// On very narrow album detail screens, give the breadcrumb the full width so the year stays visible.
+		crumb := m.pageCrumb(active, w)
+		return []string{pad + th.heading(crumb)}
+	}
+
+	crumb := m.pageCrumb(active, crumbBudget)
+	leftStyled := th.title(brand)
+	leftW := ansi.StringWidth(brand)
+	if crumb != "" {
+		sep := " › "
+		leftStyled += th.mutedText(sep) + th.heading(crumb)
+		leftW += ansi.StringWidth(sep) + ansi.StringWidth(crumb)
+	}
+	rightW := ansi.StringWidth(rightPlain)
+	if leftW+2+rightW <= w {
+		return []string{pad + leftStyled + strings.Repeat(" ", w-leftW-rightW) + th.mutedText(rightPlain)}
+	}
+	// If breadcrumb + right info doesn't fit on 1 line, try truncating breadcrumb first on wide enough screens.
+	if crumb != "" && ansi.StringWidth(brand)+3+10+2+rightW <= w {
+		shortCrumb := m.pageCrumb(active, w-ansi.StringWidth(brand)-3-2-rightW)
+		ls := th.title(brand) + th.mutedText(" › ") + th.heading(shortCrumb)
+		lw := ansi.StringWidth(brand) + 3 + ansi.StringWidth(shortCrumb)
+		return []string{pad + ls + strings.Repeat(" ", max(1, w-lw-rightW)) + th.mutedText(rightPlain)}
 	}
 	return []string{
-		th.title(ansi.Truncate(brand, width, "…")),
-		th.mutedText(ansi.Truncate(meta, width, "…")),
+		pad + ansi.Truncate(leftStyled, w, "…"),
+		pad + th.mutedText(ansi.Truncate(rightPlain, w, "…")),
 	}
 }
 
-func (m *Model) footerLines(active page, width int) []string {
+func (m *Model) modePill(active page) (string, cellTone) {
+	switch {
+	case m.helpOpen:
+		return i18n.T("HELP", "帮助"), toneAccent
+	case m.filterActive:
+		return i18n.T("FILTER", "筛选"), toneOK
+	case m.queue.open && m.queue.confirming:
+		return i18n.T("CONFIRM", "确认"), toneDanger
+	case active == queuePage:
+		return i18n.T("QUEUE", "队列"), toneQueue
+	case m.visualMode:
+		return i18n.T("VISUAL", "框选"), toneWarn
+	case m.loading && active != queuePage:
+		return i18n.T("LOAD", "加载"), toneWarn
+	case active == query && m.queryPick:
+		return i18n.T("SOURCE", "选源"), toneWarn
+	case active == query && m.isHomeQuery():
+		return i18n.T("HOME", "首页"), toneAccent
+	case active == query:
+		return i18n.T("SEARCH", "搜索"), toneOK
+	default:
+		return i18n.T("NORMAL", "浏览"), toneAccent
+	}
+}
+
+func (m *Model) footerLines(active page, l uiLayout) []string {
+	return []string{
+		m.statusLine(active, l),
+		m.commandLine(active, l),
+	}
+}
+
+func (m *Model) statusLine(active page, l uiLayout) string {
 	th := m.theme
-	var summary string
+	pad := strings.Repeat(" ", l.padX)
+	w := l.innerWidth
+	modeLabel, modeTone := m.modePill(active)
+
+	var leftBuf strings.Builder
+	leftW := 0
+	pill := th.statusPill(modeTone, modeLabel)
+	leftBuf.WriteString(pill)
+	leftW += ansi.StringWidth(modeLabel) + 2
+
+	if m.loading {
+		loadText := i18n.T("Querying site…", "正在查询站点…")
+		leftBuf.WriteString(th.statusFill(2))
+		leftBuf.WriteString(th.statusText(toneWarn, loadText))
+		leftW += 2 + ansi.StringWidth(loadText)
+	} else if active == albumTracks && len(m.album.Tracks) > 0 {
+		selectedCount := m.selectedTrackCount()
+		selText := i18n.Tf("Selected %d/%d", "已选 %d/%d", selectedCount, len(m.album.Tracks))
+		selTone := toneOK
+		if selectedCount == 0 {
+			selTone = toneWarn
+		}
+		leftBuf.WriteString(th.statusFill(2))
+		leftBuf.WriteString(th.statusText(selTone, selText))
+		leftW += 2 + ansi.StringWidth(selText)
+	}
+
+	if m.filterQuery != "" {
+		fText := i18n.Tf("Filter: %s", "筛选: %s", safe(m.filterQuery))
+		leftBuf.WriteString(th.statusFill(2))
+		leftBuf.WriteString(th.statusText(toneOK, fText))
+		leftW += 2 + ansi.StringWidth(fText)
+	} else if (active == tracks || active == albums) && !m.topMode && m.queryText != "" {
+		qText := fmt.Sprintf("%q", safe(m.queryText))
+		maxQ := max(0, w/3)
+		if maxQ >= 6 {
+			qText = ansi.Truncate(qText, maxQ, "…")
+			leftBuf.WriteString(th.statusFill(2))
+			leftBuf.WriteString(th.statusText(toneMuted, qText))
+			leftW += 2 + ansi.StringWidth(qText)
+		}
+	}
+
+	var rightBuf strings.Builder
+	rightW := 0
 	if m.quitting {
-		summary = th.mutedText(ansi.Truncate(i18n.T("Stopping downloads, keeping partial files…", "正在结束下载，保留暂存文件…"), width, "…"))
+		msg := i18n.T("Stopping downloads…", "正在停止下载…")
+		rightBuf.WriteString(th.statusText(toneWarn, msg))
+		rightW += ansi.StringWidth(msg)
 	} else {
-		summary = m.queue.summaryStyled(width, m.statusNow, th)
+		posTag := m.positionTag(active)
+		avail := max(8, w-leftW-3)
+		if posTag != "" {
+			avail = max(8, avail-ansi.StringWidth(posTag)-2)
+		}
+		summary := m.queue.summaryOnStatus(avail, m.statusNow, th)
+		if summary != "" {
+			rightBuf.WriteString(summary)
+			rightW += ansi.StringWidth(summary)
+		}
+		if posTag != "" {
+			if rightW > 0 {
+				rightBuf.WriteString(th.statusFill(2))
+				rightW += 2
+			}
+			rightBuf.WriteString(th.statusText(toneDefault, posTag))
+			rightW += ansi.StringWidth(posTag)
+		}
 	}
-	return []string{summary, m.shortcutBar(active, width)}
+	rightBuf.WriteString(th.statusFill(1))
+	rightW++
+
+	var bar string
+	if leftW+1+rightW <= w {
+		bar = leftBuf.String() + th.statusFill(w-leftW-rightW) + rightBuf.String()
+	} else {
+		bar = ansi.Truncate(leftBuf.String()+th.statusFill(1)+rightBuf.String(), w, "…")
+	}
+	if !th.noColor {
+		bar += ansiReset
+	}
+	return pad + bar
 }
 
-func (m *Model) bodyView(active page, width, height, minWidth int) []string {
-	th := m.theme
-	if active == queuePage {
-		return m.queue.body(width, height, minWidth, th)
+func (m *Model) positionTag(active page) string {
+	switch active {
+	case formats:
+		total := m.visibleCount(active)
+		if total == 0 {
+			return ""
+		}
+		return fmt.Sprintf("%d/%d", min(max(m.cursor+1, 1), total), total)
+	case tracks, albums:
+		total := m.visibleCount(active)
+		pos := "0/0"
+		if total > 0 {
+			pos = fmt.Sprintf("%d/%d", min(max(m.cursor+1, 1), total), total)
+		}
+		if m.isPaginated(active) {
+			pageTag := i18n.Tf("P%d", "第%d页", m.resultPageIdx+1)
+			if m.hasNextPage() && m.filterQuery == "" {
+				pos += "+"
+			}
+			return pageTag + " · " + pos
+		}
+		return pos
+	case albumTracks:
+		total := m.visibleCount(albumTracks)
+		if total == 0 {
+			return "0/0"
+		}
+		return fmt.Sprintf("%d/%d", min(max(m.cursor+1, 1), total), total)
+	case queuePage:
+		total := m.visibleCount(queuePage)
+		if total == 0 {
+			return ""
+		}
+		return fmt.Sprintf("%d/%d", min(max(m.queue.cursor+1, 1), total), total)
+	default:
+		return ""
 	}
+}
+
+func (m *Model) commandLine(active page, l uiLayout) string {
+	th := m.theme
+	pad := strings.Repeat(" ", l.padX)
+	w := l.innerWidth
+
+	if m.filterActive {
+		return pad + ansi.Truncate(m.renderInputLine("/ ", m.filterInput, w), w, "…")
+	}
+	if m.queue.open && m.queue.confirming {
+		real := m.realIndex(queuePage, m.queue.cursor)
+		var conflictPath string
+		if real >= 0 && real < len(m.queue.items) {
+			job := &m.queue.items[real]
+			if m.queue.confirmTrack >= 0 && m.queue.confirmTrack < len(job.tracks) {
+				conflictPath = safe(job.tracks[m.queue.confirmTrack].conflictPath)
+			}
+		}
+		skip := i18n.T("[s] Skip", "[s] 跳过")
+		overwrite := i18n.T("[o] Overwrite", "[o] 覆盖")
+		if m.queue.choice == 0 {
+			skip = th.pill(toneAccent, skip)
+			overwrite = th.mutedText(overwrite)
+		} else {
+			skip = th.mutedText(skip)
+			overwrite = th.pill(toneDanger, overwrite)
+		}
+		actions := skip + " " + overwrite + " " + th.mutedText(i18n.T("[Esc] Cancel", "[Esc] 取消"))
+		prefix := th.warnText(i18n.T("File exists: ", "文件已存在: "))
+		budget := w - ansi.StringWidth(prefix) - ansi.StringWidth(actions) - 2
+		if budget > 4 && conflictPath != "" {
+			return pad + prefix + ansi.Truncate(conflictPath, budget, "…") + "  " + actions
+		}
+		return pad + ansi.Truncate(prefix+actions, w, "…")
+	}
+	if m.quitting {
+		return pad + th.mutedText(ansi.Truncate(i18n.T("Stopping downloads, keeping partial files…", "正在结束下载，保留暂存文件…"), w, "…"))
+	}
+	if m.status != "" {
+		return pad + th.warnText(ansi.Truncate(safe(m.status), w, "…"))
+	}
+	if m.note != "" {
+		return pad + th.okText(ansi.Truncate(safe(m.note), w, "…"))
+	}
+	return pad + m.shortcutBar(active, w)
+}
+
+func (m *Model) topChartBar(width int) []string {
+	if !m.topMode || len(m.topTabs) == 0 {
+		return nil
+	}
+	th := m.theme
+	var regIndices, srcIndices []int
+	for i, tab := range m.topTabs {
+		if tab.IsSource {
+			srcIndices = append(srcIndices, i)
+		} else {
+			regIndices = append(regIndices, i)
+		}
+	}
+	tabLabel := func(idx int) string {
+		lbl := m.topTabs[idx].Label
+		if idx < 9 {
+			return fmt.Sprintf("%d:%s", idx+1, lbl)
+		}
+		return lbl
+	}
+	styleTab := func(idx int, lbl string) string {
+		if idx == m.topTabIdx {
+			return th.title(lbl)
+		}
+		return th.mutedText(lbl)
+	}
+	formatSingle := func(prefix string, indices []int) (string, int) {
+		var b strings.Builder
+		w := 0
+		if prefix != "" {
+			b.WriteString(th.mutedText(prefix))
+			w += ansi.StringWidth(prefix)
+		}
+		for pos, idx := range indices {
+			if pos > 0 || prefix != "" {
+				b.WriteString("  ")
+				w += 2
+			}
+			lbl := tabLabel(idx)
+			b.WriteString(styleTab(idx, lbl))
+			w += ansi.StringWidth(lbl)
+		}
+		return b.String(), w
+	}
+	wrapGroup := func(prefix string, indices []int) []string {
+		if len(indices) == 0 {
+			return nil
+		}
+		prefixW := ansi.StringWidth(prefix)
+		indentW := prefixW + 2
+		if indentW >= width-6 {
+			indentW = 2
+		}
+		indent := strings.Repeat(" ", indentW)
+
+		var lines []string
+		var b strings.Builder
+		lineW := 0
+		if prefix != "" {
+			b.WriteString(th.mutedText(prefix))
+			lineW = prefixW
+		}
+		onFirstItem := true
+		for _, idx := range indices {
+			lbl := tabLabel(idx)
+			itemW := ansi.StringWidth(lbl)
+			sepW := 2
+			if lineW == 0 {
+				sepW = 0
+			}
+			if !onFirstItem && lineW+sepW+itemW > width {
+				lines = append(lines, b.String())
+				b.Reset()
+				b.WriteString(indent)
+				lineW = indentW
+				sepW = 0
+			}
+			if sepW > 0 {
+				b.WriteString("  ")
+				lineW += sepW
+			}
+			b.WriteString(styleTab(idx, lbl))
+			lineW += itemW
+			onFirstItem = false
+		}
+		if b.Len() > 0 {
+			lines = append(lines, b.String())
+		}
+		return lines
+	}
+
+	regPrefix := i18n.T("Region", "区域")
+	srcPrefix := i18n.T("Source", "源")
+	if len(regIndices) > 0 && len(srcIndices) > 0 {
+		regLine, regW := formatSingle(regPrefix, regIndices)
+		srcLine, srcW := formatSingle(srcPrefix, srcIndices)
+		sep := th.sep()
+		if regW+ansi.StringWidth(sep)+srcW <= width {
+			return []string{regLine + sep + srcLine, ""}
+		}
+	}
+	var out []string
+	out = append(out, wrapGroup(regPrefix, regIndices)...)
+	out = append(out, wrapGroup(srcPrefix, srcIndices)...)
+	if len(out) > 0 {
+		out = append(out, "")
+	}
+	return out
+}
+
+func (m *Model) leftBodyView(active page, width, height int, split bool) []string {
+	th := m.theme
 	var lines []string
 	if m.maintenance {
 		lines = append(lines, th.warnText(i18n.T("Site under maintenance", "站点维护中")))
@@ -188,118 +569,47 @@ func (m *Model) bodyView(active page, width, height, minWidth int) []string {
 	if active == m.page {
 		grid = m.catalogTable()
 	}
-	panHint := ""
-	if maxPan := grid.maxPan(width); maxPan > 0 {
-		switch {
-		case m.tableScroll.pan <= 0:
-			panHint = " ▶"
-		case m.tableScroll.pan >= maxPan:
-			panHint = " ◀"
-		default:
-			panHint = " ◀▶"
-		}
-	}
 	var entries []string
 	switch active {
-	case menu:
-		entries = menuEntries()
-	case query:
-		label := m.source.String() + i18n.T(" Tracks", " 曲目")
-		if m.albumMode {
-			label = m.source.String() + i18n.T(" Albums", " 专辑")
-		}
-		lines = append(lines, th.heading(label)+th.mutedText(i18n.T(" · Search keywords or paste URL", " · 搜索关键词或粘贴链接")), m.inputView())
-	case loading:
-		lines = append(lines, i18n.T("Querying site…", "正在查询站点…"))
 	case tracks:
-		label := m.source.String() + i18n.T(" Tracks", " 曲目")
 		if m.topMode {
-			label = i18n.T("Top Charts", "站点榜单")
+			lines = append(lines, m.topChartBar(width)...)
 		}
-		lines = append(lines, listHeading(th, label, m.cursor, len(m.tracks), m.more, panHint))
-	case albums:
-		label := m.source.String() + i18n.T(" Albums", " 专辑")
-		if m.source == "" {
-			label = i18n.T("Qobuz Albums", "Qobuz 专辑")
-		}
-		lines = append(lines, listHeading(th, label, m.cursor, len(m.albums), m.more, panHint))
 	case albumTracks:
-		label := safe(albumTitle(m.album))
-		if m.album.Artist != "" {
-			label += "  ·  " + safe(m.album.Artist)
-		}
-		if year := releaseYear(m.album); year != "—" {
-			suffix := "  ·  " + year
-			label = ansi.Truncate(label, max(0, width-ansi.StringWidth(suffix)), "…") + suffix
-		}
-		lines = append(lines, th.heading(label))
-		var meta []string
-		if len(m.album.Tracks) > 0 {
-			selectedCount := 0
-			for i := range m.album.Tracks {
-				if m.selected[i] {
-					selectedCount++
-				}
+		if !split {
+			if opts := formatSummary(m.albumOptions()); opts != "" {
+				lines = append(lines, th.mutedText(i18n.T("Formats: ", "可选音质：")+opts))
 			}
-			meta = append(meta, i18n.Tf("Selected %d/%d", "已选 %d/%d", selectedCount, len(m.album.Tracks)))
-		}
-		if opts := formatSummary(m.albumOptions()); opts != "" {
-			meta = append(meta, i18n.T("Formats: ", "可选音质：")+opts)
-		}
-		if len(meta) > 0 || panHint != "" {
-			lines = append(lines, th.mutedText(strings.Join(meta, " · ")+panHint))
 		}
 	case formats:
-		lines = append(lines, th.heading(i18n.T("Quality", "音质")))
-		if len(m.candidates) == 1 {
-			lines = append(lines, title(m.candidates[0]))
-		} else {
-			lines = append(lines, i18n.Tf("%d tracks selected", "已选择 %d 首", len(m.candidates)))
+		if !split {
+			if len(m.candidates) == 1 {
+				lines = append(lines, th.mutedText(title(m.candidates[0])))
+			} else {
+				lines = append(lines, th.mutedText(i18n.Tf("%d tracks selected", "已选择 %d 首", len(m.candidates))))
+			}
 		}
 		for _, f := range m.formats {
 			entries = append(entries, safe(f.Label))
 		}
 	}
-	status, note := m.status, m.note
-	statusHeight := 0
-	statusGap := false
-	if status != "" || note != "" {
-		statusHeight = 1
-		if height >= 10 {
-			statusGap = true
-			statusHeight = 2
-		}
-	}
-	showRule := len(grid.rows) > 0 && height >= 12
-	ruleHeight := 0
-	if showRule {
-		ruleHeight = 1
-	}
-	space := max(1, height-len(lines)-statusHeight)
-	if len(grid.rows) > 0 {
-		space = max(1, space-1-ruleHeight)
-	}
-	listMinWidth := minWidth
-	for _, line := range lines {
-		listMinWidth = max(listMinWidth, ansi.StringWidth(line))
-	}
-	if status != "" {
-		listMinWidth = max(listMinWidth, ansi.StringWidth(safe(status)))
-	} else if note != "" {
-		listMinWidth = max(listMinWidth, ansi.StringWidth(safe(note)))
-	}
-	listMinWidth = min(listMinWidth, width)
 
-	if len(grid.rows) > 0 {
-		grid = grid.expandTo(listMinWidth)
-		lines = append(lines, grid.render(m.cursor, space, width, m.tableScroll, th, showRule)...)
-	} else if len(entries) > 0 {
-		maxEntry := 0
-		for _, entry := range entries {
-			maxEntry = max(maxEntry, ansi.StringWidth(entry))
+	space := max(1, height-len(lines))
+	if active == tracks || active == albums || active == albumTracks {
+		if len(grid.rows) > 0 {
+			rowsSpace := max(1, space-1)
+			rendered, off := grid.render(m.cursor, rowsSpace, width, m.scrollOff, m.tableScroll, th)
+			m.scrollOff = off
+			lines = append(lines, rendered...)
+		} else if m.filterQuery != "" {
+			lines = append(lines, th.mutedText(i18n.T("No matching results", "没有匹配的结果")))
+		} else if active == albums || active == tracks {
+			lines = append(lines, th.mutedText(i18n.T("No results found", "没有找到结果")))
 		}
-		padWidth := min(max(maxEntry, listMinWidth-tablePrefix), max(0, width-tablePrefix))
-		start := max(0, min(m.cursor-space+1, len(entries)-space))
+	} else if len(entries) > 0 {
+		padWidth := max(0, width-tablePrefix)
+		start := scrollWindow(m.cursor, len(entries), space, m.scrollOff)
+		m.scrollOff = start
 		for i := start; i < min(len(entries), start+space); i++ {
 			if i == m.cursor {
 				text := ansi.Truncate(entries[i], padWidth, "…")
@@ -308,20 +618,8 @@ func (m *Model) bodyView(active page, width, height, minWidth int) []string {
 				}
 				lines = append(lines, th.selectedItem(text))
 			} else {
-				lines = append(lines, tableGap+entries[i])
+				lines = append(lines, ansi.Truncate(entries[i], padWidth, "…"))
 			}
-		}
-	} else if active == albums || active == tracks {
-		lines = append(lines, th.mutedText(i18n.T("No results found", "没有找到结果")))
-	}
-	if status != "" || note != "" {
-		if statusGap {
-			lines = append(lines, "")
-		}
-		if status != "" {
-			lines = append(lines, th.warnText(safe(status)))
-		} else {
-			lines = append(lines, th.mutedText(safe(note)))
 		}
 	}
 	return lines
@@ -332,86 +630,95 @@ type shortcut struct {
 	essential bool
 }
 
+// shortcutBar renders a minimal 4-item hint line (no duplication with status bar).
 func (m *Model) shortcutBar(active page, width int) string {
 	var items []shortcut
 	add := func(key, en, zh string, essential bool) {
 		items = append(items, shortcut{key: key, desc: i18n.T(en, zh), essential: essential})
 	}
-	switch active {
-	case menu:
-		add("↑↓", "Select", "选择", false)
-		add("Enter", "Confirm", "确认", true)
-		add("Tab", "Queue", "队列", true)
-		add("q", "Quit", "退出", true)
-	case query:
-		add("Enter", "Search", "搜索", true)
-		add("Esc", "Back", "返回", true)
-		add("Tab", "Queue", "队列", true)
-		add("Ctrl+C", "Quit", "退出", true)
-	case loading:
+	if m.loading && active != queuePage {
 		add("Esc", "Cancel", "取消", true)
-		add("Tab", "Queue", "队列", true)
-		add("q", "Quit", "退出", true)
+		if active == query {
+			add("Tab", "Queue", "队列", true)
+			add("Ctrl+C", "Quit", "退出", true)
+		} else {
+			add("w/Tab", "Queue", "队列", true)
+			add("?", "Help", "帮助", false)
+			add("q", "Quit", "退出", true)
+		}
+		return renderShortcuts(items, width, m.theme)
+	}
+	switch active {
+	case query:
+		if m.queryPick {
+			add("Enter", "Select", "确认", true)
+			add("1-6", "Quick", "直选", true)
+			add("Esc", "Cancel", "取消", true)
+			add("Tab", "Queue", "队列", true)
+		} else if m.isHomeQuery() {
+			add("Enter", "Search", "搜索", true)
+			add("Ctrl+S", "Source", "切换来源", true)
+			add("Ctrl+T", "Charts", "榜单", true)
+			add("Tab", "Queue", "队列", true)
+		} else {
+			add("Enter", "Search", "搜索", true)
+			add("Ctrl+S", "Source", "切换来源", true)
+			add("Esc", "Back", "返回", true)
+			add("Tab", "Queue", "队列", true)
+		}
 	case tracks, albums:
-		if m.catalogTable().maxPan(width) > 0 {
-			add("←→", "Pan", "横移", false)
-		}
-		add("↑↓", "Select", "选择", false)
-		add("Enter", "Open", "打开", true)
-		if m.more {
+		add("l/Enter", "Open", "打开", true)
+		if active == tracks && m.topMode && len(m.topTabs) > 1 {
+			add("p/n", "Chart", "切榜", true)
+		} else if m.filterQuery == "" && m.hasPrevPage() && m.hasNextPage() {
+			add("p/n", "Page", "翻页", true)
+		} else if m.filterQuery == "" && m.hasNextPage() {
 			add("n", "Next", "下一页", true)
+		} else if m.filterQuery == "" && m.hasPrevPage() {
+			add("p", "Prev", "上一页", true)
+		} else {
+			add("/", "Filter", "筛选", true)
 		}
-		add("Esc", "Back", "返回", true)
-		add("Tab", "Queue", "队列", true)
-		add("q", "Quit", "退出", true)
+		add("w/Tab", "Queue", "队列", true)
+		add("?", "Help", "帮助", false)
 	case albumTracks:
-		if m.catalogTable().maxPan(width) > 0 {
-			add("←→", "Pan", "横移", false)
+		if m.visualMode {
+			add("j/k", "Range", "框选", true)
+			add("v/Enter", "Confirm", "确认", true)
+			add("Esc", "Cancel", "取消", true)
+		} else {
+			add("Space", "Toggle", "选曲", true)
+			add("v", "Visual", "框选", false)
+			add("l/Enter", "Formats", "选音质", true)
+			add("?", "Help", "帮助", false)
 		}
-		add("Space", "Toggle", "选曲", true)
-		add("a", "All", "全选", false)
-		add("Enter", "Formats", "选音质", true)
-		add("Esc", "Back", "返回", true)
-		add("Tab", "Queue", "队列", false)
-		add("q", "Quit", "退出", true)
 	case formats:
-		add("↑↓", "Select", "选择", false)
-		add("Enter", "Enqueue", "加入队列", true)
-		add("Esc", "Back", "返回", true)
-		add("Tab", "Queue", "队列", true)
-		add("q", "Quit", "退出", true)
+		add("l/Enter", "Enqueue", "加入队列", true)
+		add("h/Esc", "Back", "返回", true)
+		add("w/Tab", "Queue", "队列", true)
+		add("?", "Help", "帮助", false)
 	case queuePage:
 		q := &m.queue
-		if q.confirming {
-			add("↑↓", "Select", "选择", false)
-			add("Enter", "Confirm", "确认", true)
-			add("x", "Cancel", "取消", true)
-			add("Esc", "Back", "返回", true)
-		} else {
-			if len(q.items) > 0 && q.table(width).maxPan(width) > 0 {
-				add("←→", "Pan", "横移", false)
-			}
-			if len(q.items) > 0 {
-				job := &q.items[q.cursor]
+		if len(q.items) > 0 {
+			real := m.realIndex(queuePage, q.cursor)
+			if real >= 0 && real < len(q.items) {
+				job := &q.items[real]
 				if job.pendingConflict() >= 0 {
 					add("Enter", "Resolve", "处理同名", true)
 				} else {
-					add("↑↓", "Select", "选择", false)
+					add("r", "Retry", "重试", false)
 				}
 				add("x", "Cancel", "取消", true)
-				if job.pendingConflict() < 0 && job.state() != needsGrant {
-					add("r", "Retry", "重试", true)
-				}
 			}
-			add("Esc", "Back", "返回", true)
-			add("q", "Quit", "退出", true)
 		}
+		add("h/Esc", "Back", "返回", true)
+		add("?", "Help", "帮助", false)
 	}
 	return renderShortcuts(items, width, m.theme)
 }
 
 func renderShortcuts(items []shortcut, width int, th theme) string {
-	const sep = "  "
+	const sep = "   "
 	formatFull := func(list []shortcut) (string, int) {
 		var b strings.Builder
 		total := 0
@@ -439,7 +746,6 @@ func renderShortcuts(items []shortcut, width int, th theme) string {
 	if out, w := formatFull(core); w <= width {
 		return out
 	}
-	// Ultra-narrow fallback: show key names only.
 	keys := make([]string, 0, len(core))
 	for _, item := range core {
 		keys = append(keys, item.key)
@@ -447,16 +753,14 @@ func renderShortcuts(items []shortcut, width int, th theme) string {
 	return ansi.Truncate(strings.Join(keys, " "), width, "")
 }
 
-func listHeading(th theme, label string, cursor, total int, more bool, panHint string) string {
-	if total == 0 {
-		return th.heading(label)
+func (m *Model) selectedTrackCount() int {
+	n := 0
+	for i := range m.album.Tracks {
+		if m.selected[i] {
+			n++
+		}
 	}
-	pos := min(max(cursor+1, 1), total)
-	suffix := fmt.Sprintf(" · %d/%d", pos, total)
-	if more {
-		suffix += "+"
-	}
-	return th.heading(label) + th.mutedText(suffix+panHint)
+	return n
 }
 
 func formatSummary(options []site.Format) string {

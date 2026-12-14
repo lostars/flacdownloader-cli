@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -252,4 +253,125 @@ func TestTop(t *testing.T) {
 			t.Fatalf("%+v %v", got, err)
 		}
 	})
+}
+
+func TestAlbumNotFoundFriendlyMessage(t *testing.T) {
+	t.Run("qobuz 404", func(t *testing.T) {
+		c := script(t, exchange{method: "GET", address: mainURL + "/api/qobuz/album/missing", status: 404, reply: `{"error":"not_found"}`})
+		_, err := c.Album(t.Context(), "missing")
+		if err == nil {
+			t.Fatal("expected error for 404 album")
+		}
+		var h *HTTPError
+		if !errors.As(err, &h) || h.Status != 404 {
+			t.Fatalf("expected wrapped 404 HTTPError, got %v", err)
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "isn't available in our region") && !strings.Contains(msg, "此专辑在我们的地区不可用") {
+			t.Fatalf("unexpected 404 album message: %q", msg)
+		}
+	})
+
+	t.Run("qobuz 503", func(t *testing.T) {
+		c := script(t,
+			exchange{method: "GET", address: mainURL + "/api/qobuz/album/down", status: 503},
+			exchange{method: "GET", address: mainURL + "/api/qobuz/album/down", status: 503},
+			exchange{method: "GET", address: mainURL + "/api/qobuz/album/down", status: 503},
+		)
+		_, err := c.Album(t.Context(), "down")
+		if err == nil {
+			t.Fatal("expected error for 503 album")
+		}
+		var h *HTTPError
+		if !errors.As(err, &h) || h.Status != 503 {
+			t.Fatalf("expected wrapped 503 HTTPError, got %v", err)
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "Qobuz is unavailable right now") && !strings.Contains(msg, "Qobuz 暂时不可用") {
+			t.Fatalf("unexpected 503 album message: %q", msg)
+		}
+	})
+
+	t.Run("tidal 404", func(t *testing.T) {
+		c := script(t,
+			exchange{method: "GET", address: mainURL + "/api/tidal/keys", reply: `{"token":"tok","countryCode":"US"}`},
+			exchange{method: "GET", address: tidalAPIURL + "/albums/999?countryCode=US", status: 404},
+		)
+		_, err := c.TidalAlbum(t.Context(), "999")
+		if err == nil {
+			t.Fatal("expected error for 404 TIDAL album")
+		}
+		var h *HTTPError
+		if !errors.As(err, &h) || h.Status != 404 {
+			t.Fatalf("expected wrapped 404 HTTPError, got %v", err)
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "isn't available in our region") && !strings.Contains(msg, "此专辑在我们的地区不可用") {
+			t.Fatalf("unexpected 404 TIDAL album message: %q", msg)
+		}
+	})
+}
+
+func TestSearchWithCustomLimit(t *testing.T) {
+	t.Run("deezer direct custom limit", func(t *testing.T) {
+		c := script(t, exchange{
+			method:  "GET",
+			address: deezerURL + "/search?index=0&limit=36&q=daft",
+			reply:   `{"data":[{"id":1,"title":"One","link":"https://www.deezer.com/track/1","artist":{"name":"Daft"}}],"next":"https://api.deezer.com/search?index=36"}`,
+		})
+		got, err := c.SearchWithLimit(t.Context(), Deezer, "daft", 0, 36)
+		if err != nil || len(got.Tracks) != 1 || !got.HasMore {
+			t.Fatalf("unexpected deezer custom limit result: %+v %v", got, err)
+		}
+	})
+
+	t.Run("tidal albums custom limit clamped to 50", func(t *testing.T) {
+		c := script(t,
+			exchange{method: "GET", address: mainURL + "/api/tidal/keys", reply: `{"token":"tok","countryCode":"US"}`},
+			exchange{
+				method:  "GET",
+				address: tidalAPIURL + "/search/albums?countryCode=US&limit=50&offset=0&query=queen",
+				reply:   `{"items":[{"id":10,"title":"Greatest Hits","artist":{"name":"Queen"}}],"totalNumberOfItems":60}`,
+			},
+		)
+		got, err := c.SearchTidalAlbumsWithLimit(t.Context(), "queen", 0, 80)
+		if err != nil || len(got.Albums) != 1 || !got.HasMore {
+			t.Fatalf("unexpected tidal custom limit result: %+v %v", got, err)
+		}
+	})
+}
+
+func TestTopChartsRegionsAndSources(t *testing.T) {
+	c := script(t, exchange{
+		method:  "GET",
+		address: mainURL + "/api/top/web",
+		reply: `{
+			"paises":[{"iso":"us","name":"United States"},{"iso":"fr","name":"France"}],
+			"tuPais":"France",
+			"tops":{
+				"global":[{"id":"1","title":"Global Hit","source":"qobuz","artist":"A"}],
+				"United States":[{"id":"2","title":"US Hit","source":"deezer","artist":"B"}],
+				"France":[{"id":"3","title":"FR Hit","source":"qobuz","artist":"C"}]
+			},
+			"plataformas":{
+				"qobuz":[{"id":"4","title":"Qobuz Hit","source":"qobuz","artist":"D"}],
+				"tidal":[{"id":"5","title":"Tidal Hit","source":"tidal","artist":"E"}],
+				"deezer":[{"id":"6","title":"Deezer Hit","source":"deezer","artist":"F"}]
+			}
+		}`,
+	})
+	charts, err := c.TopCharts(t.Context())
+	if err != nil {
+		t.Fatalf("TopCharts error: %v", err)
+	}
+	tabs := charts.Tabs()
+	if len(tabs) != 6 {
+		t.Fatalf("expected 6 tabs (global + 2 regions + 3 sources), got %d: %+v", len(tabs), tabs)
+	}
+	if def := charts.DefaultTabIndex(); def != 2 || tabs[def].Key != "France" {
+		t.Fatalf("expected default tab France (idx 2), got idx=%d key=%q", def, tabs[def].Key)
+	}
+	if !tabs[3].IsSource || tabs[3].Source != Qobuz || len(tabs[3].Tracks) != 1 || tabs[3].Tracks[0].Title != "Qobuz Hit" {
+		t.Fatalf("unexpected Qobuz source tab: %+v", tabs[3])
+	}
 }

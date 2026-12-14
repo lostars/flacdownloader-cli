@@ -132,6 +132,10 @@ type Album struct {
 	Date         string  `json:"date"`
 	Year         ID      `json:"year"`
 	UPC          string  `json:"upc"`
+	Label        string  `json:"label"`
+	Genre        string  `json:"genre"`
+	Copyright    string  `json:"copyright"`
+	Explicit     bool    `json:"explicit"`
 	DiscCount    int     `json:"discCount"`
 	TrackCount   int     `json:"tracksCount"`
 	BitDepth     int     `json:"bitDepth"`

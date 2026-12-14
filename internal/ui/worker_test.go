@@ -249,10 +249,10 @@ func TestGlobalStatusChangesOnlyHeaderAndFooter(t *testing.T) {
 	body := &m.bodyCache[0]
 	m.Update(statusTick{m.statusNow.Add(time.Second)})
 	after := strings.Split(ansi.Strip(m.View().Content), "\n")
-	if !strings.Contains(before[0], "00:10") || !strings.Contains(after[0], "00:09") || body != &m.bodyCache[0] {
+	if !strings.Contains(strings.Join(before[:2], " "), "00:10") || !strings.Contains(strings.Join(after[:2], " "), "00:09") || body != &m.bodyCache[0] {
 		t.Fatal("credential countdown did not update in place")
 	}
-	if !slices.Equal(before[2:len(before)-3], after[2:len(after)-3]) {
+	if !slices.Equal(before[3:len(before)-3], after[3:len(after)-3]) {
 		t.Fatal("clock tick changed the foreground content")
 	}
 	for _, phrase := range []string{"总任务 2", "已完成 1", "已失败 1", "4.0 KiB/s"} {
@@ -429,19 +429,28 @@ func TestQueueSeparatesDetailsAndShowsAbsoluteCompletedPaths(t *testing.T) {
 	if view := ansi.Strip(m.View().Content); !strings.Contains(view, wantConflict) || strings.Contains(view, trackPath) {
 		t.Fatalf("file conflict lost the configured path: %s", view)
 	}
-	// Completed single track displays the absolute track file path (wrapped to content width).
-	m.Update(workerEvent{key: trackKey{job: 0}, id: 1, result: download.Result{Path: trackPath}})
-	singleView := ansi.Strip(m.View().Content)
-	if m.queue.items[0].last.Path != trackPath || !strings.Contains(strings.ReplaceAll(singleView, "\n", ""), trackPath) {
-		t.Fatalf("completed single track did not display absolute file path %q: %s", trackPath, singleView)
+	rightPaneJoined := func(view string) string {
+		var b strings.Builder
+		for _, line := range strings.Split(ansi.Strip(view), "\n") {
+			if _, right, ok := strings.Cut(line, " │ "); ok {
+				b.WriteString(strings.TrimSpace(right))
+			}
+		}
+		return b.String()
 	}
-	// Completed album displays the absolute album directory path (wrapped to content width).
+	// Completed single track displays the absolute track file path (wrapped inside preview pane).
+	m.Update(workerEvent{key: trackKey{job: 0}, id: 1, result: download.Result{Path: trackPath}})
+	singleView := m.View().Content
+	if m.queue.items[0].last.Path != trackPath || !strings.Contains(rightPaneJoined(singleView), trackPath) {
+		t.Fatalf("completed single track did not display absolute file path %q: %s", trackPath, ansi.Strip(singleView))
+	}
+	// Completed album displays the absolute album directory path (wrapped inside preview pane).
 	m.Update(workerEvent{key: trackKey{job: 1}, id: 2, result: download.Result{Path: trackPath}})
 	m.Update(key(tea.KeyDown))
-	albumView := ansi.Strip(m.View().Content)
-	albumJoined := strings.ReplaceAll(albumView, "\n", "")
+	albumView := m.View().Content
+	albumJoined := rightPaneJoined(albumView)
 	if m.queue.items[1].last.Path != albumDir || !strings.Contains(albumJoined, albumDir) || strings.Contains(albumJoined, trackPath) {
-		t.Fatalf("completed album did not display absolute album directory %q: %s", albumDir, albumView)
+		t.Fatalf("completed album did not display absolute album directory %q: %s", albumDir, ansi.Strip(albumView))
 	}
 }
 
@@ -456,7 +465,7 @@ func TestExitWaitsForActiveTransferToStop(t *testing.T) {
 		runID: 2,
 		items: []queueItem{{tracks: []queueTrack{{state: downloading}}}, {tracks: []queueTrack{{state: downloading}}}, {tracks: []queueTrack{{}}}},
 	}
-	_, cmd := m.Update(key('q'))
+	_, cmd := m.Update(tea.KeyPressMsg(tea.Key{Code: 'c', Mod: tea.ModCtrl}))
 	if cmd != nil || canceledCount != 2 || !m.quitting || m.queue.items[0].state() != canceling || m.queue.items[1].state() != canceling {
 		t.Fatal("exit did not wait for the active task to retain its temporary file")
 	}
