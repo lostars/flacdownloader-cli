@@ -220,11 +220,40 @@ func formatCacheKey(track Track) string {
 	}
 }
 
+var deezerFormats = []Format{
+	{ID: "flac", Label: "FLAC"},
+	{ID: "mp3_320", Label: "MP3 320"},
+	{ID: "mp3_128", Label: "MP3 128"},
+}
+
+// CachedFormats returns formats without network I/O when the source uses fixed
+// options (Deezer) or the track's formats are already cached in memory.
+func (c *Client) CachedFormats(track Track) ([]Format, bool) {
+	if track.Source == Deezer {
+		return slices.Clone(deezerFormats), true
+	}
+	if c == nil {
+		return nil, false
+	}
+	cacheKey := formatCacheKey(track)
+	if cacheKey == "" {
+		return nil, false
+	}
+	c.mu.Lock()
+	cached, ok := c.formatCache[cacheKey]
+	c.mu.Unlock()
+	if !ok {
+		return nil, false
+	}
+	return slices.Clone(cached), true
+}
+
 func (c *Client) Formats(ctx context.Context, track Track) ([]Format, error) {
+	if track.Source == Deezer {
+		return slices.Clone(deezerFormats), nil
+	}
 	var q url.Values
 	switch track.Source {
-	case Deezer:
-		return []Format{{"flac", "FLAC"}, {"mp3_320", "MP3 320"}, {"mp3_128", "MP3 128"}}, nil
 	case Qobuz:
 		q = url.Values{"url": {track.URL}}
 		if track.BitDepth > 0 {

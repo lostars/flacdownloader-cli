@@ -905,3 +905,23 @@ func TestQualityModalOverlayAndQuickSelect(t *testing.T) {
 		}
 	}
 }
+
+func TestDeezerQualityModalOpensImmediately(t *testing.T) {
+	for _, topMode := range []bool{false, true} {
+		m := testModel(t, config.Defaults())
+		m.page = tracks
+		m.topMode = topMode
+		m.tracks = []site.Track{{
+			ID:     "2602481572",
+			Source: site.Deezer,
+			URL:    "https://www.deezer.com/track/2602481572",
+			Title:  "Silence",
+			Artist: "Jay Chou",
+		}}
+		_, cmd := m.Update(key(tea.KeyEnter))
+		if m.loading || !m.formatOpen || len(m.formats) != 3 || m.formats[0].ID != "flac" {
+			t.Fatalf("Deezer topMode=%v should open quality modal immediately without loading: loading=%v open=%v formats=%+v cmd=%v",
+				topMode, m.loading, m.formatOpen, m.formats, cmd)
+		}
+	}
+}

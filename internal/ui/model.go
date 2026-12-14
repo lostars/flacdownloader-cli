@@ -1457,6 +1457,20 @@ func (m *Model) search(appendPage bool) tea.Cmd {
 }
 
 func (m *Model) selectTrack(t site.Track, resolve bool) tea.Cmd {
+	// Deezer uses fixed formats and its download endpoints only need url/title/artist,
+	// so both search results and Top Charts can open the quality modal immediately.
+	if t.Source == site.Deezer {
+		if opts, ok := m.client.CachedFormats(t); ok {
+			m.openFormatModal([]site.Track{t}, opts, false)
+			return nil
+		}
+	}
+	if !resolve && m.client != nil {
+		if opts, ok := m.client.CachedFormats(t); ok {
+			m.openFormatModal([]site.Track{t}, opts, false)
+			return nil
+		}
+	}
 	return m.load(func(ctx context.Context) loaded {
 		if resolve {
 			enriched, err := m.client.Resolve(ctx, t.Source, t.URL)
