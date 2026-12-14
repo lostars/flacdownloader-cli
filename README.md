@@ -7,7 +7,7 @@ A terminal client for Flac Downloader built with Go and Bubble Tea v2. Supports 
 ## Features
 
 - **Multi-source Search & Direct Links**: Search or paste track/album URLs for **Qobuz**, **TIDAL**, and **Deezer**; browse regional and platform **Top Charts** (`Ctrl+T`).
-- **Responsive Terminal UI**: Adapts cleanly to terminal size and light/dark themes, with wide-screen split-pane metadata & cover previews and unified inline popups (global search, quality selector, keybindings help).
+- **Responsive Terminal UI**: Adapts cleanly to terminal size and light/dark themes, with wide-screen split-pane metadata & cover previews and unified inline popups (quality selector, keybindings help, exit confirmation).
 - **Terminal Cover Art**: Renders album art via the Kitty Graphics Protocol in Ghostty and Kitty (including over SSH via `XTVERSION` detection and automatic TrueColor upgrade), with automatic Unicode half-block fallback in Termux and other terminals.
 - **Metadata & High-Res Cover Embedding**: Writes FLAC Vorbis Comments / MP3 ID3v2 tags and embeds artwork automatically (original `_org.jpg` for Qobuz, automatic `origin.jpg` → `1280x1280.jpg` → `640x640.jpg` upgrade for TIDAL, `cover_xl` for Deezer).
 - **Resumable Background Queue**: Concurrent site/source download slots, per-album track pacing, HTTP 429 `Retry-After` handling, conflict resolution (Skip / Overwrite), and persistent resume state across restarts.
@@ -74,7 +74,7 @@ When a credential is rejected, affected jobs pause in the download queue without
 | `Tab` | Toggle download queue from any view |
 | `Enter` | Resolve file conflict in queue (`s` Skip / `o` Overwrite) |
 | `x` / `r` | Cancel job (keeps partial files) / retry failed or canceled job |
-| `s` | Open global search popup (from non-input views) |
+| `s` | Jump to search page (from non-input views) |
 | `?` | Show keybindings help popup |
 | `Esc` | Close popup, clear filter, cancel loading, or go back |
 | `q` / `Ctrl+C` | Quit (`Ctrl+C` twice while stopping downloads forces immediate exit) |

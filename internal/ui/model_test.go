@@ -864,12 +864,12 @@ func TestQualityModalOverlayAndQuickSelect(t *testing.T) {
 	}
 	m.Update(key(tea.KeyEsc))
 
-	// s global search modal opened from tracks overlays on top of the tracks list.
+	// s jumps straight to standalone search page (not overlaid on the tracks list), and Esc returns.
 	m.closeFormatModal()
 	m.Update(key('s'))
-	searchOverlay := ansi.Strip(m.View().Content)
-	if m.displayPage() != query || !strings.Contains(searchOverlay, "┌") || !strings.Contains(searchOverlay, "Track One") {
-		t.Fatalf("expected global search modal overlaid on tracks view:\n%s", searchOverlay)
+	searchPage := ansi.Strip(m.View().Content)
+	if m.displayPage() != query || !strings.Contains(searchPage, "┌") || strings.Contains(searchPage, "Track One") {
+		t.Fatalf("expected s to jump directly to standalone search page:\n%s", searchPage)
 	}
 	m.Update(key(tea.KeyEsc))
 	m.openFormatModal([]site.Track{m.tracks[1]}, []site.Format{

@@ -237,10 +237,10 @@ func (m *Model) queryLowerLines(innerW, availHistory int) []modalLine {
 	return rows
 }
 
-// homeQueryView renders the startup search screen with only the search input enclosed
+// queryPageView renders the search screen with only the search input enclosed
 // in the unified ┌─┐ / │ │ / └─┘ box style, keeping header and lower content aligned
 // inside the box width.
-func (m *Model) homeQueryView(width, height int) []string {
+func (m *Model) queryPageView(width, height int) []string {
 	th := m.theme
 	boxW := min(max(36, (width*64)/100), min(width, 76))
 	if width < 36 {
@@ -319,43 +319,4 @@ func (m *Model) homeQueryView(width, height int) []string {
 		out = append(out, leftPad+line)
 	}
 	return out
-}
-
-// queryModalBox builds the full unified popup modal used when invoking global search (`s`)
-// as an overlay on top of a list or queue view.
-func (m *Model) queryModalBox(maxW, maxH int) ([]string, int, int) {
-	th := m.theme
-	boxW := min(max(36, (maxW*60)/100), min(maxW, 74))
-	if maxW < 36 {
-		boxW = max(5, maxW)
-	}
-	innerW := max(1, boxW-4)
-
-	title := m.queryTargetLabel()
-	titleRight := i18n.T("Ctrl+S switch source", "Ctrl+S 切换来源")
-	if m.queryPick {
-		titleRight = i18n.T("Esc cancel", "Esc 取消")
-	}
-
-	var rows []modalLine
-	if m.maintenance {
-		warn := ansi.Truncate(i18n.T("Site under maintenance", "站点维护中"), innerW, "…")
-		rows = append(rows, modalLine{styled: th.warnText(warn), width: ansi.StringWidth(warn)})
-	}
-	inputLine := m.queryInputLine(innerW)
-	rows = append(rows, modalLine{styled: inputLine, width: ansi.StringWidth(inputLine)})
-	rows = append(rows, m.queryCueLine(innerW))
-	rows = append(rows, m.queryLowerLines(innerW, maxH-(len(rows)+6))...)
-
-	box, actualW := buildModalBox(title, titleRight, "", rows, innerW, maxH, th)
-
-	const anchorBoxH = 14
-	topRow := 0
-	if maxH > anchorBoxH {
-		topRow = max(1, (maxH-anchorBoxH)/3)
-	}
-	if topRow+len(box) > maxH {
-		topRow = max(0, maxH-len(box))
-	}
-	return box, actualW, topRow
 }

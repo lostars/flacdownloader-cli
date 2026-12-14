@@ -117,24 +117,6 @@ func (m *Model) renderPageBody(target page, l uiLayout, bodyHeight int) []string
 	return out
 }
 
-func (m *Model) renderSearchBackground(l uiLayout, bodyHeight int) []string {
-	if m.isHomeQuery() {
-		return nil
-	}
-	savedPage, savedCursor, savedQueue := m.page, m.cursor, m.queue.open
-	defer func() {
-		m.page, m.cursor, m.queue.open = savedPage, savedCursor, savedQueue
-	}()
-	m.page = m.queryReturnPage
-	m.cursor = m.queryReturnCursor
-	m.queue.open = m.queryReturnQueue
-	target := m.queryReturnPage
-	if m.queryReturnQueue {
-		target = queuePage
-	}
-	return m.renderPageBody(target, l, bodyHeight)
-}
-
 func (m *Model) View() tea.View {
 	l := m.layout()
 	active := m.displayPage()
@@ -152,19 +134,13 @@ func (m *Model) View() tea.View {
 		body = m.renderPageBody(queuePage, l, bodyHeight)
 	} else if active == query {
 		if m.bodyCache == nil {
-			if m.isHomeQuery() {
-				padStr := strings.Repeat(" ", l.padX)
-				home := m.homeQueryView(l.innerWidth, bodyHeight)
-				cached := make([]string, len(home))
-				for i, line := range home {
-					cached[i] = padStr + ansi.Truncate(line, l.innerWidth, "…")
-				}
-				m.bodyCache = cached
-			} else {
-				base := m.renderSearchBackground(l, bodyHeight)
-				modal, boxW, topRow := m.queryModalBox(l.innerWidth, bodyHeight)
-				m.bodyCache = overlayModal(base, modal, boxW, l.padX, l.innerWidth, bodyHeight, topRow, m.theme.noColor)
+			padStr := strings.Repeat(" ", l.padX)
+			centered := m.queryPageView(l.innerWidth, bodyHeight)
+			cached := make([]string, len(centered))
+			for i, line := range centered {
+				cached[i] = padStr + ansi.Truncate(line, l.innerWidth, "…")
 			}
+			m.bodyCache = cached
 		}
 		body = m.bodyCache
 	} else {

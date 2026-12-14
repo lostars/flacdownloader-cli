@@ -1658,7 +1658,7 @@ func (m *Model) syncActiveCover(debounce bool) tea.Cmd {
 	if target == "" {
 		m.cover.debounceSeq++
 		m.cancelCoverFetch()
-		if !m.queue.open && !m.helpOpen && !m.formatOpen && !m.quitConfirm && !(m.page == query && !m.isHomeQuery()) {
+		if !m.queue.open && !m.helpOpen && !m.formatOpen && !m.quitConfirm {
 			return m.clearKittyCover()
 		}
 		return nil
