@@ -328,14 +328,14 @@ func (j queueItem) pendingConflict() int {
 
 func (j queueItem) label() string {
 	if j.pendingConflict() >= 0 {
-		return i18n.T("Conflict", "待确认")
+		return "! " + i18n.T("Conflict", "待确认")
 	}
 	switch j.state() {
 	case queued:
 		if j.nextAt.After(time.Now()) {
-			return i18n.T("Cooldown", "专辑间隔")
+			return "· " + i18n.T("Cooldown", "专辑间隔")
 		}
-		return i18n.T("Queued", "等待中")
+		return "· " + i18n.T("Queued", "等待中")
 	case downloading:
 		var active int
 		var phase string
@@ -346,30 +346,30 @@ func (j queueItem) label() string {
 			}
 		}
 		if active > 1 {
-			return i18n.Tf("Active %d", "进行中 %d 首", active)
+			return "› " + i18n.Tf("Active %d", "进行中 %d 首", active)
 		}
 		switch phase {
 		case download.PhaseDownload():
-			return i18n.T("Downloading", "传输中")
+			return "› " + i18n.T("Downloading", "传输中")
 		case download.PhaseWaitConn():
-			return i18n.T("Connecting", "连接中")
+			return "› " + i18n.T("Connecting", "连接中")
 		case download.PhaseTagging():
-			return i18n.T("Tagging", "写入标签")
+			return "› " + i18n.T("Tagging", "写入标签")
 		default:
-			return i18n.T("Preparing", "准备中")
+			return "› " + i18n.T("Preparing", "准备中")
 		}
 	case needsGrant:
-		return i18n.T("Needs fd_sp", "待更新凭证")
+		return "! " + i18n.T("Needs fd_sp", "待更新凭证")
 	case rateLimited:
-		return i18n.T("Rate limited", "限流等待")
+		return "· " + i18n.T("Rate limited", "限流等待")
 	case canceling:
-		return i18n.T("Canceling", "取消中")
+		return "· " + i18n.T("Canceling", "取消中")
 	case completed:
-		return i18n.T("Done", "已完成")
+		return "✓ " + i18n.T("Done", "已完成")
 	case downloadFailed:
-		return i18n.T("Failed", "已失败")
+		return "✕ " + i18n.T("Failed", "已失败")
 	default:
-		return i18n.T("Canceled", "已取消")
+		return "· " + i18n.T("Canceled", "已取消")
 	}
 }
 
@@ -433,11 +433,17 @@ func (j queueItem) previewLines(width, height int, th theme) []string {
 	for _, track := range j.tracks {
 		if track.state == downloading {
 			progress := track.progress
-			label := safe(progress.Phase)
-			if progress.Bytes > 0 {
-				label = progressLine(progress.Bytes, progress.Total)
+			if progress.Total > 0 {
+				barW := min(12, max(6, width/3))
+				extra = append(extra, th.progressBar(progress.Bytes, progress.Total, barW)+" "+progressLine(progress.Bytes, progress.Total))
+				extra = append(extra, th.mutedText(safe(track.task.Track.Title)))
+			} else {
+				label := safe(progress.Phase)
+				if progress.Bytes > 0 {
+					label = progressLine(progress.Bytes, progress.Total)
+				}
+				extra = append(extra, label+" · "+safe(track.task.Track.Title))
 			}
-			extra = append(extra, label+" · "+safe(track.task.Track.Title))
 		}
 	}
 	if done > 0 && j.last.Path != "" {
@@ -498,11 +504,16 @@ func (j queueItem) details(width, height int, th theme) []string {
 	for _, track := range j.tracks {
 		if track.state == downloading && len(lines) < height {
 			progress := track.progress
-			label := safe(progress.Phase)
-			if progress.Bytes > 0 {
-				label = progressLine(progress.Bytes, progress.Total)
+			if progress.Total > 0 {
+				bar := th.progressBar(progress.Bytes, progress.Total, 12)
+				lines = append(lines, bar+" "+progressLine(progress.Bytes, progress.Total)+" · "+safe(track.task.Track.Title))
+			} else {
+				label := safe(progress.Phase)
+				if progress.Bytes > 0 {
+					label = progressLine(progress.Bytes, progress.Total)
+				}
+				lines = append(lines, label+" · "+safe(track.task.Track.Title))
 			}
-			lines = append(lines, label+" · "+safe(track.task.Track.Title))
 		}
 	}
 	if done := j.finished(); done > 0 && len(lines) < height {

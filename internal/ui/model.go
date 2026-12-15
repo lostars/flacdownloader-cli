@@ -66,6 +66,7 @@ type Model struct {
 	historyDraft          []rune
 	status, note          string
 	toastUntil            time.Time
+	addedUntil            time.Time
 	maintenance           bool
 	helpOpen              bool
 	quitConfirm           bool
@@ -93,9 +94,11 @@ type Model struct {
 	stateSavePending bool
 	stateSaveDirty   bool
 
-	requestID     int
-	loading       bool
-	cancel        context.CancelFunc
+	requestID      int
+	loading        bool
+	spinnerFrame   int
+	spinnerPending bool
+	cancel         context.CancelFunc
 	queryText     string
 	offset        int
 	more          bool
@@ -159,6 +162,14 @@ func (m *Model) showToast(text string) tea.Cmd {
 	return nil
 }
 
+func (m *Model) showAdded() {
+	now := time.Now()
+	if m.statusNow.After(now) {
+		now = m.statusNow
+	}
+	m.addedUntil = now.Add(2 * time.Second)
+}
+
 func (m *Model) Init() tea.Cmd {
 	cmds := m.runStartupTasks()
 	cmds = append(cmds, tea.RequestBackgroundColor, tea.RequestTerminalVersion, m.statusClock())
@@ -176,8 +187,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.note = ""
 			m.toastUntil = time.Time{}
 		}
+		if !m.addedUntil.IsZero() && !m.statusNow.Before(m.addedUntil) {
+			m.addedUntil = time.Time{}
+		}
 		m.queue.sample(m.statusNow)
 		return m, m.statusClock()
+	case spinnerTick:
+		m.spinnerPending = false
+		if m.loading {
+			m.spinnerFrame = (m.spinnerFrame + 1) % len(spinnerFrames)
+			return m, m.spinnerClock()
+		}
+		m.spinnerFrame = 0
+		return m, nil
 	case workerEvent:
 		if m.displayPage() == queuePage {
 			m.bodyCache = nil
@@ -311,7 +333,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = tea.Batch(cmd, m.syncActiveCover(true))
 		}
 	}
-	return m, tea.Batch(cmd, m.animateTable(), m.statusClock())
+	return m, tea.Batch(cmd, m.animateTable(), m.statusClock(), m.spinnerClock())
 }
 
 func (m *Model) displayPage() page {
@@ -401,10 +423,23 @@ func (m *Model) grantStatus() string {
 
 type statusTick struct{ now time.Time }
 
+type spinnerTick struct{}
+
+var spinnerFrames = []string{"⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"}
+
+func (m *Model) spinnerClock() tea.Cmd {
+	if !m.loading || m.spinnerPending || m.quitting {
+		return nil
+	}
+	m.spinnerPending = true
+	return tea.Tick(100*time.Millisecond, func(time.Time) tea.Msg { return spinnerTick{} })
+}
+
 func (m *Model) statusClock() tea.Cmd {
 	grantValid := m.debug && m.grantExpiry.After(m.statusNow)
 	toastActive := !m.toastUntil.IsZero() && m.toastUntil.After(m.statusNow)
-	if m.statusPending || m.quitting || (!grantValid && !toastActive && len(m.queue.runs) == 0 && m.queue.cooldown().IsZero()) {
+	addedActive := !m.addedUntil.IsZero() && m.addedUntil.After(m.statusNow)
+	if m.statusPending || m.quitting || (!grantValid && !toastActive && !addedActive && len(m.queue.runs) == 0 && m.queue.cooldown().IsZero()) {
 		return nil
 	}
 	m.statusPending = true
@@ -415,6 +450,9 @@ func (m *Model) statusClock() tea.Cmd {
 		}
 		if toastActive {
 			delay = max(0, min(delay, time.Until(m.toastUntil)))
+		}
+		if addedActive {
+			delay = max(0, min(delay, time.Until(m.addedUntil)))
 		}
 	}
 	return tea.Tick(delay, func(now time.Time) tea.Msg { return statusTick{now} })

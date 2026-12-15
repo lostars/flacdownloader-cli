@@ -46,6 +46,7 @@ func (m *Model) cancelLoad() {
 	}
 	m.requestID++
 	m.loading = false
+	m.spinnerFrame = 0
 }
 
 func (m *Model) load(operation func(context.Context) loaded) tea.Cmd {
@@ -53,6 +54,7 @@ func (m *Model) load(operation func(context.Context) loaded) tea.Cmd {
 		m.cancel()
 	}
 	m.loading, m.status = true, ""
+	m.spinnerFrame = 0
 	m.requestID++
 	id := m.requestID
 	ctx, cancel := context.WithCancel(m.ctx)
@@ -340,6 +342,7 @@ func (m *Model) finishLoad(msg loaded) tea.Cmd {
 		return nil
 	}
 	m.loading = false
+	m.spinnerFrame = 0
 	m.cancel = nil
 	if msg.err != nil {
 		m.status = msg.err.Error()

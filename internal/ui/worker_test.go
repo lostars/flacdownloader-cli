@@ -548,7 +548,7 @@ func TestQuitConfirmationModalAllExitTriggers(t *testing.T) {
 				t.Fatalf("expected quit confirmation modal: confirm=%v quitting=%v cmd=%v", m.quitConfirm, m.quitting, cmd)
 			}
 			view := ansi.Strip(m.View().Content)
-			if !strings.Contains(view, "┌") || !strings.Contains(view, "确认退出") || !strings.Contains(view, "1 首正在下载") || !strings.Contains(view, "1 首等待中") {
+			if !strings.Contains(view, "╭") || !strings.Contains(view, "确认退出") || !strings.Contains(view, "1 首正在下载") || !strings.Contains(view, "1 首等待中") {
 				t.Fatalf("unexpected quit confirmation modal view:\n%s", view)
 			}
 

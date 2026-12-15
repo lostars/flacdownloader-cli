@@ -101,7 +101,7 @@ func TestAlbumSpaceTogglesOnlyCurrentTrack(t *testing.T) {
 	}})
 	m.Update(key(tea.KeyDown))
 	m.Update(key(tea.KeySpace))
-	if !m.selected[0] || m.selected[1] || !strings.Contains(ansi.Strip(m.View().Content), "[ ]") {
+	if !m.selected[0] || m.selected[1] || !strings.Contains(ansi.Strip(m.View().Content), "·") || !strings.Contains(ansi.Strip(m.View().Content), "✓") {
 		t.Fatal("space did not deselect the current row")
 	}
 	m.Update(key(tea.KeyEnter))
@@ -160,7 +160,7 @@ func TestHomeSettingsAndShortcutsEachUseOneLine(t *testing.T) {
 		}
 	}
 	homeBody := strings.Join(lines, "\n")
-	if !strings.Contains(homeBody, "┌") || !strings.Contains(homeBody, "└") || !strings.Contains(homeBody, "Qobuz 曲目") || strings.Contains(homeBody, "TIDAL 专辑") {
+	if !strings.Contains(homeBody, "╭") || !strings.Contains(homeBody, "╰") || !strings.Contains(homeBody, "Qobuz 曲目") || strings.Contains(homeBody, "TIDAL 专辑") {
 		t.Fatalf("home view should show unified search modal with only active target: %q", lines)
 	}
 }
@@ -326,7 +326,7 @@ func TestTidalAlbumEntryDisplaysAndReusesCachedFormats(t *testing.T) {
 		t.Fatalf("TIDAL album Enter did not reuse cached formats: page=%d open=%v requests=%d formats=%+v candidates=%d", m.page, m.formatOpen, formatRequests, m.formats, len(m.candidates))
 	}
 	formatView := ansi.Strip(m.View().Content)
-	if !strings.Contains(formatView, "┌") || !strings.Contains(formatView, "└") || !strings.Contains(formatView, "FLAC CD") {
+	if !strings.Contains(formatView, "╭") || !strings.Contains(formatView, "╰") || !strings.Contains(formatView, "FLAC CD") {
 		t.Fatalf("quality modal should render unified modal box with options: %s", formatView)
 	}
 }
@@ -485,7 +485,7 @@ func TestQueryPageCenteredSelectorHistoryAndIntent(t *testing.T) {
 
 	// Centered query layout renders unified modal box without split divider.
 	view := ansi.Strip(m.View().Content)
-	if !strings.Contains(view, "┌") || !strings.Contains(view, "└") || !strings.Contains(view, "Qobuz") {
+	if !strings.Contains(view, "╭") || !strings.Contains(view, "╰") || !strings.Contains(view, "Qobuz") {
 		t.Fatalf("expected centered unified query modal: %s", view)
 	}
 
@@ -505,7 +505,7 @@ func TestQueryPageCenteredSelectorHistoryAndIntent(t *testing.T) {
 	m.input = textInput{}
 	boxRowBefore := -1
 	for i, line := range strings.Split(ansi.Strip(m.View().Content), "\n") {
-		if strings.Contains(line, "┌") {
+		if strings.Contains(line, "╭") {
 			boxRowBefore = i
 			break
 		}
@@ -517,7 +517,7 @@ func TestQueryPageCenteredSelectorHistoryAndIntent(t *testing.T) {
 	pickView := ansi.Strip(m.View().Content)
 	boxRowAfter := -1
 	for i, line := range strings.Split(pickView, "\n") {
-		if strings.Contains(line, "┌") {
+		if strings.Contains(line, "╭") {
 			boxRowAfter = i
 			break
 		}
@@ -577,21 +577,21 @@ func TestQueryPageCenteredSelectorHistoryAndIntent(t *testing.T) {
 	if string(m.input.value) != "radiohead" || m.historyPos != 2 {
 		t.Fatalf("Down with prefilled history[0] should jump to history[1], got %q pos=%d", string(m.input.value), m.historyPos)
 	}
-	// Inline loading stays on current page and shows LOADING / 加载中 in the bottom status bar; Esc cancels in place.
+	// Inline loading stays on current page and shows spinner + LOADING / 加载中 in the bottom-left pill; Esc cancels in place.
 	m.load(func(context.Context) loaded { return loaded{} })
 	if m.page != query || !m.loading {
 		t.Fatalf("load should keep page=query with loading=true, got page=%d loading=%v", m.page, m.loading)
 	}
 	loadView := ansi.Strip(m.View().Content)
-	if !strings.Contains(loadView, "┌") || !strings.Contains(loadView, "加载中") || !strings.Contains(loadView, "正在查询站点…") {
-		t.Fatalf("expected query modal to remain visible with loading in status bar: %s", loadView)
+	if !strings.Contains(loadView, "╭") || !strings.Contains(loadView, spinnerFrames[0]+" 加载中") || strings.Contains(loadView, "正在查询站点") {
+		t.Fatalf("expected query modal to remain visible with spinner loading pill in status bar: %s", loadView)
 	}
 	prevLang := i18n.Current()
 	i18n.Set(i18n.EN)
 	enLoadView := ansi.Strip(m.View().Content)
 	i18n.Set(prevLang)
-	if !strings.Contains(enLoadView, "LOADING") || !strings.Contains(enLoadView, "Querying site…") {
-		t.Fatalf("expected LOADING pill in English locale: %s", enLoadView)
+	if !strings.Contains(enLoadView, spinnerFrames[0]+" LOADING") || strings.Contains(enLoadView, "Querying site") {
+		t.Fatalf("expected spinner LOADING pill in English locale: %s", enLoadView)
 	}
 	m.Update(key(tea.KeyEsc))
 	if m.loading || m.page != query {
@@ -851,7 +851,7 @@ func TestQualityModalOverlayAndQuickSelect(t *testing.T) {
 	}
 
 	view := ansi.Strip(m.View().Content)
-	if !strings.Contains(view, "┌") || !strings.Contains(view, "└") || !strings.Contains(view, "选择音质") ||
+	if !strings.Contains(view, "╭") || !strings.Contains(view, "╰") || !strings.Contains(view, "选择音质") ||
 		!strings.Contains(view, "FLAC 24-bit / 96 kHz") || !strings.Contains(view, "Track One") {
 		t.Fatalf("expected unified quality modal overlaid on tracks view:\n%s", view)
 	}
@@ -859,7 +859,7 @@ func TestQualityModalOverlayAndQuickSelect(t *testing.T) {
 	// ? help modal also overlays on top of the current view instead of clearing it.
 	m.Update(key('?'))
 	helpView := ansi.Strip(m.View().Content)
-	if !m.helpOpen || !strings.Contains(helpView, "┌") || !strings.Contains(helpView, "Track One") {
+	if !m.helpOpen || !strings.Contains(helpView, "╭") || !strings.Contains(helpView, "Track One") {
 		t.Fatalf("expected help modal overlaid on tracks view:\n%s", helpView)
 	}
 	m.Update(key(tea.KeyEsc))
@@ -868,7 +868,7 @@ func TestQualityModalOverlayAndQuickSelect(t *testing.T) {
 	m.closeFormatModal()
 	m.Update(key('s'))
 	searchPage := ansi.Strip(m.View().Content)
-	if m.displayPage() != query || !strings.Contains(searchPage, "┌") || strings.Contains(searchPage, "Track One") {
+	if m.displayPage() != query || !strings.Contains(searchPage, "╭") || strings.Contains(searchPage, "Track One") {
 		t.Fatalf("expected s to jump directly to standalone search page:\n%s", searchPage)
 	}
 	m.Update(key(tea.KeyEsc))
@@ -951,7 +951,7 @@ func TestNarrowDetailPageShortcut(t *testing.T) {
 		t.Fatalf("i on narrow tracks did not open detailPage: page=%d back=%d cursor=%d", m.page, m.detailBack, m.cursor)
 	}
 	view := ansi.Strip(m.View().Content)
-	if !strings.Contains(view, i18n.T("Track Details", "曲目详情")) || !strings.Contains(view, "Nocturne") || !strings.Contains(view, "TWK970500903") || strings.Contains(view, "┌") {
+	if !strings.Contains(view, i18n.T("Track Details", "曲目详情")) || !strings.Contains(view, "Nocturne") || !strings.Contains(view, "TWK970500903") || strings.Contains(view, "╭") {
 		t.Fatalf("detailPage should render full-page metadata without popup box:\n%s", view)
 	}
 	// j/k on detailPage must not corrupt underlying cursor.
@@ -1298,7 +1298,7 @@ func TestAlbumSearchQuickDownloadAndNarrowConflictModal(t *testing.T) {
 			t.Fatalf("expected confirming choice 0, got confirming=%v choice=%d", m.queue.confirming, m.queue.choice)
 		}
 		view := ansi.Strip(m.View().Content)
-		if !strings.Contains(view, "Esc") || !strings.Contains(view, "┌") {
+		if !strings.Contains(view, "Esc") || !strings.Contains(view, "╭") {
 			t.Fatalf("narrow conflict modal should show Esc option inside modal box:\n%s", view)
 		}
 		// Navigate right 4 times to reach Esc (choice 4), then Enter cancels without resolving conflict.
@@ -1414,7 +1414,7 @@ func TestQueueClearCompletedAndDeleteWithConfirmModals(t *testing.T) {
 		t.Fatalf("expected clear-completed confirm modal, got %v", m.queue.actionConfirm)
 	}
 	modalView := ansi.Strip(m.View().Content)
-	if !strings.Contains(modalView, "清空已完成任务") || !strings.Contains(modalView, "┌") {
+	if !strings.Contains(modalView, "清空已完成任务") || !strings.Contains(modalView, "╭") {
 		t.Fatalf("expected clear confirm modal box:\n%s", modalView)
 	}
 	m.Update(key(tea.KeyEsc))
@@ -1447,5 +1447,95 @@ func TestQueueClearCompletedAndDeleteWithConfirmModals(t *testing.T) {
 	m.Update(key('2'))
 	if m.queue.actionConfirm != queueActionNone || len(m.queue.items) != 0 {
 		t.Fatalf("expected job deleted after confirm, confirm=%v len=%d", m.queue.actionConfirm, len(m.queue.items))
+	}
+}
+
+func TestVisualPolishHeaderSpinnerProgressAndIcons(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.PreferPolicy = "flac_high"
+	m := testModel(t, cfg)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+
+	// 1. Header prefer_policy uses clean foreground text (no pill background, no star).
+	rawView := m.View().Content
+	plainView := ansi.Strip(rawView)
+	if !strings.Contains(plainView, "偏好 FLAC HIGH") || strings.Contains(plainView, "★") {
+		t.Fatalf("expected clean prefer policy label without star:\n%s", plainView)
+	}
+	if !m.theme.noColor && strings.Contains(rawView, m.theme.pillOK) {
+		t.Fatalf("header prefer policy should not render solid pillOK background block")
+	}
+
+	// 2. Loading spinner renders inside the bottom-left pill (no querying text/timer), advances on spinnerTick, and stops when done.
+	m.page = tracks
+	m.queryText = "daft punk"
+	m.loading = true
+	loadView := ansi.Strip(m.View().Content)
+	if !strings.Contains(loadView, spinnerFrames[0]+" 加载中") || strings.Contains(loadView, "正在查询站点") {
+		t.Fatalf("expected compact spinner loading pill in status bar:\n%s", loadView)
+	}
+	_, tickCmd := m.Update(spinnerTick{})
+	if tickCmd == nil || m.spinnerFrame != 1 {
+		t.Fatalf("spinnerTick while loading should advance frame and reschedule: frame=%d cmd=%v", m.spinnerFrame, tickCmd)
+	}
+	loadView2 := ansi.Strip(m.View().Content)
+	if !strings.Contains(loadView2, spinnerFrames[1]+" 加载中") {
+		t.Fatalf("expected second spinner frame inside loading pill:\n%s", loadView2)
+	}
+	m.loading = false
+	_, idleCmd := m.Update(spinnerTick{})
+	if idleCmd != nil || m.spinnerFrame != 0 {
+		t.Fatalf("spinnerTick after loading finished should reset and stop: frame=%d cmd=%v", m.spinnerFrame, idleCmd)
+	}
+
+	// 2b. Enqueue flashes green ADDED / 已加入 pill briefly without long toast text, then reverts on statusTick.
+	m.showAdded()
+	addedRaw := m.View().Content
+	addedPlain := ansi.Strip(addedRaw)
+	if !strings.Contains(addedPlain, "已加入") || m.note != "" {
+		t.Fatalf("expected brief 已加入 pill without bottom toast note:\n%s", addedPlain)
+	}
+	if !m.theme.noColor && !strings.Contains(addedRaw, m.theme.pillOK) {
+		t.Fatalf("expected 已加入 pill to use green pillOK style")
+	}
+	prevLang := i18n.Current()
+	i18n.Set(i18n.EN)
+	enAdded := ansi.Strip(m.View().Content)
+	i18n.Set(prevLang)
+	if !strings.Contains(enAdded, "ADDED") {
+		t.Fatalf("expected ADDED pill in English locale:\n%s", enAdded)
+	}
+	m.Update(statusTick{now: m.addedUntil.Add(time.Second)})
+	reverted := ansi.Strip(m.View().Content)
+	if strings.Contains(reverted, "已加入") || !strings.Contains(reverted, "浏览") {
+		t.Fatalf("expected pill to revert to 浏览 after addedUntil elapsed:\n%s", reverted)
+	}
+
+	// 3. Queue status icons & chunky block progress bar (wide split preview + narrow details).
+	m.queue.open = true
+	m.queue.items = []queueItem{
+		{
+			id: 1, name: "Active Album", artist: "Artist", source: site.Qobuz, quality: "FLAC CD",
+			tracks: []queueTrack{{
+				task:     download.Task{Track: site.Track{ID: "1", Title: "Song A"}, Format: site.Format{ID: "6", Label: "FLAC CD"}},
+				state:    downloading,
+				progress: download.Event{Phase: download.PhaseDownload(), Bytes: 5 << 20, Total: 10 << 20},
+			}},
+		},
+		{id: 2, name: "Done Song", tracks: []queueTrack{{state: completed}}},
+		{id: 3, name: "Failed Song", tracks: []queueTrack{{state: downloadFailed}}},
+		{id: 4, name: "Queued Song", tracks: []queueTrack{{state: queued}}},
+		{id: 5, name: "Conflict Song", tracks: []queueTrack{{state: downloading, reply: make(chan bool, 1)}}},
+	}
+	wideQueue := ansi.Strip(m.View().Content)
+	for _, want := range []string{"› 传输中", "✓ 已完成", "✕ 已失败", "· 等待中", "! 待确认", "█", "░", "50%"} {
+		if !strings.Contains(wideQueue, want) {
+			t.Fatalf("wide queue view missing %q:\n%s", want, wideQueue)
+		}
+	}
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	narrowQueue := ansi.Strip(m.View().Content)
+	if !strings.Contains(narrowQueue, "█") || !strings.Contains(narrowQueue, "░") || !strings.Contains(narrowQueue, "50%") {
+		t.Fatalf("narrow queue details missing block progress bar:\n%s", narrowQueue)
 	}
 }

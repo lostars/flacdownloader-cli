@@ -12,6 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/term"
+
 	"flacdownloader/internal/config"
 	"flacdownloader/internal/download"
 	"flacdownloader/internal/i18n"
@@ -247,11 +250,44 @@ func isTTYWriter(w io.Writer) bool {
 	if !ok {
 		return false
 	}
-	info, err := f.Stat()
-	if err != nil {
-		return false
+	return term.IsTerminal(f.Fd())
+}
+
+func ttyWidth(w io.Writer) int {
+	if f, ok := w.(*os.File); ok {
+		if width, _, err := term.GetSize(f.Fd()); err == nil && width > 0 {
+			return width
+		}
 	}
-	return (info.Mode() & os.ModeCharDevice) != 0
+	return 80
+}
+
+func cliSingleLine(s string, maxW int) string {
+	s = strings.NewReplacer("\r", " ", "\n", " ").Replace(s)
+	if maxW > 0 {
+		s = ansi.Truncate(s, maxW, "…")
+	}
+	return s
+}
+
+func formatCLITTYFrame(dynamicLines, finalLines []string, termWidth, prevLines int, final bool) (string, int) {
+	maxW := max(1, termWidth-1)
+	var buf strings.Builder
+	if prevLines > 0 {
+		fmt.Fprintf(&buf, "\r\x1b[%dA\x1b[J", prevLines)
+	}
+	for _, line := range dynamicLines {
+		buf.WriteString(cliSingleLine(line, maxW))
+		buf.WriteByte('\n')
+	}
+	if final {
+		for _, line := range finalLines {
+			buf.WriteString(line)
+			buf.WriteByte('\n')
+		}
+		return buf.String(), 0
+	}
+	return buf.String(), len(dynamicLines)
 }
 
 func formatCLIBytes(n int64) string {
@@ -278,10 +314,27 @@ func formatCLISpeed(bps float64) string {
 	}
 }
 
+func formatCLIProgressBar(bytes, total int64, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	var filled int
+	if total > 0 && bytes > 0 {
+		filled = int((bytes * int64(width)) / total)
+		if filled > width {
+			filled = width
+		}
+		if filled == 0 {
+			filled = 1
+		}
+	}
+	return strings.Repeat("█", filled) + strings.Repeat("░", width-filled)
+}
+
 func formatCLIProgress(bytes, total int64) string {
 	if total > 0 {
 		pct := min(100, int((bytes*100)/total))
-		return fmt.Sprintf("%d%% (%s / %s)", pct, formatCLIBytes(bytes), formatCLIBytes(total))
+		return fmt.Sprintf("%s %3d%% (%s / %s)", formatCLIProgressBar(bytes, total, 12), pct, formatCLIBytes(bytes), formatCLIBytes(total))
 	}
 	return formatCLIBytes(bytes)
 }
@@ -308,7 +361,9 @@ func runDirectDownload(ctx context.Context, client *site.Client, cfg config.Conf
 	}
 
 	tty := isTTYWriter(out)
-	if !tty {
+	if tty {
+		_, _ = fmt.Fprintf(out, "%s · %s · %s\n", label, format.Label, outputDir)
+	} else {
 		_, _ = fmt.Fprintln(out, i18n.Tf(
 			"Downloading %s (%d track(s), %s) -> %s",
 			"开始下载 %s（共 %d 首，%s）-> %s",
@@ -332,6 +387,7 @@ func runDirectDownload(ctx context.Context, client *site.Client, cfg config.Conf
 	var speed float64
 	lastSample := time.Now()
 	prevLines := 0
+	lastFrame := ""
 
 	renderTTY := func(final bool) {
 		if !tty {
@@ -372,14 +428,13 @@ func runDirectDownload(ctx context.Context, client *site.Client, cfg config.Conf
 			statusText = i18n.T("Queued", "等待中")
 		}
 
-		var lines []string
-		lines = append(lines, fmt.Sprintf("%s · %s · %s", label, format.Label, outputDir))
+		var dynamicLines []string
 		summary := i18n.Tf(
 			"Status: %s · Tracks: %d/%d · Saved %d · Skipped %d · Failed %d · %s",
 			"状态：%s · 曲目：%d/%d · 已保存 %d · 跳过 %d · 失败 %d · %s",
 			statusText, done, len(slots), saved, skipped, failed, formatCLISpeed(speed),
 		)
-		lines = append(lines, summary)
+		dynamicLines = append(dynamicLines, summary)
 		for i, s := range slots {
 			if s.state == cliDownloading {
 				p := s.progress
@@ -390,30 +445,30 @@ func runDirectDownload(ctx context.Context, client *site.Client, cfg config.Conf
 				if phase == "" {
 					phase = i18n.T("Preparing download", "准备下载")
 				}
-				lines = append(lines, fmt.Sprintf("  [%d/%d] %s · %s", i+1, len(slots), phase, s.task.Track.Title))
+				dynamicLines = append(dynamicLines, fmt.Sprintf("  [%d/%d] %s · %s", i+1, len(slots), phase, s.task.Track.Title))
 			}
 		}
+		var finalLines []string
 		if final {
 			if savedPath != "" {
-				lines = append(lines, i18n.Tf("Saved Path: %s", "保存路径：%s", savedPath))
+				finalLines = append(finalLines, i18n.Tf("Saved Path: %s", "保存路径：%s", savedPath))
 			}
 			for i, s := range slots {
 				if s.state == cliFailed && s.err != nil {
-					lines = append(lines, fmt.Sprintf("  [%d/%d] %s — %s: %v", i+1, len(slots), s.task.Track.Title, i18n.T("FAILED", "失败"), s.err))
+					finalLines = append(finalLines, fmt.Sprintf("  [%d/%d] %s — %s: %v", i+1, len(slots), s.task.Track.Title, i18n.T("FAILED", "失败"), s.err))
 				}
 			}
 		}
 
-		var buf strings.Builder
-		if prevLines > 0 {
-			fmt.Fprintf(&buf, "\r\x1b[%dA\x1b[J", prevLines)
+		w := ttyWidth(out)
+		frameKey := fmt.Sprintf("%d\x00%s", w, strings.Join(dynamicLines, "\n"))
+		if !final && frameKey == lastFrame {
+			return
 		}
-		for _, line := range lines {
-			buf.WriteString(line)
-			buf.WriteByte('\n')
-		}
-		_, _ = io.WriteString(out, buf.String())
-		prevLines = len(lines)
+		payload, nextPrev := formatCLITTYFrame(dynamicLines, finalLines, w, prevLines, final)
+		_, _ = io.WriteString(out, payload)
+		prevLines = nextPrev
+		lastFrame = frameKey
 	}
 
 	dispatch := func() time.Time {

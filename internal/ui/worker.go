@@ -368,7 +368,7 @@ func (m *Model) enqueue(tasks []download.Task, name string) tea.Cmd {
 	}
 	q.rev++
 	m.bodyCache = nil
-	m.showToast(i18n.Tf("Added to download queue #%d", "已加入下载队列 #%d", job.id))
+	m.showAdded()
 	return tea.Batch(m.startQueued(), m.persistState())
 }
 

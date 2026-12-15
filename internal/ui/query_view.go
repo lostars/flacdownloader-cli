@@ -236,7 +236,7 @@ func (m *Model) queryLowerLines(innerW, availHistory int) []modalLine {
 }
 
 // queryPageView renders the search screen with only the search input enclosed
-// in the unified ┌─┐ / │ │ / └─┘ box style, keeping header and lower content aligned
+// in the unified ╭─╮ / │ │ / ╰─╯ box style, keeping header and lower content aligned
 // inside the box width.
 func (m *Model) queryPageView(width, height int) []string {
 	th := m.theme
@@ -274,8 +274,8 @@ func (m *Model) queryPageView(width, height int) []string {
 
 	if bordered {
 		innerW := boxW - 4
-		topRule := th.mutedText("┌" + strings.Repeat("─", boxW-2) + "┐")
-		botRule := th.mutedText("└" + strings.Repeat("─", boxW-2) + "┘")
+		topRule := th.mutedText("╭" + strings.Repeat("─", boxW-2) + "╮")
+		botRule := th.mutedText("╰" + strings.Repeat("─", boxW-2) + "╯")
 		inner := m.queryInputLine(innerW)
 		if pad := innerW - ansi.StringWidth(inner); pad > 0 {
 			inner += strings.Repeat(" ", pad)

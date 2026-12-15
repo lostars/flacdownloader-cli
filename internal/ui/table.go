@@ -166,9 +166,9 @@ func (m *Model) buildCatalogTable(width int) table {
 				idx = indices[pos]
 			}
 			t := m.album.Tracks[idx]
-			marker, markerTone := "[ ]", toneMuted
+			marker, markerTone := "·", toneMuted
 			if m.selected[idx] {
-				marker, markerTone = "[✓]", toneOK
+				marker, markerTone = "✓", toneOK
 			}
 			rows = append(rows, []string{marker, fmt.Sprintf("%d-%02d", max(1, t.DiscNumber), t.TrackNumber),
 				t.Title, t.Artist, trackQuality(t)})

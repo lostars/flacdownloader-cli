@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"flacdownloader/internal/config"
 	"flacdownloader/internal/site"
 )
@@ -205,5 +207,39 @@ func TestRunDirectDownloadAlbumConcurrency(t *testing.T) {
 	}
 	if maxInFlight.Load() < 2 {
 		t.Fatalf("expected 2 tracks downloading concurrently, maxInFlight=%d", maxInFlight.Load())
+	}
+}
+
+func TestFormatCLITTYFrameNeverWraps(t *testing.T) {
+	lines := []string{
+		"状态：下载中 · 曲目：0/14 · 已保存 0 · 跳过 0 · 失败 0 · 0 KB/s",
+		"  [1/14] ████████░░░░  65% (22.4 MB / 34.5 MB) · Mine (Taylor's Version)\nExtra",
+	}
+	payload1, prev1 := formatCLITTYFrame(lines, nil, 50, 0, false)
+	if prev1 != 2 {
+		t.Fatalf("expected prevLines=2, got %d", prev1)
+	}
+	if strings.Contains(payload1, "\x1b[") {
+		t.Fatalf("first frame should not emit cursor-up escape: %q", payload1)
+	}
+	rendered := strings.Split(strings.TrimSuffix(payload1, "\n"), "\n")
+	if len(rendered) != 2 {
+		t.Fatalf("expected exactly 2 physical lines, got %d: %q", len(rendered), payload1)
+	}
+	for i, line := range rendered {
+		if w := ansi.StringWidth(line); w >= 50 {
+			t.Fatalf("line %d width %d should stay strictly below termWidth 50: %q", i, w, line)
+		}
+	}
+
+	payload2, prev2 := formatCLITTYFrame(lines[:1], []string{"保存路径：/Users/lostars/Music/Taylor Swift - Speak Now"}, 50, prev1, true)
+	if prev2 != 0 {
+		t.Fatalf("final frame should reset prevLines to 0, got %d", prev2)
+	}
+	if !strings.HasPrefix(payload2, "\r\x1b[2A\x1b[J") {
+		t.Fatalf("subsequent frame should move up exact prevLines=2: %q", payload2)
+	}
+	if !strings.Contains(payload2, "/Users/lostars/Music/Taylor Swift - Speak Now") {
+		t.Fatalf("final frame should preserve full saved path without truncation: %q", payload2)
 	}
 }

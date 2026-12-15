@@ -306,20 +306,20 @@ type modalLine struct {
 }
 
 // buildModalBox builds a unified popup box matching the `?` keybindings modal style
-// (`┌─┐` / `│ │` / `├─┤` / `└─┘` muted borders, bold accent title, optional right hint & subtitle).
+// (`╭─╮` / `│ │` / `├─┤` / `╰─╯` subtle accented borders, bold accent title, optional right hint & subtitle).
 func buildModalBox(title, titleRight, subtitle string, rows []modalLine, innerW, maxH int, th theme) ([]string, int) {
 	innerW = max(1, innerW)
-	topRule := "┌" + strings.Repeat("─", innerW+2) + "┐"
-	botRule := "└" + strings.Repeat("─", innerW+2) + "┘"
+	topRule := "╭" + strings.Repeat("─", innerW+2) + "╮"
+	botRule := "╰" + strings.Repeat("─", innerW+2) + "╯"
 	padLine := func(styled string, rawW int) string {
 		if gap := innerW - rawW; gap > 0 {
 			styled += strings.Repeat(" ", gap)
 		}
-		return th.mutedText("│ ") + styled + th.mutedText(" │")
+		return th.modalBorderText("│ ") + styled + th.modalBorderText(" │")
 	}
 
 	box := make([]string, 0, len(rows)+5)
-	box = append(box, th.mutedText(topRule))
+	box = append(box, th.modalBorderText(topRule))
 	if titleRight != "" && ansi.StringWidth(title)+2+ansi.StringWidth(titleRight) <= innerW {
 		gap := innerW - ansi.StringWidth(title) - ansi.StringWidth(titleRight)
 		line := th.title(title) + strings.Repeat(" ", gap) + th.mutedText(titleRight)
@@ -332,14 +332,14 @@ func buildModalBox(title, titleRight, subtitle string, rows []modalLine, innerW,
 		sub := ansi.Truncate(subtitle, innerW, "…")
 		box = append(box, padLine(th.mutedText(sub), ansi.StringWidth(sub)))
 	}
-	box = append(box, th.mutedText("├"+strings.Repeat("─", innerW+2)+"┤"))
+	box = append(box, th.modalBorderText("├"+strings.Repeat("─", innerW+2)+"┤"))
 	for _, r := range rows {
 		if len(box)+1 >= maxH {
 			break
 		}
 		box = append(box, padLine(r.styled, r.width))
 	}
-	box = append(box, th.mutedText(botRule))
+	box = append(box, th.modalBorderText(botRule))
 	return box, innerW + 4
 }
 

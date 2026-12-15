@@ -247,13 +247,13 @@ func (m *Model) headerLines(active page, l uiLayout) []string {
 	var preferPlain, preferStyled string
 	if lbl := config.PreferPolicyLabel(m.cfg.PreferPolicy); lbl != "" {
 		preferPlain = i18n.T("Prefer ", "偏好 ") + lbl
-		preferStyled = th.pill(toneOK, preferPlain)
+		preferStyled = th.okText(preferPlain)
 	}
 	rightStyled := th.mutedText(rightPlain)
 	rightW := ansi.StringWidth(rightPlain)
 	if preferStyled != "" {
-		rightStyled = preferStyled + "  " + rightStyled
-		rightW += ansi.StringWidth(preferPlain) + 4 // pill adds 2 padding spaces + 2 gap spaces
+		rightStyled = preferStyled + th.mutedText(" · ") + rightStyled
+		rightW += ansi.StringWidth(preferPlain) + 3
 	}
 
 	crumbBudget := max(8, w-ansi.StringWidth(brand)-3)
@@ -306,7 +306,10 @@ func (m *Model) modePill(active page) (string, cellTone) {
 	case m.visualMode:
 		return i18n.T("VISUAL", "框选"), toneWarn
 	case m.loading && active != queuePage:
-		return i18n.T("LOADING", "加载中"), toneWarn
+		frame := spinnerFrames[m.spinnerFrame%len(spinnerFrames)]
+		return frame + " " + i18n.T("LOADING", "加载中"), toneWarn
+	case !m.addedUntil.IsZero() && m.addedUntil.After(m.statusNow):
+		return i18n.T("ADDED", "已加入"), toneOK
 	case active == query && m.queryPick:
 		return i18n.T("SOURCE", "选源"), toneWarn
 	case active == query && m.isHomeQuery():
@@ -337,12 +340,7 @@ func (m *Model) statusLine(active page, l uiLayout) string {
 	leftBuf.WriteString(pill)
 	leftW += ansi.StringWidth(modeLabel) + 2
 
-	if m.loading {
-		loadText := i18n.T("Querying site…", "正在查询站点…")
-		leftBuf.WriteString(th.statusFill(2))
-		leftBuf.WriteString(th.statusText(toneWarn, loadText))
-		leftW += 2 + ansi.StringWidth(loadText)
-	} else if active == albumTracks && len(m.album.Tracks) > 0 {
+	if active == albumTracks && len(m.album.Tracks) > 0 {
 		selectedCount := m.selectedTrackCount()
 		selText := i18n.Tf("Selected %d/%d", "已选 %d/%d", selectedCount, len(m.album.Tracks))
 		selTone := toneOK
