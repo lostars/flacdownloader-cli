@@ -86,7 +86,7 @@ Windows 使用：
 - **配置文件**：`$XDG_CONFIG_HOME/flacdownloader/config.yaml`（未设置时回退至 `~/.config/flacdownloader/config.yaml`）。未指定 `--config` 且默认位置尚无配置文件时，启动会自动生成一份默认配置（`output_dir: ~/Music`）。
 - **恢复记录**：`$XDG_STATE_HOME/flacdownloader/downloads`（回退至 `~/.local/state/flacdownloader/downloads`）
 
-完整样例见 [config.example.yaml](config.example.yaml)。
+完整样例见 [config.example.yaml](internal/config/config.example.yaml)。
 
 | 配置项 | 默认值 | 说明 |
 | :--- | :--- | :--- |

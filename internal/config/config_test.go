@@ -111,7 +111,7 @@ func TestConfigSaveAndDefaults(t *testing.T) {
 }
 
 func TestConfigurationExample(t *testing.T) {
-	if cfg, err := Load("../../config.example.yaml"); err != nil || cfg != Defaults() {
+	if cfg, err := Load("config.example.yaml"); err != nil || cfg != Defaults() {
 		t.Fatalf("config.example.yaml = %+v, %v", cfg, err)
 	}
 }
@@ -184,6 +184,10 @@ func TestEnsureDefaultCreatesValidConfigOnce(t *testing.T) {
 	created, err := EnsureDefault(path)
 	if err != nil || !created {
 		t.Fatalf("first EnsureDefault = (%v, %v), want (true, nil)", created, err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || string(raw) != defaultConfigTemplate {
+		t.Fatalf("generated config does not match config.example.yaml: err=%v", err)
 	}
 	cfg, err := Load(path)
 	if err != nil || cfg != Defaults() || cfg.OutputDir != "~/Music" {

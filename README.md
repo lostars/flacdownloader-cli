@@ -86,7 +86,7 @@ Default paths follow XDG conventions:
 - **Config file**: `$XDG_CONFIG_HOME/flacdownloader/config.yaml` (fallback: `~/.config/flacdownloader/config.yaml`). When launched without `--config` and no file exists at the default path, a default config file (with `output_dir: ~/Music`) is generated automatically.
 - **Resume state**: `$XDG_STATE_HOME/flacdownloader/downloads` (fallback: `~/.local/state/flacdownloader/downloads`)
 
-See [config.example.yaml](config.example.yaml) for a full template.
+See [config.example.yaml](internal/config/config.example.yaml) for a full template.
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
