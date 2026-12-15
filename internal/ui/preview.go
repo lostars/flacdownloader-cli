@@ -522,10 +522,13 @@ func (m *Model) conflictModalBox(maxW, maxH int) ([]string, int) {
 	th := m.theme
 	modalTitle := i18n.T("File Exists (Esc to cancel)", "文件已存在（按 Esc 取消）")
 
-	real := m.realIndex(queuePage, m.queue.cursor)
+	jobIdx := m.queue.findJobIndex(m.queue.confirmJobKey)
+	if jobIdx < 0 {
+		jobIdx = m.realIndex(queuePage, m.queue.cursor)
+	}
 	var conflictPath string
-	if real >= 0 && real < len(m.queue.items) {
-		job := &m.queue.items[real]
+	if jobIdx >= 0 && jobIdx < len(m.queue.items) {
+		job := &m.queue.items[jobIdx]
 		if m.queue.confirmTrack >= 0 && m.queue.confirmTrack < len(job.tracks) {
 			conflictPath = safe(job.tracks[m.queue.confirmTrack].conflictPath)
 		}
@@ -570,6 +573,77 @@ func (m *Model) conflictModalBox(maxW, maxH int) ([]string, int) {
 		}
 	}
 	return buildModalBox(modalTitle, "", conflictPath, rows, innerW, maxH, th)
+}
+
+func (m *Model) queueActionModalBox(maxW, maxH int) ([]string, int) {
+	th := m.theme
+	var modalTitle, subtitle, summary, note string
+	var options []string
+
+	switch m.queue.actionConfirm {
+	case queueActionClearCompleted:
+		count := m.queue.completedCount()
+		modalTitle = i18n.T("Clear Completed Jobs (Esc to cancel)", "清空已完成任务（按 Esc 取消）")
+		summary = i18n.Tf("Remove %d completed job(s) from the queue list.", "将从任务列表中移除 %d 个已完成任务。", count)
+		note = i18n.T("Downloaded audio files will NOT be deleted.", "已下载到本地的音频文件不会被删除。")
+		options = []string{
+			i18n.T("Cancel", "取消"),
+			i18n.T("Clear completed", "确认清空"),
+		}
+	case queueActionDeleteJob:
+		modalTitle = i18n.T("Delete Job (Esc to cancel)", "删除任务（按 Esc 取消）")
+		completedJob := false
+		if idx := m.queue.findJobIndex(m.queue.actionJobKey); idx >= 0 && idx < len(m.queue.items) {
+			job := m.queue.items[idx]
+			subtitle = safe(job.displayName())
+			completedJob = job.state() == completed
+		}
+		if completedJob {
+			summary = i18n.T("Remove this completed job from the queue list.", "将从任务列表中删除此已完成任务。")
+			note = i18n.T("Downloaded audio files will NOT be deleted.", "已下载到本地的音频文件不会被删除。")
+		} else {
+			summary = i18n.T("Stop job and clean unfinished temporary files.", "将停止任务并清理未完成的临时文件（.part / 恢复记录）。")
+			note = i18n.T("Already downloaded audio files will NOT be deleted.", "已下载完成的音频文件不会被删除。")
+		}
+		options = []string{
+			i18n.T("Cancel", "取消"),
+			i18n.T("Delete job", "确认删除"),
+		}
+	}
+
+	desiredInner := max(ansi.StringWidth(modalTitle), max(ansi.StringWidth(summary), ansi.StringWidth(note)))
+	if subtitle != "" {
+		desiredInner = max(desiredInner, min(52, ansi.StringWidth(subtitle)))
+	}
+	for i, opt := range options {
+		desiredInner = max(desiredInner, ansi.StringWidth(fmt.Sprintf("%d  %s", i+1, opt)))
+	}
+	innerW := min(desiredInner, max(1, min(56, maxW-4)))
+
+	var rows []modalLine
+	sumText := ansi.Truncate(summary, innerW, "…")
+	rows = append(rows, modalLine{styled: th.warnText(sumText), width: ansi.StringWidth(sumText)})
+	if maxH >= 8 {
+		noteText := ansi.Truncate(note, innerW, "…")
+		rows = append(rows, modalLine{styled: th.mutedText(noteText), width: ansi.StringWidth(noteText)})
+		rows = append(rows, modalLine{})
+	}
+	for i, opt := range options {
+		num := fmt.Sprintf("%d  ", i+1)
+		plain := ansi.Truncate(num+opt, innerW, "…")
+		if i == m.queue.actionChoice {
+			if gap := innerW - ansi.StringWidth(plain); gap > 0 {
+				plain += strings.Repeat(" ", gap)
+			}
+			rows = append(rows, modalLine{styled: th.selectedItem(plain), width: innerW})
+		} else {
+			lblBudget := max(0, innerW-ansi.StringWidth(num))
+			truncOpt := ansi.Truncate(opt, lblBudget, "…")
+			styled := th.prompt(num) + truncOpt
+			rows = append(rows, modalLine{styled: styled, width: ansi.StringWidth(num) + ansi.StringWidth(truncOpt)})
+		}
+	}
+	return buildModalBox(modalTitle, "", subtitle, rows, innerW, maxH, th)
 }
 
 func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
@@ -627,6 +701,7 @@ func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
 			entries = append(entries,
 				helpEntry{"/", i18n.T("Filter queue jobs", "筛选队列任务")},
 				helpEntry{"x / r / R", i18n.T("Cancel / Retry / Retry all", "取消 / 重试 / 全部重试")},
+				helpEntry{"Backspace / c", i18n.T("Delete job / Clear completed", "删除任务 / 清空已完成")},
 				helpEntry{"Enter / s / o / S / O", i18n.T("Resolve conflict (Skip/Overwrite/All)", "处理同名（跳过/覆盖/全部）")},
 			)
 		}

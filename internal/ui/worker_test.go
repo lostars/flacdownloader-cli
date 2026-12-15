@@ -29,9 +29,10 @@ func TestQueueGroupsAlbumAndCancelsWaitingAndActiveJobs(t *testing.T) {
 	m := testModel(t, cfg)
 	activeCanceled := false
 	m.queue = downloadQueue{
-		runs:  map[trackKey]downloadRun{{job: 0}: {id: 1, cancel: func() { activeCanceled = true }}},
-		runID: 1,
-		items: []queueItem{{title: "单曲", tracks: []queueTrack{{state: downloading}}}},
+		runs:      map[trackKey]downloadRun{{job: 1}: {id: 1, cancel: func() { activeCanceled = true }}},
+		runID:     1,
+		nextJobID: 1,
+		items:     []queueItem{{id: 1, title: "单曲", tracks: []queueTrack{{state: downloading}}}},
 	}
 	m.page, m.cursor = albumTracks, 1
 	m.album = site.Album{ID: "album", Title: "两首歌"}
@@ -40,25 +41,25 @@ func TestQueueGroupsAlbumAndCancelsWaitingAndActiveJobs(t *testing.T) {
 	if m.displayPage() != albumTracks || m.formatOpen || m.cursor != 1 || len(m.queue.items) != 2 || len(m.queue.runs) != 1 {
 		t.Fatal("adding an album changed the foreground or interrupted the active job")
 	}
-	album := m.queue.items[1]
+	// Newest enqueued album is prepended at index 0; existing active job moves to index 1.
+	album := m.queue.items[0]
 	if len(album.tracks) != 2 || album.tracks[0].task.Album.ID != "album" || album.tracks[1].task.Format.ID != "6" || album.state() != queued {
 		t.Fatalf("album confirmation produced the wrong queue entry: %+v", album)
 	}
 
 	m.Update(key(tea.KeyTab))
-	m.Update(key(tea.KeyDown))
 	m.Update(key('x'))
-	if m.queue.items[1].state() != canceled || len(m.queue.runs) != 1 || activeCanceled {
+	if m.queue.items[0].state() != canceled || len(m.queue.runs) != 1 || activeCanceled {
 		t.Fatal("canceling a queued entry stopped another job")
 	}
-	m.Update(key(tea.KeyUp))
+	m.Update(key(tea.KeyDown))
 	m.Update(key('x'))
-	if m.queue.items[0].state() != canceling || !activeCanceled || len(m.queue.runs) != 1 {
+	if m.queue.items[1].state() != canceling || !activeCanceled || len(m.queue.runs) != 1 {
 		t.Fatal("active job should remain occupied until cancellation finishes")
 	}
 	m.Update(key(tea.KeyTab))
-	m.Update(workerEvent{id: 1, err: context.Canceled})
-	if m.displayPage() != albumTracks || m.queue.items[0].state() != canceled || len(m.queue.runs) != 0 {
+	m.Update(workerEvent{key: trackKey{job: 1}, id: 1, err: context.Canceled})
+	if m.displayPage() != albumTracks || m.queue.items[1].state() != canceled || len(m.queue.runs) != 0 {
 		t.Fatal("canceling the active job changed the foreground")
 	}
 }
@@ -144,15 +145,20 @@ func TestAlbumStartsNextTrackAfterInterval(t *testing.T) {
 		if cmd == nil || len(m.queue.runs) != 1 || m.queue.wakeAt.Sub(start) != 1200*time.Millisecond {
 			t.Fatal("the first track should start immediately and schedule the second")
 		}
-		batch, ok := cmd().(tea.BatchMsg)
-		if !ok || len(batch) != 2 {
+		outer, ok := cmd().(tea.BatchMsg)
+		if !ok || len(outer) == 0 {
 			t.Fatal("the album did not schedule its interval timer")
 		}
-		m.Update(batch[1]())
+		inner, ok := outer[0]().(tea.BatchMsg)
+		if !ok || len(inner) != 2 {
+			t.Fatal("the album did not schedule its interval timer")
+		}
+		m.Update(inner[1]())
 		if time.Since(start) != 1200*time.Millisecond || len(m.queue.runs) != 2 || !m.queue.wakeAt.IsZero() {
 			t.Fatal("the second track should start while the first is active, with no timer after the last track")
 		}
-		first, second := trackKey{}, trackKey{track: 1}
+		jobID := m.queue.items[0].id
+		first, second := trackKey{job: jobID, track: 0}, trackKey{job: jobID, track: 1}
 		m.handleWorker(workerEvent{key: second, id: m.queue.runs[second].id, result: download.Result{Path: "second.flac"}})
 		if m.queue.items[0].state() != downloading || m.queue.items[0].finished() != 1 {
 			t.Fatal("the second track finishing early completed the album")
@@ -329,7 +335,7 @@ func TestQueueDistinguishesRejectedCredentialsFromBlockedRequests(t *testing.T) 
 				Track:  site.Track{Source: site.Qobuz, ID: "1", Title: "曲目"},
 				Format: site.Format{ID: "6", Label: "FLAC CD"},
 			}}, "曲目")
-			for msg := range m.queue.runs[trackKey{}].events {
+			for msg := range m.queue.runs[trackKey{job: m.queue.items[0].id}].events {
 				m.Update(msg)
 			}
 			if got := m.queue.items[0].state(); got != tc.want || m.grantRejected != (tc.want == needsGrant) {
@@ -372,7 +378,7 @@ func TestQueueKeepsCredentialAfterPrepare(t *testing.T) {
 		Track:  site.Track{Source: site.Qobuz, ID: "1", Title: "曲目"},
 		Format: site.Format{ID: "6", Label: "FLAC CD"},
 	}}, "曲目")
-	run := m.queue.runs[trackKey{}]
+	run := m.queue.runs[trackKey{job: m.queue.items[0].id}]
 	prepared := false
 	for msg := range run.events {
 		m.Update(msg)

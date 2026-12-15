@@ -13,15 +13,16 @@ import (
 const (
 	AppStateVersion  = 1
 	MaxSearchHistory = 20
-	stateLimit       = 1 << 20
+	stateLimit       = 8 << 20
 )
 
 // AppState stores extensible client-side persistent state (such as search
-// history) as a versioned JSON object so future persisted fields can be added
-// as top-level keys without breaking existing files.
+// history and download queue jobs) as a versioned JSON object so future
+// persisted fields can be added as top-level keys without breaking existing files.
 type AppState struct {
-	Version       int      `json:"version"`
-	SearchHistory []string `json:"search_history,omitempty"`
+	Version       int             `json:"version"`
+	SearchHistory []string        `json:"search_history,omitempty"`
+	QueueJobs     json.RawMessage `json:"queue_jobs,omitempty"`
 }
 
 var stateMu sync.Mutex

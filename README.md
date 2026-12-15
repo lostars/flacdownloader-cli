@@ -81,6 +81,7 @@ When a credential is rejected, affected jobs pause in the download queue without
 | `Tab` | Toggle download queue from any view |
 | `Enter` | Resolve file conflict in queue (`s` Skip / `o` Overwrite / `S` Skip All in job / `O` Overwrite All in job) |
 | `x` / `r` / `R` | Cancel job (keeps partial files) / retry selected job / retry all failed or canceled jobs |
+| `Backspace` / `Delete` / `c` | Delete selected job (cleans temp files if unfinished, keeps downloaded audio) / clear all completed jobs (with confirmation) |
 | `s` | Jump to search page (from non-input views) |
 | `?` | Show keybindings help popup |
 | `Esc` | Close popup, clear filter, cancel loading, or go back |
@@ -91,7 +92,7 @@ When a credential is rejected, affected jobs pause in the download queue without
 Default paths follow XDG conventions:
 - **Config file**: `$XDG_CONFIG_HOME/flacdownloader/config.yaml` (fallback: `~/.config/flacdownloader/config.yaml`). When launched without `--config` and no file exists at the default path, a default config file (with `output_dir: ~/Music`) is generated automatically.
 - **Resume state**: `$XDG_STATE_HOME/flacdownloader/downloads` (fallback: `~/.local/state/flacdownloader/downloads`); stale checkpoints older than 30 days are cleaned asynchronously on TUI startup
-- **App state**: `$XDG_STATE_HOME/flacdownloader/state.json` (versioned JSON storing persisted search history, latest 20 entries)
+- **App state**: `$XDG_STATE_HOME/flacdownloader/state.json` (versioned JSON storing persisted search history and download queue jobs)
 
 See [config.example.yaml](internal/config/config.example.yaml) for a full template.
 

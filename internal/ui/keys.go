@@ -248,7 +248,7 @@ func (m *Model) visibleIndices(p page) []int {
 		}
 	case queuePage:
 		for i, j := range m.queue.items {
-			if matchesFilter(q, j.title, j.label()) {
+			if matchesFilter(q, j.displayName(), j.displayArtist(), j.displaySource(), j.displayQuality(), j.title, j.label()) {
 				out = append(out, i)
 			}
 		}
@@ -421,10 +421,13 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 		m.closeFormatModal()
 		m.queue.open = !m.queue.open
 		m.queue.confirming = false
+		m.queue.actionConfirm = queueActionNone
 		return nil
 	case "esc":
 		if m.queue.open {
-			if m.queue.confirming {
+			if m.queue.actionConfirm != queueActionNone {
+				m.queue.actionConfirm = queueActionNone
+			} else if m.queue.confirming {
 				m.queue.confirming = false
 			} else if m.filterQuery != "" {
 				m.clearFilter()
@@ -471,7 +474,7 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 	case "q":
 		return m.requestQuit()
 	case "s":
-		if !m.queue.confirming {
+		if !m.queue.confirming && m.queue.actionConfirm == queueActionNone {
 			return m.openGlobalSearch()
 		}
 	}
@@ -780,7 +783,7 @@ func (m *Model) enqueueWithPreferPolicy(candidates []site.Track, options []site.
 }
 
 func (m *Model) enqueueCandidates(candidates []site.Track, format site.Format, fromAlbum bool) tea.Cmd {
-	name := title(candidates[0])
+	name := trackTitle(candidates[0])
 	var album *site.Album
 	if fromAlbum {
 		current := m.album

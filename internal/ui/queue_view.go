@@ -22,12 +22,44 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 	}
 	count := m.visibleCount(queuePage)
 	real := m.realIndex(queuePage, q.cursor)
+	if q.actionConfirm != queueActionNone {
+		switch k {
+		case "up", "k", "left":
+			q.actionChoice = 0
+		case "down", "j", "right":
+			q.actionChoice = 1
+		case "1", "n":
+			q.actionConfirm = queueActionNone
+		case "2", "y":
+			action, jobKey := q.actionConfirm, q.actionJobKey
+			q.actionConfirm = queueActionNone
+			if action == queueActionClearCompleted {
+				return m.clearCompletedJobs()
+			}
+			return m.deleteJobByKey(jobKey)
+		case "enter":
+			confirm := q.actionChoice == 1
+			action, jobKey := q.actionConfirm, q.actionJobKey
+			q.actionConfirm = queueActionNone
+			if confirm {
+				if action == queueActionClearCompleted {
+					return m.clearCompletedJobs()
+				}
+				return m.deleteJobByKey(jobKey)
+			}
+		}
+		return nil
+	}
 	if q.confirming {
-		if real < 0 || real >= len(q.items) {
+		jobIdx := q.findJobIndex(q.confirmJobKey)
+		if jobIdx < 0 || jobIdx >= len(q.items) {
+			jobIdx = real
+		}
+		if jobIdx < 0 || jobIdx >= len(q.items) {
 			q.confirming = false
 			return nil
 		}
-		job := &q.items[real]
+		job := &q.items[jobIdx]
 		resolve := func(overwrite, applyAll bool) {
 			if applyAll {
 				if overwrite {
@@ -46,11 +78,13 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 				q.confirming = false
 				return
 			}
-			track := &job.tracks[q.confirmTrack]
-			if track.reply != nil {
-				track.reply <- overwrite
-				track.reply, track.conflictPath = nil, ""
-				q.rev++
+			if q.confirmTrack >= 0 && q.confirmTrack < len(job.tracks) {
+				track := &job.tracks[q.confirmTrack]
+				if track.reply != nil {
+					track.reply <- overwrite
+					track.reply, track.conflictPath = nil, ""
+					q.rev++
+				}
 			}
 			q.confirming = false
 		}
@@ -80,7 +114,7 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 			}
 			resolve(q.choice == 1 || q.choice == 3, q.choice >= 2)
 		case "x":
-			return m.cancelJob(real)
+			return m.cancelJob(jobIdx)
 		}
 		return nil
 	}
@@ -131,6 +165,7 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 		if real >= 0 && real < len(q.items) {
 			if i := q.items[real].pendingConflict(); i >= 0 {
 				q.confirming, q.choice = true, 0
+				q.confirmJobKey = q.items[real].jobKey(real)
 				q.confirmTrack = i
 			}
 		}
@@ -144,6 +179,19 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 	case "R":
 		return m.retryAllJobs()
+	case "c":
+		if q.completedCount() == 0 {
+			return m.showToast(i18n.T("No completed jobs to clear", "没有可清空的已完成任务"))
+		}
+		q.actionConfirm = queueActionClearCompleted
+		q.actionChoice = 0
+		q.actionJobKey = 0
+	case "backspace", "delete":
+		if real >= 0 && real < len(q.items) && !q.items[real].deleting {
+			q.actionConfirm = queueActionDeleteJob
+			q.actionChoice = 0
+			q.actionJobKey = q.items[real].jobKey(real)
+		}
 	}
 	return nil
 }
@@ -155,8 +203,13 @@ func (q *downloadQueue) table(width int, indices []int, filter string) table {
 	if c.valid && c.lang == lang && c.width == viewWidth && c.rev == q.rev && c.filter == filter && c.count == len(q.items) {
 		return c.grid
 	}
+	artistCap := max(12, (viewWidth*22)/100)
+	qualityCap := max(10, (viewWidth*18)/100)
 	columns := []column{
-		{label: i18n.T("Job", "任务"), min: 6, weight: 100},
+		{label: i18n.T("Title", "标题"), min: 10, weight: 46},
+		{label: i18n.T("Artist", "艺人"), min: 6, max: artistCap, weight: 28},
+		{label: i18n.T("Source", "来源"), min: 5},
+		{label: i18n.T("Quality", "音质"), min: 6, max: qualityCap, weight: 16},
 		{label: i18n.T("Status", "状态")},
 		{label: i18n.T("Tracks", "曲目"), right: true},
 	}
@@ -173,11 +226,14 @@ func (q *downloadQueue) table(width int, indices []int, filter string) table {
 		}
 		job := q.items[idx]
 		rows = append(rows, []string{
-			fmt.Sprintf("#%d %s", idx+1, job.title),
+			job.displayName(),
+			job.displayArtist(),
+			job.displaySource(),
+			job.displayQuality(),
 			job.label(),
 			fmt.Sprintf("%d/%d", job.finished(), len(job.tracks)),
 		})
-		tones = append(tones, []cellTone{toneDefault, job.tone(), toneMuted})
+		tones = append(tones, []cellTone{toneDefault, toneDefault, toneMuted, toneDefault, job.tone(), toneMuted})
 	}
 	grid := newTable(viewWidth, columns, rows, tones)
 	*c = queueTableCache{valid: true, lang: lang, width: viewWidth, rev: q.rev, filter: filter, count: len(q.items), grid: grid}
@@ -197,7 +253,7 @@ func (m *Model) queueHeading(width int) string {
 	return i18n.Tf("S:%d/%d D:%d/%d", "站%d/%d 源%d/%d", site.Active, site.Limit, source.Active, source.Limit)
 }
 
-func (q *downloadQueue) body(width, height int, split bool, indices []int, filter string, th theme) []string {
+func (q *downloadQueue) body(width, height int, split bool, indices []int, filter string, scroll tableScroll, th theme) []string {
 	if len(q.items) == 0 {
 		return []string{th.mutedText(i18n.T("No download jobs", "暂无下载任务"))}
 	}
@@ -214,7 +270,7 @@ func (q *downloadQueue) body(width, height int, split bool, indices []int, filte
 
 	if split {
 		space := max(1, height-1)
-		lines, off := grid.render(visCursor, space, width, q.scrollOff, tableScroll{}, th)
+		lines, off := grid.render(visCursor, space, width, q.scrollOff, scroll, th)
 		q.scrollOff = off
 		return lines
 	}
@@ -230,7 +286,7 @@ func (q *downloadQueue) body(width, height int, split bool, indices []int, filte
 		details = append([]string{""}, details...)
 	}
 	space := max(1, height-len(details)-1)
-	lines, off := grid.render(visCursor, space, width, q.scrollOff, tableScroll{}, th)
+	lines, off := grid.render(visCursor, space, width, q.scrollOff, scroll, th)
 	q.scrollOff = off
 	return append(lines, details...)
 }
@@ -393,9 +449,16 @@ func (j queueItem) previewLines(width, height int, th theme) []string {
 			extra = append(extra, th.warnText(part))
 		}
 	}
+	var subParts []string
+	if artist := j.displayArtist(); artist != "" && artist != "—" {
+		subParts = append(subParts, artist)
+	}
+	if src := j.displaySource(); src != "" && src != "—" {
+		subParts = append(subParts, src)
+	}
 	card := previewCard{
-		title:    j.title,
-		subtitle: formatLabel,
+		title:    j.displayName(),
+		subtitle: strings.Join(subParts, " · "),
 		subTone:  toneMuted,
 		fields:   fields,
 		extra:    extra,
@@ -407,11 +470,15 @@ func (j queueItem) details(width, height int, th theme) []string {
 	if height == 0 {
 		return nil
 	}
-	var formatLabel string
-	if len(j.tracks) > 0 {
-		formatLabel = j.tracks[0].task.Format.Label
+	formatLabel := j.displayQuality()
+	heading := safe(j.displayName())
+	if artist := j.displayArtist(); artist != "" && artist != "—" {
+		heading += " · " + safe(artist)
 	}
-	lines := []string{th.heading(safe(j.title) + " · " + safe(formatLabel))}
+	if formatLabel != "" && formatLabel != "—" {
+		heading += " · " + safe(formatLabel)
+	}
+	lines := []string{th.heading(heading)}
 	if ci := j.pendingConflict(); ci >= 0 {
 		if height > 1 {
 			lines = append(lines, th.warnText(i18n.T("File conflict requires confirmation", "有同名文件待确认")))

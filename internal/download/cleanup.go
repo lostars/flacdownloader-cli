@@ -1,14 +1,97 @@
 package download
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"flacdownloader/internal/config"
 )
 
 const DefaultStaleCheckpointAge = 30 * 24 * time.Hour
+
+func taskKeyHash(output, dir string, task Task) string {
+	albumID := ""
+	if task.Album != nil {
+		albumID = string(task.Album.ID)
+	}
+	identity := strings.Join([]string{
+		output, dir,
+		string(task.Track.Source), string(task.Track.ID), string(task.Format.ID), albumID,
+	}, "\x00")
+	digest := sha256.Sum256([]byte(identity))
+	return hex.EncodeToString(digest[:16])
+}
+
+// CleanupTasksTempFiles removes temporary partial files (.flacdownloader-*.part)
+// and checkpoint/lock files for the given unfinished tasks, leaving any already
+// published user audio files completely untouched.
+func CleanupTasksTempFiles(stateDir, outputDir string, cfg config.Config, tasks []Task) {
+	if len(tasks) == 0 {
+		return
+	}
+	var output string
+	if strings.TrimSpace(outputDir) != "" {
+		if expanded, err := config.ExpandPath(outputDir); err == nil {
+			if abs, err := filepath.Abs(expanded); err == nil {
+				if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+					output = resolved
+				} else {
+					output = abs
+				}
+			}
+		}
+	}
+	dlStateDir := ""
+	if strings.TrimSpace(stateDir) != "" {
+		dlStateDir = filepath.Join(stateDir, "downloads")
+	}
+
+	var root *os.Root
+	if output != "" {
+		if r, err := os.OpenRoot(output); err == nil {
+			root = r
+			defer func() { _ = root.Close() }()
+		}
+	}
+
+	for _, task := range tasks {
+		if task.Track.ID == "" {
+			continue
+		}
+		dir := "."
+		if task.Album != nil {
+			dir = filepath.Dir(targetNameWithTemplates(task, "", task.Format.Extension(), cfg.TrackTemplate, cfg.AlbumTemplate))
+		}
+		key := taskKeyHash(output, dir, task)
+		if dlStateDir != "" {
+			lockPath := filepath.Join(dlStateDir, key+".lock")
+			statePath := filepath.Join(dlStateDir, key+".json")
+			if lf, err := os.OpenFile(lockPath, os.O_RDWR, 0600); err == nil {
+				if err := lock(lf); err != nil {
+					// Another process holds the lock; skip touching its files.
+					_ = lf.Close()
+					continue
+				}
+				_ = os.Remove(statePath)
+				if root != nil {
+					_ = root.Remove(filepath.Join(dir, ".flacdownloader-"+key+".part"))
+				}
+				_ = lf.Close()
+				_ = os.Remove(lockPath)
+				continue
+			}
+			_ = os.Remove(statePath)
+		}
+		if root != nil {
+			_ = root.Remove(filepath.Join(dir, ".flacdownloader-"+key+".part"))
+		}
+	}
+}
 
 // CleanStaleCheckpoints removes abandoned download checkpoint (.json) and lock
 // (.lock) files older than maxAge from <stateDir>/downloads, skipping any task

@@ -127,8 +127,11 @@ func New(ctx context.Context, client *site.Client, cfg config.Config, paths conf
 	now := time.Now()
 	expiry, _ := config.Expiry(cfg.FDSP)
 	var history []string
+	var jobs []queueItem
+	var maxJobID int
 	if st, err := config.LoadState(paths.StateFile()); err == nil {
 		history = st.SearchHistory
+		jobs, maxJobID = decodeQueueState(st.QueueJobs)
 	}
 	return &Model{
 		ctx: ctx, client: client, cfg: cfg, paths: paths,
@@ -137,6 +140,7 @@ func New(ctx context.Context, client *site.Client, cfg config.Config, paths conf
 		searchHistory: history,
 		covers:        download.NewCoverCache(0, 0),
 		cover:         coverPreview{cache: newPreviewArtCache(64)},
+		queue:         downloadQueue{items: jobs, nextJobID: maxJobID},
 	}
 }
 

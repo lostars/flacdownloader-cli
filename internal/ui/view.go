@@ -60,21 +60,10 @@ func (m *Model) inputView(width int) string {
 	return m.renderInputLine("> ", m.input, width)
 }
 
-func title(t site.Track) string {
-	name := t.Title
-	if t.Artist != "" {
-		name += "  ·  " + t.Artist
-	}
-	if t.Source != "" {
-		name += "  ·  " + t.Source.String()
-	}
-	return safe(name)
-}
-
 func (m *Model) renderPageBody(target page, l uiLayout, bodyHeight int) []string {
 	padStr := strings.Repeat(" ", l.padX)
 	if target == queuePage {
-		left := m.queue.body(l.leftWidth, bodyHeight, l.split, m.visibleIndices(queuePage), m.filterQuery, m.theme)
+		left := m.queue.body(l.leftWidth, bodyHeight, l.split, m.visibleIndices(queuePage), m.filterQuery, m.tableScroll, m.theme)
 		if len(left) > bodyHeight {
 			left = left[:bodyHeight]
 		}
@@ -166,6 +155,10 @@ func (m *Model) View() tea.View {
 	}
 	if m.queue.open && m.queue.confirming {
 		modal, boxW := m.conflictModalBox(l.innerWidth, bodyHeight)
+		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, -1, m.theme.noColor)
+	}
+	if m.queue.open && m.queue.actionConfirm != queueActionNone {
+		modal, boxW := m.queueActionModalBox(l.innerWidth, bodyHeight)
 		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, -1, m.theme.noColor)
 	}
 	if m.helpOpen {
@@ -302,7 +295,7 @@ func (m *Model) modePill(active page) (string, cellTone) {
 		return i18n.T("HELP", "帮助"), toneAccent
 	case m.filterActive:
 		return i18n.T("FILTER", "筛选"), toneOK
-	case m.queue.open && m.queue.confirming:
+	case m.queue.open && (m.queue.confirming || m.queue.actionConfirm != queueActionNone):
 		return i18n.T("CONFIRM", "确认"), toneDanger
 	case active == queuePage:
 		return i18n.T("QUEUE", "队列"), toneQueue
@@ -470,6 +463,10 @@ func (m *Model) commandLine(active page, l uiLayout) string {
 
 	if m.filterActive {
 		return pad + ansi.Truncate(m.renderInputLine("/ ", m.filterInput, w), w, "…")
+	}
+	if m.queue.open && m.queue.actionConfirm != queueActionNone {
+		hint := i18n.T("↑/↓/←/→ Select · Enter Confirm · Esc Cancel", "↑/↓/←/→ 选择 · Enter 确认 · Esc 取消")
+		return pad + th.mutedText(ansi.Truncate(hint, w, "…"))
 	}
 	if m.queue.open && m.queue.confirming {
 		hint := i18n.T("↑/↓/←/→ Select · Enter Confirm · s/o/S/O Quick · Esc Cancel", "↑/↓/←/→ 选择 · Enter 确认 · s/o/S/O 快捷 · Esc 取消")
@@ -750,7 +747,11 @@ func (m *Model) shortcutBar(active page, width int) string {
 				if q.hasRetryable() {
 					add("R", "Retry All", "全部重试", true)
 				}
-				add("x", "Cancel", "取消", true)
+				add("x", "Cancel", "取消", false)
+				add("Backspace", "Delete", "删除", true)
+				if q.completedCount() > 0 {
+					add("c", "Clear Done", "清空已完成", true)
+				}
 			}
 		}
 		add("Esc", "Back", "返回", true)

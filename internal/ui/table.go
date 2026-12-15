@@ -353,20 +353,35 @@ func (t table) overflow(row int) int {
 
 func (m *Model) animateTable() tea.Cmd {
 	s := &m.tableScroll
-	if m.displayPage() != m.page {
+	active := m.displayPage()
+	if m.helpOpen || m.quitConfirm || (m.formatOpen && active != queuePage) {
 		return nil
 	}
-	if s.page != m.page {
-		s.page, s.frame = m.page, 0
+	var row int
+	var t table
+	switch active {
+	case tracks, albums, albumTracks:
+		row = m.cursor
+		t = m.catalogTable()
+	case queuePage:
+		if m.queue.confirming || m.queue.actionConfirm != queueActionNone || len(m.queue.items) == 0 {
+			return nil
+		}
+		row = m.queue.cursor
+		t = m.queue.table(m.layout().leftWidth, m.visibleIndices(queuePage), m.filterQuery)
+	default:
+		return nil
 	}
-	if s.row != m.cursor {
-		s.row, s.frame = m.cursor, 0
+	if s.page != active {
+		s.page, s.frame = active, 0
+	}
+	if s.row != row {
+		s.row, s.frame = row, 0
 	}
 	if s.pending {
 		return nil
 	}
-	t := m.catalogTable()
-	overflow := t.overflow(m.cursor)
+	overflow := t.overflow(row)
 	if overflow == 0 {
 		s.frame = 0
 		return nil
@@ -514,18 +529,26 @@ func releaseYear(album site.Album) string {
 	return "—"
 }
 
-func albumTitle(album site.Album) string {
-	version := strings.TrimSpace(album.Version)
+func withVersion(base, version string) string {
+	version = strings.TrimSpace(version)
 	if version == "" {
-		return album.Title
+		return base
 	}
 	words := func(s string) string {
 		return " " + strings.Join(strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
 			return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 		}), " ") + " "
 	}
-	if strings.Contains(words(album.Title), words(version)) {
-		return album.Title
+	if strings.Contains(words(base), words(version)) {
+		return base
 	}
-	return album.Title + " (" + version + ")"
+	return base + " (" + version + ")"
+}
+
+func albumTitle(album site.Album) string {
+	return withVersion(album.Title, album.Version)
+}
+
+func trackTitle(track site.Track) string {
+	return withVersion(track.Title, track.Version)
 }

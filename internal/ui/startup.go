@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"flacdownloader/internal/config"
 	"flacdownloader/internal/download"
 	"flacdownloader/internal/i18n"
+	"flacdownloader/internal/site"
 )
 
 type maintenanceStatus bool
@@ -124,6 +126,165 @@ func (m *Model) runStaleCheckpointCleanup(_ context.Context) tea.Msg {
 	return nil
 }
 
+type persistedJob struct {
+	ID        int              `json:"id"`
+	Title     string           `json:"title"`
+	Name      string           `json:"name,omitempty"`
+	Artist    string           `json:"artist,omitempty"`
+	Source    site.Source      `json:"source,omitempty"`
+	Quality   string           `json:"quality,omitempty"`
+	Format    site.Format      `json:"format"`
+	Output    string           `json:"output"`
+	Album     *site.Album      `json:"album,omitempty"`
+	SavedPath string           `json:"saved_path,omitempty"`
+	Warning   string           `json:"warning,omitempty"`
+	Tracks    []persistedTrack `json:"tracks"`
+}
+
+type persistedTrack struct {
+	Track   site.Track `json:"track"`
+	State   string     `json:"state"`
+	Issue   string     `json:"issue,omitempty"`
+	Skipped bool       `json:"skipped,omitempty"`
+}
+
+func encodeTrackState(st jobState) string {
+	switch st {
+	case completed:
+		return "completed"
+	case downloadFailed:
+		return "failed"
+	case needsGrant:
+		return "needs_grant"
+	default:
+		return "canceled"
+	}
+}
+
+func decodeTrackState(raw string) jobState {
+	switch raw {
+	case "completed":
+		return completed
+	case "failed":
+		return downloadFailed
+	case "needs_grant":
+		return needsGrant
+	default:
+		return canceled
+	}
+}
+
+func encodeQueueState(items []queueItem) json.RawMessage {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]persistedJob, 0, len(items))
+	for _, job := range items {
+		if job.deleting || len(job.tracks) == 0 {
+			continue
+		}
+		var alb *site.Album
+		if job.tracks[0].task.Album != nil {
+			copyAlb := *job.tracks[0].task.Album
+			copyAlb.Tracks = nil
+			alb = &copyAlb
+		}
+		pj := persistedJob{
+			ID:        job.id,
+			Title:     job.title,
+			Name:      job.displayName(),
+			Artist:    job.displayArtist(),
+			Source:    job.sourceValue(),
+			Quality:   job.displayQuality(),
+			Format:    job.tracks[0].task.Format,
+			Output:    job.output,
+			Album:     alb,
+			SavedPath: job.last.Path,
+			Warning:   job.last.Warning,
+			Tracks:    make([]persistedTrack, 0, len(job.tracks)),
+		}
+		for _, t := range job.tracks {
+			pj.Tracks = append(pj.Tracks, persistedTrack{
+				Track:   t.task.Track,
+				State:   encodeTrackState(t.state),
+				Issue:   t.issue,
+				Skipped: t.skipped,
+			})
+		}
+		out = append(out, pj)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		return nil
+	}
+	return data
+}
+
+func decodeQueueState(raw json.RawMessage) ([]queueItem, int) {
+	if len(raw) == 0 {
+		return nil, 0
+	}
+	var saved []persistedJob
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return nil, 0
+	}
+	items := make([]queueItem, 0, len(saved))
+	maxID := 0
+	for _, pj := range saved {
+		if len(pj.Tracks) == 0 {
+			continue
+		}
+		id := pj.ID
+		if id > maxID {
+			maxID = id
+		}
+		var alb *site.Album
+		if pj.Album != nil {
+			copyAlb := *pj.Album
+			alb = &copyAlb
+		}
+		tracks := make([]queueTrack, 0, len(pj.Tracks))
+		for _, pt := range pj.Tracks {
+			tracks = append(tracks, queueTrack{
+				task: download.Task{
+					Track:  pt.Track,
+					Format: pj.Format,
+					Album:  alb,
+				},
+				state:   decodeTrackState(pt.State),
+				issue:   pt.Issue,
+				skipped: pt.Skipped,
+			})
+		}
+		items = append(items, queueItem{
+			id:             id,
+			title:          pj.Title,
+			name:           pj.Name,
+			artist:         pj.Artist,
+			source:         pj.Source,
+			quality:        pj.Quality,
+			output:         pj.Output,
+			resolvedOutput: resolveOutputDir(pj.Output),
+			tracks:         tracks,
+			last: download.Result{
+				Path:    pj.SavedPath,
+				Warning: pj.Warning,
+			},
+		})
+	}
+	// Ensure every restored job has a unique positive ID.
+	for i := range items {
+		if items[i].id <= 0 {
+			maxID++
+			items[i].id = maxID
+		}
+	}
+	return items, maxID
+}
+
 func (m *Model) persistState() tea.Cmd {
 	statePath := m.paths.StateFile()
 	if statePath == "" {
@@ -135,10 +296,12 @@ func (m *Model) persistState() tea.Cmd {
 	}
 	m.stateSavePending = true
 	history := append([]string(nil), m.searchHistory...)
+	queueRaw := encodeQueueState(m.queue.items)
 	return func() tea.Msg {
 		err := config.SaveState(statePath, config.AppState{
 			Version:       config.AppStateVersion,
 			SearchHistory: history,
+			QueueJobs:     queueRaw,
 		})
 		return stateSaved{err: err}
 	}

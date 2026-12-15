@@ -81,6 +81,7 @@ Windows 使用：
 | `Tab` | 从任意界面打开/关闭下载队列 |
 | `Enter` | 处理队列中的同名文件冲突（`s` 跳过 / `o` 覆盖 / `S` 当前任务全部跳过 / `O` 当前任务全部覆盖） |
 | `x` / `r` / `R` | 取消任务（保留暂存文件以便续传）/ 重试当前任务 / 一键重试全部失败或已取消任务 |
+| `Backspace` / `Delete` / `c` | 删除选中任务（未完成自动清理临时文件，不动已下音频）/ 清空所有已完成任务（均带弹窗确认） |
 | `s` | 跳转搜索页面（非输入页面生效） |
 | `?` | 打开快捷键说明弹窗 |
 | `Esc` | 关闭弹窗 / 清除筛选 / 取消加载 / 返回上一级 |
@@ -91,7 +92,7 @@ Windows 使用：
 默认路径遵循 XDG 规范：
 - **配置文件**：`$XDG_CONFIG_HOME/flacdownloader/config.yaml`（未设置时回退至 `~/.config/flacdownloader/config.yaml`）。未指定 `--config` 且默认位置尚无配置文件时，启动会自动生成一份默认配置（`output_dir: ~/Music`）。
 - **恢复记录**：`$XDG_STATE_HOME/flacdownloader/downloads`（回退至 `~/.local/state/flacdownloader/downloads`）；交互模式启动时自动异步清理超过 30 天且未加锁的陈旧断点文件
-- **持久化状态**：`$XDG_STATE_HOME/flacdownloader/state.json`（可扩展版本化 JSON，当前保存最近 20 条搜索历史）
+- **持久化状态**：`$XDG_STATE_HOME/flacdownloader/state.json`（可扩展版本化 JSON，保存最近 20 条搜索历史与下载任务列表）
 
 完整样例见 [config.example.yaml](internal/config/config.example.yaml)。
 

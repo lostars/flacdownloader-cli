@@ -102,9 +102,13 @@ func TestQueueShowsDefaultLimitAndLiveParallelConnections(t *testing.T) {
 	if requests["cdn.example"] != 2 || requests["dl.flacdownloader.com"] != 2 {
 		t.Fatalf("unexpected audio concurrency: %v", requests)
 	}
-	if len(m.queue.items) != 2 || len(m.queue.runs) != 4 ||
-		m.queue.track(trackKey{track: 2}).state != queued ||
-		m.queue.track(trackKey{job: 1, track: 2}).state != queued {
+	if len(m.queue.items) != 2 || len(m.queue.runs) != 4 {
+		t.Fatal("each album should be one queue entry with two active tracks and one awaiting a slot")
+	}
+	qobuzIdx, deezerIdx := 1, 0
+	qobuzID, deezerID := m.queue.items[qobuzIdx].id, m.queue.items[deezerIdx].id
+	if m.queue.track(trackKey{job: qobuzID, track: 2}).state != queued ||
+		m.queue.track(trackKey{job: deezerID, track: 2}).state != queued {
 		t.Fatal("each album should be one queue entry with two active tracks and one awaiting a slot")
 	}
 	assertCounts("站点 2/2 · 源站 2/2")
@@ -128,7 +132,7 @@ func TestQueueShowsDefaultLimitAndLiveParallelConnections(t *testing.T) {
 		}
 	}
 	// Releasing one source slot lets the third track start while the second is still streaming.
-	first := trackKey{}
+	first := trackKey{job: qobuzID, track: 0}
 	m.queue.runs[first].cancel()
 	drain(first)
 	select {
@@ -141,16 +145,16 @@ func TestQueueShowsDefaultLimitAndLiveParallelConnections(t *testing.T) {
 	}
 	assertCounts("站点 2/2 · 源站 2/2")
 
-	m.cancelJob(1)
-	drain(trackKey{job: 1})
-	drain(trackKey{job: 1, track: 1})
-	if m.queue.items[1].state() != canceled {
+	m.cancelJob(deezerIdx)
+	drain(trackKey{job: deezerID, track: 0})
+	drain(trackKey{job: deezerID, track: 1})
+	if m.queue.items[deezerIdx].state() != canceled {
 		t.Fatal("canceling the album left tracks in the queue")
 	}
 	assertCounts("站点 0/2 · 源站 2/2")
 
-	m.cancelJob(0)
-	for _, key := range []trackKey{{track: 1}, {track: 2}} {
+	m.cancelJob(qobuzIdx)
+	for _, key := range []trackKey{{job: qobuzID, track: 1}, {job: qobuzID, track: 2}} {
 		drain(key)
 	}
 	assertCounts("站点 0/2 · 源站 0/2")

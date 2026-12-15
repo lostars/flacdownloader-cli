@@ -33,7 +33,7 @@ func testModel(t *testing.T, c config.Config) *Model {
 
 func key(code rune) tea.KeyPressMsg {
 	text := ""
-	if code > 31 && code < 0xe000 {
+	if code > 31 && code != 0x7f && code < 0xe000 {
 		text = string(code)
 	}
 	return tea.KeyPressMsg(tea.Key{Code: code, Text: text})
@@ -889,9 +889,9 @@ func TestQualityModalOverlayAndQuickSelect(t *testing.T) {
 			m.formatOpen, m.cursor, m.formatCursor, len(m.queue.items))
 	}
 
-	// Numeric quick-select 3 enqueues MP3 320 and closes modal.
+	// Numeric quick-select 3 enqueues MP3 320 at top (newest first) and closes modal.
 	m.Update(key('3'))
-	if m.formatOpen || m.page != tracks || m.cursor != 1 || len(m.queue.items) != 2 || m.queue.items[1].tracks[0].task.Format.ID != "5" {
+	if m.formatOpen || m.page != tracks || m.cursor != 1 || len(m.queue.items) != 2 || m.queue.items[0].tracks[0].task.Format.ID != "5" {
 		t.Fatalf("quick-select 3 failed: open=%v page=%d cursor=%d jobs=%+v", m.formatOpen, m.page, m.cursor, m.queue.items)
 	}
 
@@ -1140,9 +1140,9 @@ func TestPreferPolicyHeaderAndQuickDownload(t *testing.T) {
 	if len(m.queue.items) != 1 || m.queue.items[0].tracks[0].task.Format.ID != "mp3_320" {
 		t.Fatalf("expected mp3_320 queued directly, got %+v", m.queue.items)
 	}
-	// Shift+Enter also works.
+	// Shift+Enter also works (newest job prepended at index 0).
 	m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter, Mod: tea.ModShift}))
-	if m.formatOpen || len(m.queue.items) != 2 || m.queue.items[1].tracks[0].task.Format.ID != "mp3_320" {
+	if m.formatOpen || len(m.queue.items) != 2 || m.queue.items[0].tracks[0].task.Format.ID != "mp3_320" {
 		t.Fatalf("expected Shift+Enter to enqueue directly, formatOpen=%v len=%d", m.formatOpen, len(m.queue.items))
 	}
 	// Regular Enter still opens quality modal.
@@ -1313,4 +1313,139 @@ func TestAlbumSearchQuickDownloadAndNarrowConflictModal(t *testing.T) {
 			t.Fatalf("selecting Esc option should cancel modal without answering conflict: confirming=%v reply=%v", m.queue.confirming, m.queue.items[0].tracks[0].reply)
 		}
 	})
+}
+
+func TestQueueColumnsReverseOrderMarqueeAndPersistence(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.SiteDownloadConcurrency = 1
+	cfg.SourceDownloadConcurrency = 1
+	m := testModel(t, cfg)
+	// Occupy slots so enqueue does not spawn real network/file workers.
+	m.queue.runs = map[trackKey]downloadRun{
+		{job: 999, track: 0}: {id: 1, group: siteGroup, events: make(chan workerEvent)},
+		{job: 999, track: 1}: {id: 2, group: sourceGroup, events: make(chan workerEvent)},
+	}
+	t1 := download.Task{
+		Track:  site.Track{ID: "1", Source: site.Qobuz, Title: "First Track", Artist: "Artist A"},
+		Format: site.Format{ID: "6", Label: "FLAC CD"},
+	}
+	t2 := download.Task{
+		Track:  site.Track{ID: "2", Source: site.Tidal, Title: "A Very Very Long Second Track Title For Marquee", Artist: "Artist B"},
+		Format: site.Format{ID: "HI_RES_LOSSLESS", Label: "FLAC 24-bit / 192 kHz"},
+	}
+	m.enqueue([]download.Task{t1}, "First Track")
+	m.enqueue([]download.Task{t2}, "Second Track")
+	// Newest job is at index 0.
+	if len(m.queue.items) != 2 || m.queue.items[0].displayName() != t2.Track.Title || m.queue.items[1].displayName() != t1.Track.Title {
+		t.Fatalf("expected newest job first, got [%q, %q]", m.queue.items[0].displayName(), m.queue.items[1].displayName())
+	}
+	// Mark older job completed and persist state synchronously.
+	m.queue.items[1].tracks[0].state = completed
+	m.stateSavePending = false
+	if cmd := m.persistState(); cmd != nil {
+		m.Update(cmd())
+	}
+
+	// Render queue table and check separate aligned columns & marquee activation.
+	m.queue.open = true
+	m.Update(tea.WindowSizeMsg{Width: 90, Height: 24})
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"标题", "艺人", "来源", "音质", "状态", "曲目", "TIDAL", "Qobuz"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("queue table missing %q:\n%s", want, view)
+		}
+	}
+	if !m.tableScroll.pending || m.tableScroll.page != queuePage {
+		t.Fatalf("expected marquee animation scheduled for overflowing queue row, scroll=%+v", m.tableScroll)
+	}
+	m.Update(tableTick{})
+	if m.tableScroll.frame != 1 {
+		t.Fatalf("expected marquee frame to advance on tableTick, got %d", m.tableScroll.frame)
+	}
+
+	// Reload into a fresh Model: preserves newest-first order, completed stays completed, queued restores as canceled.
+	m2 := New(t.Context(), m.client, cfg, m.paths)
+	if len(m2.queue.items) != 2 {
+		t.Fatalf("expected 2 persisted jobs, got %d", len(m2.queue.items))
+	}
+	if m2.queue.items[0].displayName() != t2.Track.Title || m2.queue.items[0].state() != canceled {
+		t.Fatalf("job 0 restored = (%q, %v), want (%q, canceled)", m2.queue.items[0].displayName(), m2.queue.items[0].state(), t2.Track.Title)
+	}
+	if m2.queue.items[1].displayName() != t1.Track.Title || m2.queue.items[1].state() != completed {
+		t.Fatalf("job 1 restored = (%q, %v), want (%q, completed)", m2.queue.items[1].displayName(), m2.queue.items[1].state(), t1.Track.Title)
+	}
+}
+
+func TestQueueClearCompletedAndDeleteWithConfirmModals(t *testing.T) {
+	cfg := config.Defaults()
+	m := testModel(t, cfg)
+	m.queue.open = true
+	m.queue.nextJobID = 3
+	m.queue.items = []queueItem{
+		{
+			id: 3, name: "Done Job", artist: "A", source: site.Qobuz, quality: "FLAC CD",
+			output: m.cfg.OutputDir,
+			tracks: []queueTrack{{
+				task:  download.Task{Track: site.Track{ID: "3", Source: site.Qobuz, Title: "Done Job"}, Format: site.Format{ID: "6", Label: "FLAC CD"}},
+				state: completed,
+			}},
+		},
+		{
+			id: 2, name: "Pending Job", artist: "B", source: site.Deezer, quality: "MP3 320",
+			output: m.cfg.OutputDir,
+			tracks: []queueTrack{{
+				task:  download.Task{Track: site.Track{ID: "2", Source: site.Deezer, Title: "Pending Job"}, Format: site.Format{ID: "mp3_320", Label: "MP3 320"}},
+				state: canceled,
+			}},
+		},
+		{
+			id: 1, name: "Another Done", artist: "C", source: site.Tidal, quality: "FLAC CD",
+			output: m.cfg.OutputDir,
+			tracks: []queueTrack{{
+				task:  download.Task{Track: site.Track{ID: "1", Source: site.Tidal, Title: "Another Done"}, Format: site.Format{ID: "LOSSLESS", Label: "FLAC CD"}},
+				state: completed,
+			}},
+		},
+	}
+
+	// Press c -> opens confirmation modal; Esc cancels without clearing.
+	m.Update(key('c'))
+	if m.queue.actionConfirm != queueActionClearCompleted {
+		t.Fatalf("expected clear-completed confirm modal, got %v", m.queue.actionConfirm)
+	}
+	modalView := ansi.Strip(m.View().Content)
+	if !strings.Contains(modalView, "清空已完成任务") || !strings.Contains(modalView, "┌") {
+		t.Fatalf("expected clear confirm modal box:\n%s", modalView)
+	}
+	m.Update(key(tea.KeyEsc))
+	if m.queue.actionConfirm != queueActionNone || len(m.queue.items) != 3 {
+		t.Fatalf("Esc should cancel clear modal, confirm=%v len=%d", m.queue.actionConfirm, len(m.queue.items))
+	}
+
+	// Press c then y -> removes both completed jobs, keeps Pending Job.
+	m.Update(key('c'))
+	m.Update(key('y'))
+	if m.queue.actionConfirm != queueActionNone || len(m.queue.items) != 1 || m.queue.items[0].id != 2 {
+		t.Fatalf("expected only Pending Job remaining, got %+v", m.queue.items)
+	}
+
+	// Pressing d on queuePage does NOT trigger delete (avoids ambiguity with quick-download d).
+	m.Update(key('d'))
+	if m.queue.actionConfirm != queueActionNone {
+		t.Fatalf("d on queuePage should not open delete confirm modal, got %v", m.queue.actionConfirm)
+	}
+
+	// Press Backspace on unfinished Pending Job -> opens delete confirmation modal; 2 confirms deletion.
+	m.Update(key(tea.KeyBackspace))
+	if m.queue.actionConfirm != queueActionDeleteJob || m.queue.actionJobKey != 2 {
+		t.Fatalf("expected delete confirm modal for job 2, got action=%v key=%d", m.queue.actionConfirm, m.queue.actionJobKey)
+	}
+	delView := ansi.Strip(m.View().Content)
+	if !strings.Contains(delView, "删除任务") || !strings.Contains(delView, "临时文件") {
+		t.Fatalf("expected unfinished delete modal warning about temp files:\n%s", delView)
+	}
+	m.Update(key('2'))
+	if m.queue.actionConfirm != queueActionNone || len(m.queue.items) != 0 {
+		t.Fatalf("expected job deleted after confirm, confirm=%v len=%d", m.queue.actionConfirm, len(m.queue.items))
+	}
 }

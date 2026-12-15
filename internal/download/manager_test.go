@@ -630,3 +630,52 @@ func TestCleanStaleCheckpoints(t *testing.T) {
 		t.Fatalf("locked checkpoint should remain: %v", err)
 	}
 }
+
+func TestCleanupTasksTempFilesPreservesUserAudio(t *testing.T) {
+	base := t.TempDir()
+	stateDir := filepath.Join(base, "state")
+	outDir := filepath.Join(base, "out")
+	if err := os.MkdirAll(filepath.Join(stateDir, "downloads"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	resolvedOut, err := filepath.EvalSymlinks(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Defaults()
+	alb := site.Album{ID: "alb1", Artist: "Taylor Swift", Title: "1989"}
+	unfinished := Task{
+		Track:  site.Track{ID: "2", Source: site.Qobuz, Artist: "Taylor Swift", Title: "Blank Space", TrackNumber: 2},
+		Format: site.Format{ID: "6", Label: "FLAC CD"},
+		Album:  &alb,
+	}
+	dir := filepath.Dir(targetNameWithTemplates(unfinished, "", ".flac", cfg.TrackTemplate, cfg.AlbumTemplate))
+	albDir := filepath.Join(resolvedOut, dir)
+	if err := os.MkdirAll(albDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	key := taskKeyHash(resolvedOut, dir, unfinished)
+	partPath := filepath.Join(albDir, ".flacdownloader-"+key+".part")
+	statePath := filepath.Join(stateDir, "downloads", key+".json")
+	lockPath := filepath.Join(stateDir, "downloads", key+".lock")
+	doneAudio := filepath.Join(albDir, "01. Taylor Swift - Welcome To New York.flac")
+	for _, p := range []string{partPath, statePath, lockPath, doneAudio} {
+		if err := os.WriteFile(p, []byte("data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	CleanupTasksTempFiles(stateDir, outDir, cfg, []Task{unfinished})
+
+	for _, removed := range []string{partPath, statePath, lockPath} {
+		if _, err := os.Stat(removed); !os.IsNotExist(err) {
+			t.Fatalf("expected temp file %s removed, err=%v", removed, err)
+		}
+	}
+	if _, err := os.Stat(doneAudio); err != nil {
+		t.Fatalf("already downloaded user audio must NOT be removed: %v", err)
+	}
+}

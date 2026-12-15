@@ -3,8 +3,6 @@ package download
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -126,13 +124,7 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 	if err := os.MkdirAll(stateDir, 0700); err != nil {
 		return Result{}, err
 	}
-	albumID := ""
-	if task.Album != nil {
-		albumID = string(task.Album.ID)
-	}
-	identity := strings.Join([]string{output, dir, string(task.Track.Source), string(task.Track.ID), string(task.Format.ID), albumID}, "\x00")
-	digest := sha256.Sum256([]byte(identity))
-	key := hex.EncodeToString(digest[:16])
+	key := taskKeyHash(output, dir, task)
 	statePath := filepath.Join(stateDir, key+".json")
 	part := filepath.Join(dir, ".flacdownloader-"+key+".part")
 	lockfile, err := os.OpenFile(filepath.Join(stateDir, key+".lock"), os.O_CREATE|os.O_RDWR, 0600)
