@@ -115,9 +115,11 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 	defer func() { _ = root.Close() }()
 	dir := "."
 	if task.Album != nil {
-		dir = filepath.Dir(targetName(task, "", task.Format.Extension()))
-		if err := root.MkdirAll(dir, 0755); err != nil {
-			return Result{}, err
+		dir = filepath.Dir(targetNameWithTemplates(task, "", task.Format.Extension(), m.Cfg.TrackTemplate, m.Cfg.AlbumTemplate))
+		if dir != "." {
+			if err := root.MkdirAll(dir, 0755); err != nil {
+				return Result{}, err
+			}
 		}
 	}
 	stateDir := filepath.Join(m.StateDir, "downloads")
@@ -152,7 +154,7 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 	var target string
 	var prior os.FileInfo
 	ensureTarget := func(name string, ext string) error {
-		candidate := targetName(task, name, ext)
+		candidate := targetNameWithTemplates(task, name, ext, m.Cfg.TrackTemplate, m.Cfg.AlbumTemplate)
 		if target == candidate {
 			return nil
 		}

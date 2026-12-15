@@ -45,9 +45,17 @@ func Locate(configPath string) (Paths, error) {
 	}, err
 }
 
+const (
+	DefaultTrackTemplate = "%artist - %title"
+	DefaultAlbumTemplate = "%artist - %album/%track. %artist - %title"
+)
+
 type Config struct {
 	FDSP                           string `yaml:"fd_sp"`
 	OutputDir                      string `yaml:"output_dir"`
+	PreferPolicy                   string `yaml:"prefer_policy"`
+	TrackTemplate                  string `yaml:"track_template"`
+	AlbumTemplate                  string `yaml:"album_template"`
 	AlbumTrackIntervalMS           int    `yaml:"album_track_interval_ms"`
 	RequestIntervalMS              int    `yaml:"request_interval_ms"`
 	SiteDownloadConcurrency        int    `yaml:"site_download_concurrency"`
@@ -58,9 +66,81 @@ type Config struct {
 
 func Defaults() Config {
 	return Config{
-		OutputDir: "~/Music", AlbumTrackIntervalMS: 1200, RequestIntervalMS: 1000,
+		OutputDir: "~/Music",
+		TrackTemplate: DefaultTrackTemplate,
+		AlbumTemplate: DefaultAlbumTemplate,
+		AlbumTrackIntervalMS: 1200, RequestIntervalMS: 1000,
 		SiteDownloadConcurrency: 2, SourceDownloadConcurrency: 2,
 	}
+}
+
+func NormalizePreferPolicy(raw string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "", "max", "flac_high", "flac_cd", "mp3_320", "mp3_128":
+		return v, nil
+	default:
+		return "", i18n.Errorf(
+			"prefer_policy must be one of max, flac_high, flac_cd, mp3_320, mp3_128 (got %q)",
+			"prefer_policy 必须是 max、flac_high、flac_cd、mp3_320 或 mp3_128（当前为 %q）",
+			raw,
+		)
+	}
+}
+
+func PreferPolicyLabel(policy string) string {
+	switch strings.ToLower(strings.TrimSpace(policy)) {
+	case "max":
+		return "MAX"
+	case "flac_high":
+		return "FLAC HIGH"
+	case "flac_cd":
+		return "FLAC CD"
+	case "mp3_320":
+		return "MP3 320"
+	case "mp3_128":
+		return "MP3 128"
+	default:
+		return ""
+	}
+}
+
+func ValidateTrackTemplate(tmpl string) error {
+	t := strings.TrimSpace(tmpl)
+	if t == "" {
+		return i18n.Error("track_template cannot be empty", "track_template 不能为空")
+	}
+	if strings.ContainsAny(t, `/\`) {
+		return i18n.Error("track_template cannot contain path separators", "track_template 不能包含路径分隔符")
+	}
+	if t == "." || t == ".." {
+		return i18n.Error("track_template is invalid", "track_template 无效")
+	}
+	return nil
+}
+
+func ValidateAlbumTemplate(tmpl string) error {
+	t := strings.TrimSpace(tmpl)
+	if t == "" {
+		return i18n.Error("album_template cannot be empty", "album_template 不能为空")
+	}
+	if strings.Contains(t, `\`) {
+		return i18n.Error("album_template must use '/' as folder separator", "album_template 请使用 '/' 作为文件夹分隔符")
+	}
+	if strings.HasPrefix(t, "/") || strings.HasSuffix(t, "/") {
+		return i18n.Error("album_template cannot start or end with '/'", "album_template 不能以 '/' 开头或结尾")
+	}
+	parts := strings.Split(t, "/")
+	for i, part := range parts {
+		seg := strings.TrimSpace(part)
+		if seg == "" || seg == "." || seg == ".." {
+			return i18n.Error("album_template contains an invalid path segment", "album_template 包含无效的路径段")
+		}
+		if i < len(parts)-1 && (strings.Contains(seg, "%track") || strings.Contains(seg, "%title")) {
+			return i18n.Error("album_template folder segments cannot contain %track or %title", "album_template 的文件夹层级不能包含 %track 或 %title")
+		}
+	}
+	return nil
 }
 
 // ExpandPath expands a leading ~ (or ~/ / ~\) to the current user's home directory.
@@ -79,6 +159,15 @@ func ExpandPath(path string) (string, error) {
 }
 
 func (c Config) Validate() error {
+	if _, err := NormalizePreferPolicy(c.PreferPolicy); err != nil {
+		return err
+	}
+	if err := ValidateTrackTemplate(c.TrackTemplate); err != nil {
+		return err
+	}
+	if err := ValidateAlbumTemplate(c.AlbumTemplate); err != nil {
+		return err
+	}
 	switch {
 	case strings.TrimSpace(c.OutputDir) == "":
 		return i18n.Error("output_dir cannot be empty", "下载目录不能为空")
@@ -114,7 +203,11 @@ func Load(path string) (Config, error) {
 	if err != nil {
 		return Config{}, i18n.Errorf("read config %s: %w", "读取配置 %s: %w", path, err)
 	}
-	return cfg, cfg.Validate()
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	cfg.PreferPolicy, _ = NormalizePreferPolicy(cfg.PreferPolicy)
+	return cfg, nil
 }
 
 func (p Paths) LoadConfig() (Config, error) {

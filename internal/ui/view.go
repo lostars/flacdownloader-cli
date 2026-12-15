@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"flacdownloader/internal/config"
 	"flacdownloader/internal/i18n"
 	"flacdownloader/internal/site"
 )
@@ -163,6 +164,10 @@ func (m *Model) View() tea.View {
 		modal, boxW := m.formatModalBox(l.innerWidth, bodyHeight)
 		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, -1, m.theme.noColor)
 	}
+	if m.queue.open && m.queue.confirming {
+		modal, boxW := m.conflictModalBox(l.innerWidth, bodyHeight)
+		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, -1, m.theme.noColor)
+	}
 	if m.helpOpen {
 		modal, boxW := m.helpModalBox(active, l.innerWidth, bodyHeight)
 		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, -1, m.theme.noColor)
@@ -246,6 +251,17 @@ func (m *Model) headerLines(active page, l uiLayout) []string {
 			rightPlain = grant
 		}
 	}
+	var preferPlain, preferStyled string
+	if lbl := config.PreferPolicyLabel(m.cfg.PreferPolicy); lbl != "" {
+		preferPlain = i18n.T("Prefer ", "偏好 ") + lbl
+		preferStyled = th.pill(toneOK, preferPlain)
+	}
+	rightStyled := th.mutedText(rightPlain)
+	rightW := ansi.StringWidth(rightPlain)
+	if preferStyled != "" {
+		rightStyled = preferStyled + "  " + rightStyled
+		rightW += ansi.StringWidth(preferPlain) + 4 // pill adds 2 padding spaces + 2 gap spaces
+	}
 
 	crumbBudget := max(8, w-ansi.StringWidth(brand)-3)
 	if active == albumTracks && w < 45 {
@@ -262,20 +278,19 @@ func (m *Model) headerLines(active page, l uiLayout) []string {
 		leftStyled += th.mutedText(sep) + th.heading(crumb)
 		leftW += ansi.StringWidth(sep) + ansi.StringWidth(crumb)
 	}
-	rightW := ansi.StringWidth(rightPlain)
 	if leftW+2+rightW <= w {
-		return []string{pad + leftStyled + strings.Repeat(" ", w-leftW-rightW) + th.mutedText(rightPlain)}
+		return []string{pad + leftStyled + strings.Repeat(" ", w-leftW-rightW) + rightStyled}
 	}
 	// If breadcrumb + right info doesn't fit on 1 line, try truncating breadcrumb first on wide enough screens.
 	if crumb != "" && ansi.StringWidth(brand)+3+10+2+rightW <= w {
 		shortCrumb := m.pageCrumb(active, w-ansi.StringWidth(brand)-3-2-rightW)
 		ls := th.title(brand) + th.mutedText(" › ") + th.heading(shortCrumb)
 		lw := ansi.StringWidth(brand) + 3 + ansi.StringWidth(shortCrumb)
-		return []string{pad + ls + strings.Repeat(" ", max(1, w-lw-rightW)) + th.mutedText(rightPlain)}
+		return []string{pad + ls + strings.Repeat(" ", max(1, w-lw-rightW)) + rightStyled}
 	}
 	return []string{
 		pad + ansi.Truncate(leftStyled, w, "…"),
-		pad + th.mutedText(ansi.Truncate(rightPlain, w, "…")),
+		pad + ansi.Truncate(rightStyled, w, "…"),
 	}
 }
 
@@ -457,30 +472,8 @@ func (m *Model) commandLine(active page, l uiLayout) string {
 		return pad + ansi.Truncate(m.renderInputLine("/ ", m.filterInput, w), w, "…")
 	}
 	if m.queue.open && m.queue.confirming {
-		real := m.realIndex(queuePage, m.queue.cursor)
-		var conflictPath string
-		if real >= 0 && real < len(m.queue.items) {
-			job := &m.queue.items[real]
-			if m.queue.confirmTrack >= 0 && m.queue.confirmTrack < len(job.tracks) {
-				conflictPath = safe(job.tracks[m.queue.confirmTrack].conflictPath)
-			}
-		}
-		skip := i18n.T("[s] Skip", "[s] 跳过")
-		overwrite := i18n.T("[o] Overwrite", "[o] 覆盖")
-		if m.queue.choice == 0 {
-			skip = th.pill(toneAccent, skip)
-			overwrite = th.mutedText(overwrite)
-		} else {
-			skip = th.mutedText(skip)
-			overwrite = th.pill(toneDanger, overwrite)
-		}
-		actions := skip + " " + overwrite + " " + th.mutedText(i18n.T("[Esc] Cancel", "[Esc] 取消"))
-		prefix := th.warnText(i18n.T("File exists: ", "文件已存在："))
-		budget := w - ansi.StringWidth(prefix) - ansi.StringWidth(actions) - 2
-		if budget > 4 && conflictPath != "" {
-			return pad + prefix + ansi.Truncate(conflictPath, budget, "…") + "  " + actions
-		}
-		return pad + ansi.Truncate(prefix+actions, w, "…")
+		hint := i18n.T("↑/↓/←/→ Select · Enter Confirm · s/o/S/O Quick · Esc Cancel", "↑/↓/←/→ 选择 · Enter 确认 · s/o/S/O 快捷 · Esc 取消")
+		return pad + th.mutedText(ansi.Truncate(hint, w, "…"))
 	}
 	if m.quitting {
 		return pad + th.mutedText(ansi.Truncate(i18n.T("Stopping downloads, keeping partial files…", "正在结束下载，保留暂存文件…"), w, "…"))
@@ -701,6 +694,9 @@ func (m *Model) shortcutBar(active page, width int) string {
 		}
 	case tracks, albums:
 		add("Enter", "Open", "打开", true)
+		if m.cfg.PreferPolicy != "" {
+			add("d", "Quick", "偏好下载", true)
+		}
 		if m.canOpenDetail() {
 			add("i", "Info", "详情", true)
 		}
@@ -730,6 +726,9 @@ func (m *Model) shortcutBar(active page, width int) string {
 				add("v", "Visual", "框选", false)
 			}
 			add("Enter", "Quality", "选音质", true)
+			if m.cfg.PreferPolicy != "" {
+				add("d", "Quick", "偏好下载", true)
+			}
 			add("?", "Help", "帮助", false)
 		}
 	case detailPage:
@@ -747,6 +746,9 @@ func (m *Model) shortcutBar(active page, width int) string {
 					add("Enter", "Resolve", "处理同名", true)
 				} else {
 					add("r", "Retry", "重试", false)
+				}
+				if q.hasRetryable() {
+					add("R", "Retry All", "全部重试", true)
 				}
 				add("x", "Cancel", "取消", true)
 			}

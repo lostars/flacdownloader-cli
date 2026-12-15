@@ -1108,3 +1108,209 @@ func TestStartupCheckBypassAndFDSP(t *testing.T) {
 		}
 	})
 }
+
+func TestPreferPolicyHeaderAndQuickDownload(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.PreferPolicy = "mp3_320"
+	cfg.SiteDownloadConcurrency = 1
+	cfg.SourceDownloadConcurrency = 1
+	m := testModel(t, cfg)
+	// Occupy download slots so enqueue does not spawn background file workers into TempDir.
+	m.queue.runs = map[trackKey]downloadRun{
+		{job: 99, track: 0}: {id: 1, group: siteGroup, events: make(chan workerEvent)},
+		{job: 99, track: 1}: {id: 2, group: sourceGroup, events: make(chan workerEvent)},
+	}
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 28})
+
+	headerView := ansi.Strip(m.View().Content)
+	if !strings.Contains(headerView, i18n.T("Prefer MP3 320", "偏好 MP3 320")) {
+		t.Fatalf("expected prefer_policy badge in top-right header:\n%s", headerView)
+	}
+
+	m.page = tracks
+	m.tracks = []site.Track{{
+		ID: "2602481572", Source: site.Deezer, URL: "https://www.deezer.com/track/2602481572",
+		Title: "Silence", Artist: "Jay Chou",
+	}}
+	// d (and Shift+Enter) enqueues directly using prefer_policy without opening quality modal.
+	m.Update(key('d'))
+	if m.formatOpen {
+		t.Fatal("d with prefer_policy should not open quality modal")
+	}
+	if len(m.queue.items) != 1 || m.queue.items[0].tracks[0].task.Format.ID != "mp3_320" {
+		t.Fatalf("expected mp3_320 queued directly, got %+v", m.queue.items)
+	}
+	// Shift+Enter also works.
+	m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter, Mod: tea.ModShift}))
+	if m.formatOpen || len(m.queue.items) != 2 || m.queue.items[1].tracks[0].task.Format.ID != "mp3_320" {
+		t.Fatalf("expected Shift+Enter to enqueue directly, formatOpen=%v len=%d", m.formatOpen, len(m.queue.items))
+	}
+	// Regular Enter still opens quality modal.
+	m.Update(key(tea.KeyEnter))
+	if !m.formatOpen {
+		t.Fatal("Enter should still open quality selection modal")
+	}
+}
+
+func TestConflictApplyAllScopedToCurrentJob(t *testing.T) {
+	m := testModel(t, config.Defaults())
+	m.queue.open = true
+	reply0 := make(chan bool, 1)
+	reply1 := make(chan bool, 1)
+	replyOtherJob := make(chan bool, 1)
+	m.queue.items = []queueItem{
+		{
+			title: "Album A",
+			tracks: []queueTrack{
+				{state: downloading, conflictPath: "01.flac", reply: reply0},
+				{state: downloading, conflictPath: "02.flac", reply: reply1},
+				{state: downloading},
+			},
+		},
+		{
+			title: "Album B",
+			tracks: []queueTrack{
+				{state: downloading, conflictPath: "01.flac", reply: replyOtherJob},
+			},
+		},
+	}
+	m.queue.cursor = 0
+	m.Update(key(tea.KeyEnter))
+	if !m.queue.confirming {
+		t.Fatal("expected confirming mode")
+	}
+	// Press S (Skip All for current job).
+	m.Update(key('S'))
+	if m.queue.confirming || m.queue.items[0].conflictPolicy != conflictSkipAll {
+		t.Fatalf("expected conflictSkipAll on job 0, confirming=%v policy=%d", m.queue.confirming, m.queue.items[0].conflictPolicy)
+	}
+	if v0, v1 := <-reply0, <-reply1; v0 || v1 {
+		t.Fatalf("expected both pending conflicts in job 0 to receive false (skip), got (%v, %v)", v0, v1)
+	}
+	// A subsequent conflict arriving for track 2 of job 0 is auto-skipped immediately.
+	futureReply := make(chan bool, 1)
+	events := make(chan workerEvent, 1)
+	m.queue.runs = map[trackKey]downloadRun{{job: 0, track: 2}: {id: 1, events: events}}
+	m.handleWorker(workerEvent{key: trackKey{job: 0, track: 2}, id: 1, path: "03.flac", reply: futureReply})
+	if v := <-futureReply; v {
+		t.Fatal("expected subsequent conflict in job 0 to be auto-skipped")
+	}
+	// Job 1 is NOT affected by job 0's apply-all choice.
+	if m.queue.items[1].conflictPolicy != conflictAsk || m.queue.items[1].tracks[0].reply == nil {
+		t.Fatal("job 1 should still ask independently")
+	}
+}
+
+func TestQueueRetryAllShortcut(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.SiteDownloadConcurrency = 1
+	cfg.SourceDownloadConcurrency = 1
+	m := testModel(t, cfg)
+	m.queue.runs = map[trackKey]downloadRun{
+		{job: 99, track: 0}: {id: 1, group: siteGroup, events: make(chan workerEvent)},
+		{job: 99, track: 1}: {id: 2, group: sourceGroup, events: make(chan workerEvent)},
+	}
+	m.queue.open = true
+	m.queue.items = []queueItem{
+		{title: "Done", tracks: []queueTrack{{state: completed}}},
+		{title: "Failed", tracks: []queueTrack{{state: downloadFailed, issue: "boom"}}},
+		{title: "Canceled", tracks: []queueTrack{{state: canceled}}},
+	}
+	m.Update(key('R'))
+	if m.queue.items[0].tracks[0].state != completed {
+		t.Fatalf("completed job should stay completed, got %v", m.queue.items[0].tracks[0].state)
+	}
+	for _, idx := range []int{1, 2} {
+		st := m.queue.items[idx].tracks[0].state
+		if st != queued {
+			t.Fatalf("job %d should be queued for retry, got state=%v", idx, st)
+		}
+	}
+}
+
+func TestSearchHistoryPersistsAcrossSessions(t *testing.T) {
+	cfg := config.Defaults()
+	m := testModel(t, cfg)
+	for i := range 22 {
+		cmd := m.recordSearchHistory(fmt.Sprintf("query-%02d", i))
+		if cmd != nil {
+			m.Update(cmd())
+		}
+	}
+	if len(m.searchHistory) != config.MaxSearchHistory || m.searchHistory[0] != "query-21" {
+		t.Fatalf("unexpected history len=%d first=%q", len(m.searchHistory), m.searchHistory[0])
+	}
+	// A fresh Model using the same paths loads the persisted 20 entries.
+	m2 := New(t.Context(), m.client, cfg, m.paths)
+	if len(m2.searchHistory) != config.MaxSearchHistory || m2.searchHistory[0] != "query-21" || m2.searchHistory[19] != "query-02" {
+		t.Fatalf("reloaded history = %v", m2.searchHistory)
+	}
+}
+
+func TestAlbumSearchQuickDownloadAndNarrowConflictModal(t *testing.T) {
+	t.Run("d on albums search list fetches and enqueues album directly", func(t *testing.T) {
+		client := site.New(&http.Client{Transport: audioTestTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/api/qobuz/album/alb1" {
+				body := `{"album":{"id":"alb1","title":"1989","artist":"Taylor Swift","hires":true,"samplingRate":96},"tracks":[{"id":"t1","title":"Style","artist":"Taylor Swift","trackNumber":3}]}`
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			}
+			t.Fatalf("unexpected request %s", r.URL)
+			return nil, nil
+		})}, 0)
+		cfg := config.Defaults()
+		cfg.PreferPolicy = "flac_high"
+		cfg.SiteDownloadConcurrency = 1
+		cfg.SourceDownloadConcurrency = 1
+		m := testModel(t, cfg)
+		m.client = client
+		m.queue.runs = map[trackKey]downloadRun{
+			{job: 99, track: 0}: {id: 1, group: siteGroup, events: make(chan workerEvent)},
+			{job: 99, track: 1}: {id: 2, group: sourceGroup, events: make(chan workerEvent)},
+		}
+		m.page = albums
+		m.source = site.Qobuz
+		m.albums = []site.Album{{ID: "alb1", Source: site.Qobuz, Title: "1989", Artist: "Taylor Swift"}}
+
+		cmd := m.key(key('d'))
+		if !m.loading || cmd == nil {
+			t.Fatalf("d on albums should start loading album, loading=%v cmd=%v", m.loading, cmd)
+		}
+		m.Update(cmd())
+		if m.page != albums {
+			t.Fatalf("quick album download should stay on albums list, got page=%d", m.page)
+		}
+		if len(m.queue.items) != 1 || len(m.queue.items[0].tracks) != 1 || m.queue.items[0].tracks[0].task.Format.ID != "7" {
+			t.Fatalf("expected flac_high (format 7) album queued, got %+v", m.queue.items)
+		}
+	})
+
+	t.Run("narrow terminal conflict modal shows all options and allows arrow selection to Esc", func(t *testing.T) {
+		m := testModel(t, config.Defaults())
+		m.Update(tea.WindowSizeMsg{Width: 42, Height: 20})
+		m.queue.open = true
+		reply := make(chan bool, 1)
+		m.queue.items = []queueItem{{
+			title:  "Album",
+			tracks: []queueTrack{{state: downloading, conflictPath: "very-long-filename-01.flac", reply: reply}},
+		}}
+		m.Update(key(tea.KeyEnter))
+		if !m.queue.confirming || m.queue.choice != 0 {
+			t.Fatalf("expected confirming choice 0, got confirming=%v choice=%d", m.queue.confirming, m.queue.choice)
+		}
+		view := ansi.Strip(m.View().Content)
+		if !strings.Contains(view, "Esc") || !strings.Contains(view, "┌") {
+			t.Fatalf("narrow conflict modal should show Esc option inside modal box:\n%s", view)
+		}
+		// Navigate right 4 times to reach Esc (choice 4), then Enter cancels without resolving conflict.
+		for range 4 {
+			m.Update(key(tea.KeyRight))
+		}
+		if m.queue.choice != 4 {
+			t.Fatalf("expected choice 4 (Esc), got %d", m.queue.choice)
+		}
+		m.Update(key(tea.KeyEnter))
+		if m.queue.confirming || m.queue.items[0].tracks[0].reply == nil {
+			t.Fatalf("selecting Esc option should cancel modal without answering conflict: confirming=%v reply=%v", m.queue.confirming, m.queue.items[0].tracks[0].reply)
+		}
+	})
+}

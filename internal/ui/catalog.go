@@ -1,0 +1,474 @@
+package ui
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"flacdownloader/internal/download"
+	"flacdownloader/internal/i18n"
+	"flacdownloader/internal/site"
+)
+
+type sourceStatus struct {
+	source site.Source
+	status site.Availability
+}
+
+type loaded struct {
+	id           int
+	dest         page
+	openFormats  bool
+	autoPrefer   bool
+	enqueueAlbum bool
+	fromAlbum    bool
+	err         error
+	appendPage  bool
+	tracks      []site.Track
+	topCharts   *site.TopCharts
+	albums      []site.Album
+	album       site.Album
+	formats     []site.Format
+	resolved    *site.Track
+	more        bool
+	advance     int
+}
+
+func (m *Model) cancelLoad() {
+	if !m.loading {
+		return
+	}
+	if m.cancel != nil {
+		m.cancel()
+		m.cancel = nil
+	}
+	m.requestID++
+	m.loading = false
+}
+
+func (m *Model) load(operation func(context.Context) loaded) tea.Cmd {
+	if m.loading && m.cancel != nil {
+		m.cancel()
+	}
+	m.loading, m.status = true, ""
+	m.requestID++
+	id := m.requestID
+	ctx, cancel := context.WithCancel(m.ctx)
+	m.cancel = cancel
+	return func() tea.Msg {
+		defer cancel()
+		out := operation(ctx)
+		out.id = id
+		return out
+	}
+}
+
+func (m *Model) checkSourceStatus(source site.Source) tea.Cmd {
+	if source == "" || source == site.Deezer || m.client == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(m.ctx, 8*time.Second)
+		defer cancel()
+		status, _ := m.client.Status(ctx, source)
+		return sourceStatus{source, status}
+	}
+}
+
+func (m *Model) applySearchTarget(idx int) tea.Cmd {
+	if idx < 0 || idx >= len(searchTargets) {
+		return nil
+	}
+	t := searchTargets[idx]
+	m.source = t.source
+	m.albumMode = t.albumMode
+	m.topMode = false
+	m.queryPick = false
+	m.note, m.status = "", ""
+	return m.checkSourceStatus(t.source)
+}
+
+func (m *Model) isHomeQuery() bool {
+	return m.page == query && !m.queryReturnQueue && m.queryReturnPage == query
+}
+
+func (m *Model) openTopCharts() tea.Cmd {
+	m.queryPick = false
+	m.resetHistoryBrowse()
+	m.albumMode, m.topMode, m.more, m.resultPageIdx = false, true, false, 0
+	m.trackPages = nil
+	m.note, m.status = "", ""
+	return m.load(func(ctx context.Context) loaded {
+		charts, err := m.client.TopCharts(ctx)
+		return loaded{dest: tracks, topCharts: &charts, err: err}
+	})
+}
+
+func (m *Model) switchTopTab(idx int) tea.Cmd {
+	if !m.topMode || len(m.topTabs) == 0 {
+		return nil
+	}
+	n := len(m.topTabs)
+	idx = ((idx % n) + n) % n
+	m.topTabIdx = idx
+	m.tracks = m.topTabs[idx].Tracks
+	m.cursor = 0
+	m.scrollOff = 0
+	m.clearFilter()
+	m.status = ""
+	m.catalogRev++
+	return m.syncActiveCover(false)
+}
+
+func (m *Model) albumOptions() []site.Format {
+	if len(m.albumFormats) > 0 {
+		return m.albumFormats
+	}
+	if m.album.Source == site.Tidal {
+		return nil
+	}
+	return m.album.Formats()
+}
+
+func (m *Model) fetchAlbum(ctx context.Context, source site.Source, id site.ID) (site.Album, []site.Format, error) {
+	if source == site.Tidal {
+		album, err := m.client.TidalAlbum(ctx, id)
+		if err != nil {
+			return site.Album{}, nil, err
+		}
+		var opts []site.Format
+		for _, t := range album.Tracks {
+			if t.Lossless == nil || *t.Lossless {
+				if fetched, err := m.client.Formats(ctx, t); err == nil {
+					opts = fetched
+				}
+				break
+			}
+		}
+		return album, opts, nil
+	}
+	album, err := m.client.Album(ctx, id)
+	if err != nil {
+		return site.Album{}, nil, err
+	}
+	return album, album.Formats(), nil
+}
+
+func (m *Model) desiredPageSize() int {
+	l := m.layout()
+	overhead := 4 // header (1) + footer (2) + table header (1)
+	if !l.compact {
+		overhead += 2 // top and bottom breathing room
+	}
+	return min(max(l.height-overhead, 10), 50)
+}
+
+func (m *Model) hasNextPage() bool {
+	if m.topMode {
+		return false
+	}
+	switch m.page {
+	case tracks:
+		if len(m.trackPages) == 0 {
+			return m.more
+		}
+		if m.resultPageIdx+1 < len(m.trackPages) {
+			return true
+		}
+		return m.trackPages[len(m.trackPages)-1].hasMore
+	case albums:
+		if len(m.albumPages) == 0 {
+			return m.more
+		}
+		if m.resultPageIdx+1 < len(m.albumPages) {
+			return true
+		}
+		return m.albumPages[len(m.albumPages)-1].hasMore
+	default:
+		return false
+	}
+}
+
+func (m *Model) hasPrevPage() bool {
+	return !m.topMode && (m.page == tracks || m.page == albums) && m.resultPageIdx > 0
+}
+
+func (m *Model) isPaginated(active page) bool {
+	if m.topMode || (active != tracks && active != albums) {
+		return false
+	}
+	if active == tracks {
+		return len(m.trackPages) > 1 || m.hasNextPage()
+	}
+	return len(m.albumPages) > 1 || m.hasNextPage()
+}
+
+func (m *Model) switchResultPage(idx int) tea.Cmd {
+	m.cancelLoad()
+	m.resultPageIdx = idx
+	m.cursor = 0
+	m.scrollOff = 0
+	m.clearFilter()
+	m.status = ""
+	if m.page == tracks && idx >= 0 && idx < len(m.trackPages) {
+		m.tracks = m.trackPages[idx].items
+	} else if m.page == albums && idx >= 0 && idx < len(m.albumPages) {
+		m.albums = m.albumPages[idx].items
+	}
+	m.more = m.hasNextPage()
+	m.catalogRev++
+	return m.syncActiveCover(false)
+}
+
+func (m *Model) prevPage() tea.Cmd {
+	if !m.hasPrevPage() {
+		return nil
+	}
+	return m.switchResultPage(m.resultPageIdx - 1)
+}
+
+func (m *Model) nextPage() tea.Cmd {
+	switch m.page {
+	case tracks:
+		if m.resultPageIdx+1 < len(m.trackPages) {
+			return m.switchResultPage(m.resultPageIdx + 1)
+		}
+	case albums:
+		if m.resultPageIdx+1 < len(m.albumPages) {
+			return m.switchResultPage(m.resultPageIdx + 1)
+		}
+	default:
+		return nil
+	}
+	if !m.hasNextPage() {
+		return nil
+	}
+	return m.search(true)
+}
+
+func (m *Model) search(appendPage bool) tea.Cmd {
+	q, offset, source, albumsOnly := m.queryText, m.offset, m.source, m.albumMode
+	limit := m.desiredPageSize()
+	return m.load(func(ctx context.Context) loaded {
+		if albumsOnly {
+			if strings.Contains(q, "://") {
+				targetSource := source
+				if detected := site.SourceForURL(q); detected == site.Qobuz || detected == site.Tidal {
+					targetSource = detected
+				}
+				var id site.ID
+				var err error
+				if targetSource == site.Tidal {
+					id, err = site.TidalAlbumID(q)
+				} else {
+					id, err = site.AlbumID(q)
+				}
+				if err != nil {
+					return loaded{err: err}
+				}
+				album, opts, err := m.fetchAlbum(ctx, targetSource, id)
+				return loaded{dest: albumTracks, album: album, formats: opts, err: err}
+			}
+			var result site.Albums
+			var err error
+			if source == site.Tidal {
+				result, err = m.client.SearchTidalAlbumsWithLimit(ctx, q, offset, limit)
+			} else {
+				result, err = m.client.SearchAlbums(ctx, q, offset)
+			}
+			return loaded{dest: albums, albums: result.Albums, err: err, more: result.HasMore, advance: len(result.Albums), appendPage: appendPage}
+		}
+		if strings.Contains(q, "://") {
+			if resolvedSource := site.SourceForURL(q); resolvedSource != "" {
+				source = resolvedSource
+			} else {
+				return loaded{err: i18n.Error("please enter a Qobuz, TIDAL, or Deezer track URL", "请输入 Qobuz、TIDAL 或 Deezer 的曲目链接")}
+			}
+			t, err := m.client.Resolve(ctx, source, q)
+			return loaded{err: err, resolved: &t}
+		}
+		result, err := m.client.SearchWithLimit(ctx, source, q, offset, limit)
+		return loaded{dest: tracks, tracks: result.Tracks, err: err, more: result.HasMore, advance: len(result.Tracks), appendPage: appendPage}
+	})
+}
+
+func (m *Model) selectTrack(t site.Track, resolve, autoPrefer bool) tea.Cmd {
+	// Deezer uses fixed formats and its download endpoints only need url/title/artist,
+	// so both search results and Top Charts can open/apply formats immediately.
+	if t.Source == site.Deezer {
+		if opts, ok := m.client.CachedFormats(t); ok {
+			if autoPrefer {
+				return m.enqueueWithPreferPolicy([]site.Track{t}, opts, false)
+			}
+			m.openFormatModal([]site.Track{t}, opts, false)
+			return nil
+		}
+	}
+	if !resolve && m.client != nil {
+		if opts, ok := m.client.CachedFormats(t); ok {
+			if autoPrefer {
+				return m.enqueueWithPreferPolicy([]site.Track{t}, opts, false)
+			}
+			m.openFormatModal([]site.Track{t}, opts, false)
+			return nil
+		}
+	}
+	return m.load(func(ctx context.Context) loaded {
+		if resolve {
+			enriched, err := m.client.Resolve(ctx, t.Source, t.URL)
+			if err != nil {
+				return loaded{err: err}
+			}
+			t = enriched
+		}
+		options, err := m.client.Formats(ctx, t)
+		return loaded{
+			openFormats: true,
+			autoPrefer:  autoPrefer,
+			fromAlbum:   false,
+			formats:     options,
+			tracks:      []site.Track{t},
+			err:         err,
+		}
+	})
+}
+
+func (m *Model) finishLoad(msg loaded) tea.Cmd {
+	if msg.id != m.requestID || !m.loading {
+		return nil
+	}
+	m.loading = false
+	m.cancel = nil
+	if msg.err != nil {
+		m.status = msg.err.Error()
+		return nil
+	}
+	if msg.resolved != nil {
+		return m.selectTrack(*msg.resolved, false, false)
+	}
+	if msg.enqueueAlbum {
+		if len(msg.album.Tracks) == 0 {
+			m.status = i18n.T("Album has no downloadable tracks", "该专辑没有可下载的曲目")
+			return nil
+		}
+		format, ok := site.SelectFormat(msg.formats, m.cfg.PreferPolicy)
+		if !ok {
+			m.status = i18n.T("No downloadable format available", "没有可下载的音质格式")
+			return nil
+		}
+		alb := msg.album
+		tasks := make([]download.Task, 0, len(alb.Tracks))
+		for _, track := range alb.Tracks {
+			tasks = append(tasks, download.Task{Track: track, Format: format, Album: &alb})
+		}
+		return m.enqueue(tasks, albumTitle(alb))
+	}
+	if msg.openFormats {
+		if msg.autoPrefer && strings.TrimSpace(m.cfg.PreferPolicy) != "" {
+			return m.enqueueWithPreferPolicy(msg.tracks, msg.formats, msg.fromAlbum)
+		}
+		m.openFormatModal(msg.tracks, msg.formats, msg.fromAlbum)
+		return nil
+	}
+	m.closeFormatModal()
+	m.page = msg.dest
+	m.cursor = 0
+	m.scrollOff = 0
+	m.clearFilter()
+	m.exitVisual(false)
+	switch msg.dest {
+	case tracks:
+		if msg.topCharts != nil {
+			m.topMode = true
+			m.topCharts = *msg.topCharts
+			m.topTabs = m.topCharts.Tabs()
+			m.topTabIdx = m.topCharts.DefaultTabIndex()
+			if m.topTabIdx >= 0 && m.topTabIdx < len(m.topTabs) {
+				m.tracks = m.topTabs[m.topTabIdx].Tracks
+			} else {
+				m.tracks = nil
+			}
+			m.trackPages = nil
+			m.resultPageIdx = 0
+			m.offset = 0
+			m.more = false
+			m.catalogRev++
+			return m.syncActiveCover(false)
+		}
+		if msg.appendPage {
+			if len(msg.tracks) == 0 {
+				if n := len(m.trackPages); n > 0 {
+					m.trackPages[n-1].hasMore = false
+				}
+				m.more = false
+				return m.showToast(i18n.T("No more results", "没有更多结果了"))
+			}
+			m.offset += msg.advance
+			hasMore := msg.more && msg.advance != 0
+			m.trackPages = append(m.trackPages, resultPage[site.Track]{
+				items:      msg.tracks,
+				hasMore:    hasMore,
+				nextOffset: m.offset,
+			})
+			m.resultPageIdx = len(m.trackPages) - 1
+			m.tracks = msg.tracks
+		} else {
+			m.offset = msg.advance
+			hasMore := msg.more && msg.advance != 0
+			m.trackPages = []resultPage[site.Track]{{
+				items:      msg.tracks,
+				hasMore:    hasMore,
+				nextOffset: m.offset,
+			}}
+			m.resultPageIdx = 0
+			m.tracks = msg.tracks
+		}
+		m.more = m.hasNextPage()
+		m.catalogRev++
+		return m.syncActiveCover(false)
+	case albums:
+		if msg.appendPage {
+			if len(msg.albums) == 0 {
+				if n := len(m.albumPages); n > 0 {
+					m.albumPages[n-1].hasMore = false
+				}
+				m.more = false
+				return m.showToast(i18n.T("No more results", "没有更多结果了"))
+			}
+			m.offset += msg.advance
+			hasMore := msg.more && msg.advance != 0
+			m.albumPages = append(m.albumPages, resultPage[site.Album]{
+				items:      msg.albums,
+				hasMore:    hasMore,
+				nextOffset: m.offset,
+			})
+			m.resultPageIdx = len(m.albumPages) - 1
+			m.albums = msg.albums
+		} else {
+			m.offset = msg.advance
+			hasMore := msg.more && msg.advance != 0
+			m.albumPages = []resultPage[site.Album]{{
+				items:      msg.albums,
+				hasMore:    hasMore,
+				nextOffset: m.offset,
+			}}
+			m.resultPageIdx = 0
+			m.albums = msg.albums
+		}
+		m.more = m.hasNextPage()
+		m.catalogRev++
+		return m.syncActiveCover(false)
+	case albumTracks:
+		m.album = msg.album
+		m.albumFormats = msg.formats
+		m.selected = make(map[int]bool, len(m.album.Tracks))
+		for i := range m.album.Tracks {
+			m.selected[i] = true
+		}
+		m.catalogRev++
+		return m.syncActiveCover(false)
+	}
+	return nil
+}

@@ -33,11 +33,18 @@ const (
 	sourceGroup
 )
 
+const (
+	conflictAsk uint8 = iota
+	conflictSkipAll
+	conflictOverwriteAll
+)
+
 type queueItem struct {
 	title, output, resolvedOutput string
 	tracks                        []queueTrack
 	nextAt                        time.Time
 	last                          download.Result
+	conflictPolicy                uint8
 }
 
 type queueTrack struct {
@@ -396,8 +403,17 @@ func (m *Model) handleWorker(msg workerEvent) tea.Cmd {
 		return tea.Batch(nextEvent(run.events), saveCmd, dispatch)
 	case msg.reply != nil:
 		if track.state != canceling {
-			track.reply, track.conflictPath = msg.reply, job.pathForDisplay(msg.path)
-			q.rev++
+			switch job.conflictPolicy {
+			case conflictSkipAll:
+				msg.reply <- false
+				q.rev++
+			case conflictOverwriteAll:
+				msg.reply <- true
+				q.rev++
+			default:
+				track.reply, track.conflictPath = msg.reply, job.pathForDisplay(msg.path)
+				q.rev++
+			}
 		}
 		return nextEvent(run.events)
 	}
@@ -525,8 +541,47 @@ func (m *Model) retryJob(index int) tea.Cmd {
 		}
 	}
 	job.nextAt = time.Time{}
+	job.conflictPolicy = conflictAsk
 	m.queue.rev++
 	return m.startQueued()
+}
+
+func (m *Model) retryAllJobs() tea.Cmd {
+	retried := 0
+	for idx := range m.queue.items {
+		job := &m.queue.items[idx]
+		if state := job.state(); state != canceled && state != downloadFailed {
+			continue
+		}
+		changed := false
+		for i := range job.tracks {
+			track := &job.tracks[i]
+			if track.state == canceled || track.state == downloadFailed {
+				track.state, track.issue = queued, ""
+				changed = true
+			}
+		}
+		if changed {
+			job.nextAt = time.Time{}
+			job.conflictPolicy = conflictAsk
+			retried++
+		}
+	}
+	if retried == 0 {
+		return m.showToast(i18n.T("No failed or canceled jobs to retry", "没有可重试的失败或已取消任务"))
+	}
+	m.queue.rev++
+	m.showToast(i18n.Tf("Retrying %d jobs", "已重试 %d 个任务", retried))
+	return m.startQueued()
+}
+
+func (q *downloadQueue) hasRetryable() bool {
+	for _, job := range q.items {
+		if st := job.state(); st == canceled || st == downloadFailed {
+			return true
+		}
+	}
+	return false
 }
 
 func (q *downloadQueue) unfinishedCounts() (active, waiting int) {

@@ -10,8 +10,6 @@ import (
 	"flacdownloader/internal/site"
 )
 
-const maxSearchHistory = 15
-
 type searchTarget struct {
 	source    site.Source
 	albumMode bool

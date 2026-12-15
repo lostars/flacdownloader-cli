@@ -518,6 +518,60 @@ func (m *Model) quitModalBox(maxW, maxH int) ([]string, int) {
 	return buildModalBox(modalTitle, "", "", rows, innerW, maxH, th)
 }
 
+func (m *Model) conflictModalBox(maxW, maxH int) ([]string, int) {
+	th := m.theme
+	modalTitle := i18n.T("File Exists (Esc to cancel)", "文件已存在（按 Esc 取消）")
+
+	real := m.realIndex(queuePage, m.queue.cursor)
+	var conflictPath string
+	if real >= 0 && real < len(m.queue.items) {
+		job := &m.queue.items[real]
+		if m.queue.confirmTrack >= 0 && m.queue.confirmTrack < len(job.tracks) {
+			conflictPath = safe(job.tracks[m.queue.confirmTrack].conflictPath)
+		}
+	}
+
+	options := []struct {
+		key  string
+		desc string
+	}{
+		{"s", i18n.T("Skip this file", "跳过当前文件")},
+		{"o", i18n.T("Overwrite this file", "覆盖当前文件")},
+		{"S", i18n.T("Skip all in this job", "全部跳过（当前任务）")},
+		{"O", i18n.T("Overwrite all in this job", "全部覆盖（当前任务）")},
+		{"Esc", i18n.T("Cancel", "取消")},
+	}
+
+	keyW := 0
+	for _, opt := range options {
+		keyW = max(keyW, ansi.StringWidth(opt.key))
+	}
+	desiredInner := max(ansi.StringWidth(modalTitle), min(52, ansi.StringWidth(conflictPath)))
+	for _, opt := range options {
+		desiredInner = max(desiredInner, keyW+3+ansi.StringWidth(opt.desc))
+	}
+	innerW := min(desiredInner, max(1, min(56, maxW-4)))
+
+	rows := make([]modalLine, 0, len(options))
+	cur := min(max(0, m.queue.choice), len(options)-1)
+	for i, opt := range options {
+		kPad := opt.key + strings.Repeat(" ", max(0, keyW-ansi.StringWidth(opt.key)))
+		plain := ansi.Truncate(kPad+"   "+opt.desc, innerW, "…")
+		if i == cur {
+			if gap := innerW - ansi.StringWidth(plain); gap > 0 {
+				plain += strings.Repeat(" ", gap)
+			}
+			rows = append(rows, modalLine{styled: th.selectedItem(plain), width: innerW})
+		} else {
+			descBudget := max(0, innerW-keyW-3)
+			truncDesc := ansi.Truncate(opt.desc, descBudget, "…")
+			styled := th.prompt(kPad) + "   " + truncDesc
+			rows = append(rows, modalLine{styled: styled, width: keyW + 3 + ansi.StringWidth(truncDesc)})
+		}
+	}
+	return buildModalBox(modalTitle, "", conflictPath, rows, innerW, maxH, th)
+}
+
 func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
 	th := m.theme
 	entries := []helpEntry{
@@ -546,6 +600,9 @@ func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
 			entries = append(entries,
 				helpEntry{"/", i18n.T("Live local filter", "页内实时筛选")},
 			)
+			if m.cfg.PreferPolicy != "" {
+				entries = append(entries, helpEntry{"Shift+Enter / d", i18n.T("Download with prefer_policy", "按偏好音质直接下载")})
+			}
 			if !m.layout().split {
 				entries = append(entries, helpEntry{"i", i18n.T("Show details", "查看详情")})
 			}
@@ -556,6 +613,9 @@ func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
 				helpEntry{"a / u", i18n.T("Toggle all / Clear all", "全选切换 / 清空")},
 				helpEntry{"/", i18n.T("Live local filter", "页内实时筛选")},
 			)
+			if m.cfg.PreferPolicy != "" {
+				entries = append(entries, helpEntry{"Shift+Enter / d", i18n.T("Download with prefer_policy", "按偏好音质直接下载")})
+			}
 			if !m.layout().split {
 				entries = append(entries, helpEntry{"i", i18n.T("Show details", "查看详情")})
 			}
@@ -566,8 +626,8 @@ func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
 		case queuePage:
 			entries = append(entries,
 				helpEntry{"/", i18n.T("Filter queue jobs", "筛选队列任务")},
-				helpEntry{"x / r", i18n.T("Cancel / Retry job", "取消 / 重试任务")},
-				helpEntry{"Enter / s / o", i18n.T("Resolve conflict (Skip/Overwrite)", "处理同名（跳过/覆盖）")},
+				helpEntry{"x / r / R", i18n.T("Cancel / Retry / Retry all", "取消 / 重试 / 全部重试")},
+				helpEntry{"Enter / s / o / S / O", i18n.T("Resolve conflict (Skip/Overwrite/All)", "处理同名（跳过/覆盖/全部）")},
 			)
 		}
 	}

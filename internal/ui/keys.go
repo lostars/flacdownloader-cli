@@ -1,0 +1,918 @@
+package ui
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"unicode"
+
+	tea "charm.land/bubbletea/v2"
+
+	"flacdownloader/internal/config"
+	"flacdownloader/internal/download"
+	"flacdownloader/internal/i18n"
+	"flacdownloader/internal/site"
+)
+
+func (m *Model) insert(value string) {
+	m.insertInto(&m.input, value)
+}
+
+func (m *Model) insertInto(input *textInput, value string) {
+	value = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, value)
+	text := []rune(value)
+	if n := 4096 - len(input.value); n < len(text) {
+		text = text[:max(n, 0)]
+	}
+	input.value = slices.Insert(input.value, input.at, text...)
+	input.at += len(text)
+}
+
+func (m *Model) editInput(input *textInput, key tea.KeyPressMsg) bool {
+	switch key.String() {
+	case "left":
+		input.at = max(0, input.at-1)
+	case "right":
+		input.at = min(len(input.value), input.at+1)
+	case "home", "ctrl+a":
+		input.at = 0
+	case "end", "ctrl+e":
+		input.at = len(input.value)
+	case "ctrl+u":
+		clear(input.value)
+		*input = textInput{}
+	case "backspace":
+		if input.at > 0 {
+			input.value = slices.Delete(input.value, input.at-1, input.at)
+			input.at--
+		}
+	case "delete":
+		if input.at < len(input.value) {
+			input.value = slices.Delete(input.value, input.at, input.at+1)
+		}
+	default:
+		if text := key.Key().Text; text != "" {
+			m.insertInto(input, text)
+			return true
+		}
+		return false
+	}
+	return true
+}
+
+func (m *Model) resetHistoryBrowse() {
+	m.historyPos = 0
+	m.historyDraft = nil
+}
+
+func (m *Model) recordSearchHistory(q string) tea.Cmd {
+	q = strings.TrimSpace(q)
+	if q == "" {
+		return nil
+	}
+	filtered := make([]string, 0, min(len(m.searchHistory)+1, config.MaxSearchHistory))
+	filtered = append(filtered, q)
+	for _, item := range m.searchHistory {
+		if item == q {
+			continue
+		}
+		if len(filtered) >= config.MaxSearchHistory {
+			break
+		}
+		filtered = append(filtered, item)
+	}
+	m.searchHistory = filtered
+	m.resetHistoryBrowse()
+	return m.persistState()
+}
+
+func (m *Model) historyDown() {
+	if len(m.searchHistory) == 0 {
+		return
+	}
+	if m.historyPos == 0 {
+		m.historyDraft = slices.Clone(m.input.value)
+		if len(m.searchHistory) > 1 && strings.TrimSpace(string(m.input.value)) == m.searchHistory[0] {
+			m.historyPos = 2
+		} else {
+			m.historyPos = 1
+		}
+	} else if m.historyPos < len(m.searchHistory) {
+		m.historyPos++
+	} else {
+		draft := slices.Clone(m.historyDraft)
+		m.input = textInput{value: draft, at: len(draft)}
+		m.resetHistoryBrowse()
+		return
+	}
+	runes := []rune(m.searchHistory[m.historyPos-1])
+	m.input = textInput{value: runes, at: len(runes)}
+}
+
+func (m *Model) historyUp() {
+	if len(m.searchHistory) == 0 {
+		return
+	}
+	if m.historyPos == 0 {
+		m.historyDraft = slices.Clone(m.input.value)
+		m.historyPos = len(m.searchHistory)
+	} else if m.historyPos > 1 {
+		m.historyPos--
+	} else {
+		draft := slices.Clone(m.historyDraft)
+		m.input = textInput{value: draft, at: len(draft)}
+		m.resetHistoryBrowse()
+		return
+	}
+	runes := []rune(m.searchHistory[m.historyPos-1])
+	m.input = textInput{value: runes, at: len(runes)}
+}
+
+func (m *Model) edit(key tea.KeyPressMsg) tea.Cmd {
+	k := key.String()
+	if m.queryPick {
+		maxIdx := len(searchTargets) // last row is Top Charts
+		switch k {
+		case "up", "k":
+			m.queryPickCursor = max(0, m.queryPickCursor-1)
+		case "down", "j":
+			m.queryPickCursor = min(maxIdx, m.queryPickCursor+1)
+		case "1", "2", "3", "4", "5":
+			return m.applySearchTarget(int(k[0] - '1'))
+		case "6":
+			return m.openTopCharts()
+		case "enter":
+			if m.queryPickCursor == len(searchTargets) {
+				return m.openTopCharts()
+			}
+			return m.applySearchTarget(m.queryPickCursor)
+		case "ctrl+s":
+			m.queryPick = false
+		}
+		return nil
+	}
+	switch k {
+	case "enter":
+		return m.submit(strings.TrimSpace(string(m.input.value)))
+	case "ctrl+t":
+		return m.openTopCharts()
+	case "ctrl+s":
+		m.queryPick = true
+		m.queryPickCursor = m.currentSearchTargetIndex()
+		return nil
+	case "up":
+		m.historyUp()
+		return nil
+	case "down":
+		m.historyDown()
+		return nil
+	}
+	if m.editInput(&m.input, key) {
+		m.resetHistoryBrowse()
+	}
+	return nil
+}
+
+func (m *Model) canFilter(p page) bool {
+	return p == tracks || p == albums || p == albumTracks || p == queuePage
+}
+
+func (m *Model) clearFilter() {
+	m.filterActive = false
+	m.filterInput = textInput{}
+	m.filterQuery = ""
+	m.clampCursor(m.displayPage())
+}
+
+func (m *Model) syncFilter() {
+	m.filterQuery = strings.ToLower(strings.TrimSpace(string(m.filterInput.value)))
+	m.clampCursor(m.displayPage())
+}
+
+func (m *Model) clampCursor(p page) {
+	if p == queuePage {
+		n := m.visibleCount(queuePage)
+		if n <= 0 {
+			m.queue.cursor = 0
+		} else if m.queue.cursor >= n {
+			m.queue.cursor = n - 1
+		}
+		return
+	}
+	n := m.visibleCount(p)
+	if n <= 0 {
+		m.cursor = 0
+	} else if m.cursor >= n {
+		m.cursor = n - 1
+	}
+}
+
+func matchesFilter(q string, fields ...string) bool {
+	for _, f := range fields {
+		if f != "" && strings.Contains(strings.ToLower(f), q) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Model) visibleIndices(p page) []int {
+	q := m.filterQuery
+	if q == "" {
+		return nil
+	}
+	var out []int
+	switch p {
+	case tracks:
+		for i, t := range m.tracks {
+			if matchesFilter(q, t.Title, t.Artist, t.Album, t.Source.String()) {
+				out = append(out, i)
+			}
+		}
+	case albums:
+		for i, a := range m.albums {
+			if matchesFilter(q, a.Title, a.Artist, string(a.Year), a.Date) {
+				out = append(out, i)
+			}
+		}
+	case albumTracks:
+		for i, t := range m.album.Tracks {
+			if matchesFilter(q, t.Title, t.Artist, t.Version) {
+				out = append(out, i)
+			}
+		}
+	case queuePage:
+		for i, j := range m.queue.items {
+			if matchesFilter(q, j.title, j.label()) {
+				out = append(out, i)
+			}
+		}
+	}
+	return out
+}
+
+func (m *Model) visibleCount(p page) int {
+	if indices := m.visibleIndices(p); indices != nil {
+		return len(indices)
+	}
+	switch p {
+	case tracks:
+		return len(m.tracks)
+	case albums:
+		return len(m.albums)
+	case albumTracks:
+		return len(m.album.Tracks)
+	case queuePage:
+		return len(m.queue.items)
+	default:
+		return 0
+	}
+}
+
+func (m *Model) realIndex(p page, visIdx int) int {
+	if visIdx < 0 {
+		return -1
+	}
+	if indices := m.visibleIndices(p); indices != nil {
+		if visIdx >= len(indices) {
+			return -1
+		}
+		return indices[visIdx]
+	}
+	if visIdx >= m.visibleCount(p) {
+		return -1
+	}
+	return visIdx
+}
+
+func (m *Model) exitVisual(commit bool) {
+	if !m.visualMode {
+		return
+	}
+	if !commit && m.visualBase != nil {
+		m.selected = m.visualBase
+		m.catalogRev++
+	}
+	m.visualMode = false
+	m.visualBase = nil
+}
+
+func (m *Model) applyVisualRange() {
+	if !m.visualMode {
+		return
+	}
+	next := make(map[int]bool, len(m.visualBase)+4)
+	for k, v := range m.visualBase {
+		if v {
+			next[k] = true
+		}
+	}
+	lo, hi := min(m.visualAnchor, m.cursor), max(m.visualAnchor, m.cursor)
+	for pos := lo; pos <= hi; pos++ {
+		if real := m.realIndex(albumTracks, pos); real >= 0 {
+			if m.visualValue {
+				next[real] = true
+			} else {
+				delete(next, real)
+			}
+		}
+	}
+	m.selected = next
+	m.catalogRev++
+}
+
+func (m *Model) openGlobalSearch() tea.Cmd {
+	fromQueue := m.queue.open
+	fromPage := m.page
+	fromCursor := m.cursor
+	m.cancelLoad()
+	m.exitVisual(false)
+	m.clearFilter()
+	m.closeFormatModal()
+	m.queue.open = false
+	m.queryPick = false
+	m.resetHistoryBrowse()
+	m.status, m.note = "", ""
+
+	m.queryReturnPage = fromPage
+	m.queryReturnCursor = fromCursor
+	m.queryReturnQueue = fromQueue
+
+	var statusCmd tea.Cmd
+	if m.source == "" {
+		statusCmd = m.applySearchTarget(0)
+	}
+
+	originPage := fromPage
+	if originPage == detailPage {
+		originPage = m.detailBack
+	}
+	if !fromQueue && !m.topMode && (originPage == tracks || originPage == albums || originPage == albumTracks) && m.queryText != "" {
+		runes := []rune(m.queryText)
+		m.input = textInput{value: runes, at: len(runes)}
+	} else {
+		m.input = textInput{}
+	}
+	m.page = query
+	return statusCmd
+}
+
+func (m *Model) submit(value string) tea.Cmd {
+	if m.displayPage() == query && value != "" {
+		saveCmd := m.recordSearchHistory(value)
+		m.queryPick = false
+		m.topMode = false
+		m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
+		m.queryText, m.offset, m.more, m.resultPageIdx = value, 0, false, 0
+		m.trackPages, m.albumPages = nil, nil
+		m.tracks, m.albums = nil, nil
+		m.catalogRev++
+		return tea.Batch(saveCmd, m.search(false))
+	}
+	return nil
+}
+
+func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
+	if m.quitting {
+		if key.String() == "ctrl+c" {
+			return tea.Quit
+		}
+		return nil
+	}
+	k := key.String()
+	if m.quitConfirm {
+		return m.quitConfirmKey(k)
+	}
+	if k == "ctrl+c" {
+		return m.requestQuit()
+	}
+	if m.helpOpen {
+		if k == "?" || k == "esc" || k == "q" {
+			m.helpOpen = false
+		}
+		return nil
+	}
+	if m.filterActive {
+		switch k {
+		case "esc":
+			m.clearFilter()
+		case "enter":
+			m.filterActive = false
+		default:
+			if m.editInput(&m.filterInput, key) {
+				m.syncFilter()
+			}
+		}
+		return nil
+	}
+	if k != "g" {
+		m.pendingG = false
+	}
+	switch k {
+	case "tab":
+		m.exitVisual(false)
+		m.clearFilter()
+		m.queryPick = false
+		m.closeFormatModal()
+		m.queue.open = !m.queue.open
+		m.queue.confirming = false
+		return nil
+	case "esc":
+		if m.queue.open {
+			if m.queue.confirming {
+				m.queue.confirming = false
+			} else if m.filterQuery != "" {
+				m.clearFilter()
+			} else {
+				m.queue.open = false
+			}
+			return nil
+		}
+		if m.formatOpen {
+			m.closeFormatModal()
+			return nil
+		}
+		if m.page == query && m.queryPick {
+			m.queryPick = false
+			return nil
+		}
+		if m.page == detailPage {
+			return m.back()
+		}
+		if m.visualMode {
+			m.exitVisual(false)
+			return nil
+		}
+		if m.filterQuery != "" {
+			m.clearFilter()
+			return nil
+		}
+		if m.loading {
+			m.cancelLoad()
+			return nil
+		}
+		return m.back()
+	}
+	if m.formatOpen && !m.queue.open {
+		return m.formatKey(key)
+	}
+	if m.inputPage() {
+		return m.edit(key)
+	}
+	switch k {
+	case "?":
+		m.helpOpen = true
+		return nil
+	case "q":
+		return m.requestQuit()
+	case "s":
+		if !m.queue.confirming {
+			return m.openGlobalSearch()
+		}
+	}
+	if m.queue.open {
+		return m.queueKey(key)
+	}
+	if m.page == detailPage {
+		if k == "i" {
+			return m.back()
+		}
+		return nil
+	}
+	halfPage := max(1, (m.height-4)/2)
+	count := m.itemCount()
+	moveCursor := func(next int) {
+		if count <= 0 {
+			m.cursor = 0
+			return
+		}
+		m.cursor = min(max(0, next), count-1)
+		if m.visualMode {
+			m.applyVisualRange()
+		}
+	}
+	switch k {
+	case "g":
+		if m.pendingG {
+			m.pendingG = false
+			moveCursor(0)
+		} else {
+			m.pendingG = true
+		}
+		return nil
+	case "G":
+		moveCursor(count - 1)
+	case "up", "k":
+		moveCursor(m.cursor - 1)
+	case "down", "j":
+		moveCursor(m.cursor + 1)
+	case "ctrl+u":
+		moveCursor(m.cursor - halfPage)
+	case "ctrl+d":
+		moveCursor(m.cursor + halfPage)
+	case "pgup":
+		moveCursor(m.cursor - max(1, m.height-8))
+	case "pgdown":
+		moveCursor(m.cursor + max(1, m.height-8))
+	case "home":
+		moveCursor(0)
+	case "end":
+		moveCursor(count - 1)
+	case "enter":
+		if m.visualMode {
+			m.exitVisual(true)
+			return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", len(m.selected), len(m.album.Tracks)))
+		}
+		return m.enter()
+	case "shift+enter", "d":
+		if m.visualMode {
+			m.exitVisual(true)
+			return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", len(m.selected), len(m.album.Tracks)))
+		}
+		return m.quickDownload(k == "shift+enter")
+	case "/":
+		if m.canFilter(m.page) && !m.visualMode {
+			m.filterActive = true
+			runes := []rune(m.filterQuery)
+			m.filterInput = textInput{value: runes, at: len(runes)}
+		}
+	case "i":
+		if m.canOpenDetail() {
+			m.detailBack = m.page
+			m.page = detailPage
+			return m.syncActiveCover(false)
+		}
+	case "left":
+		if m.page == tracks && m.topMode {
+			return m.switchTopTab(m.topTabIdx - 1)
+		}
+		if (m.page == tracks || m.page == albums) && !m.topMode {
+			return m.prevPage()
+		}
+	case "right":
+		if m.page == tracks && m.topMode {
+			return m.switchTopTab(m.topTabIdx + 1)
+		}
+		if (m.page == tracks || m.page == albums) && !m.topMode {
+			return m.nextPage()
+		}
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+		if m.page == tracks && m.topMode {
+			if idx := int(k[0] - '1'); idx < len(m.topTabs) {
+				return m.switchTopTab(idx)
+			}
+		}
+	case "space":
+		if m.page == albumTracks {
+			if m.visualMode {
+				m.exitVisual(true)
+				return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", len(m.selected), len(m.album.Tracks)))
+			}
+			if real := m.realIndex(albumTracks, m.cursor); real >= 0 {
+				if m.selected[real] {
+					delete(m.selected, real)
+				} else {
+					m.selected[real] = true
+				}
+				m.status = ""
+				m.catalogRev++
+				if m.cursor+1 < count {
+					m.cursor++
+				}
+			}
+		}
+	case "v":
+		if m.page == albumTracks {
+			if m.visualMode {
+				m.exitVisual(true)
+				return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", len(m.selected), len(m.album.Tracks)))
+			}
+			if real := m.realIndex(albumTracks, m.cursor); real >= 0 {
+				base := make(map[int]bool, len(m.selected))
+				for idx, sel := range m.selected {
+					if sel {
+						base[idx] = true
+					}
+				}
+				m.visualBase = base
+				m.visualMode = true
+				m.visualAnchor = m.cursor
+				m.visualValue = !m.selected[real]
+				m.applyVisualRange()
+			}
+		}
+	case "a":
+		if m.page == albumTracks && !m.visualMode {
+			vis := m.visibleIndices(albumTracks)
+			total := len(m.album.Tracks)
+			if vis != nil {
+				total = len(vis)
+			}
+			allSelected := total > 0
+			for pos := range total {
+				idx := pos
+				if vis != nil {
+					idx = vis[pos]
+				}
+				if !m.selected[idx] {
+					allSelected = false
+					break
+				}
+			}
+			for pos := range total {
+				idx := pos
+				if vis != nil {
+					idx = vis[pos]
+				}
+				if allSelected {
+					delete(m.selected, idx)
+				} else {
+					m.selected[idx] = true
+				}
+			}
+			m.status = ""
+			m.catalogRev++
+			if allSelected {
+				return m.showToast(i18n.T("Cleared selection", "已取消全选"))
+			}
+			return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", len(m.selected), len(m.album.Tracks)))
+		}
+	case "u":
+		if m.page == albumTracks && !m.visualMode {
+			clear(m.selected)
+			m.status = ""
+			m.catalogRev++
+			return m.showToast(i18n.T("Cleared selection", "已清空选择"))
+		}
+	}
+	return nil
+}
+
+func (m *Model) enter() tea.Cmd {
+	switch m.page {
+	case tracks:
+		if real := m.realIndex(tracks, m.cursor); real >= 0 {
+			t := m.tracks[real]
+			return m.selectTrack(t, m.topMode, false)
+		}
+	case albums:
+		if real := m.realIndex(albums, m.cursor); real >= 0 {
+			item := m.albums[real]
+			source := item.Source
+			if source == "" {
+				source = m.source
+			}
+			id := item.ID
+			m.clearFilter()
+			return m.load(func(ctx context.Context) loaded {
+				album, opts, err := m.fetchAlbum(ctx, source, id)
+				return loaded{dest: albumTracks, album: album, formats: opts, err: err}
+			})
+		}
+	case albumTracks:
+		return m.selectAlbumTracks(false)
+	}
+	return nil
+}
+
+func (m *Model) quickDownload(fallbackEnter bool) tea.Cmd {
+	if strings.TrimSpace(m.cfg.PreferPolicy) == "" {
+		if fallbackEnter {
+			return m.enter()
+		}
+		if m.page == tracks || m.page == albums || m.page == albumTracks {
+			return m.showToast(i18n.T("prefer_policy is not configured; press Enter to choose quality", "未配置 prefer_policy，请按 Enter 选择音质"))
+		}
+		return nil
+	}
+	switch m.page {
+	case tracks:
+		if real := m.realIndex(tracks, m.cursor); real >= 0 {
+			return m.selectTrack(m.tracks[real], m.topMode, true)
+		}
+	case albums:
+		if real := m.realIndex(albums, m.cursor); real >= 0 {
+			item := m.albums[real]
+			source := item.Source
+			if source == "" {
+				source = m.source
+			}
+			id := item.ID
+			return m.load(func(ctx context.Context) loaded {
+				album, opts, err := m.fetchAlbum(ctx, source, id)
+				if err == nil && len(opts) == 0 {
+					opts = album.Formats()
+				}
+				return loaded{enqueueAlbum: true, album: album, formats: opts, err: err}
+			})
+		}
+	case albumTracks:
+		return m.selectAlbumTracks(true)
+	}
+	return nil
+}
+
+func (m *Model) selectAlbumTracks(autoPrefer bool) tea.Cmd {
+	candidates := make([]site.Track, 0, len(m.selected))
+	for i, t := range m.album.Tracks {
+		if m.selected[i] {
+			candidates = append(candidates, t)
+		}
+	}
+	if len(candidates) == 0 {
+		m.candidates = nil
+		m.status = i18n.T("Please select at least one track", "请至少选择一首曲目")
+		return nil
+	}
+	if m.album.Source == site.Tidal {
+		sample := candidates[0]
+		hasLossless := false
+		for _, t := range candidates {
+			if t.Lossless == nil || *t.Lossless {
+				sample = t
+				hasLossless = true
+				break
+			}
+		}
+		if hasLossless && len(m.albumFormats) > 0 {
+			if autoPrefer {
+				return m.enqueueWithPreferPolicy(candidates, m.albumFormats, true)
+			}
+			m.openFormatModal(candidates, m.albumFormats, true)
+			return nil
+		}
+		batch := append([]site.Track(nil), candidates...)
+		return m.load(func(ctx context.Context) loaded {
+			options, err := m.client.Formats(ctx, sample)
+			return loaded{
+				openFormats: true,
+				autoPrefer:  autoPrefer,
+				fromAlbum:   true,
+				formats:     options,
+				tracks:      batch,
+				err:         err,
+			}
+		})
+	}
+	opts := m.albumOptions()
+	if autoPrefer {
+		return m.enqueueWithPreferPolicy(candidates, opts, true)
+	}
+	m.openFormatModal(candidates, opts, true)
+	return nil
+}
+
+func (m *Model) enqueueWithPreferPolicy(candidates []site.Track, options []site.Format, fromAlbum bool) tea.Cmd {
+	if len(candidates) == 0 {
+		return nil
+	}
+	format, ok := site.SelectFormat(options, m.cfg.PreferPolicy)
+	if !ok {
+		m.status = i18n.T("No downloadable format available", "没有可下载的音质格式")
+		return nil
+	}
+	return m.enqueueCandidates(candidates, format, fromAlbum)
+}
+
+func (m *Model) enqueueCandidates(candidates []site.Track, format site.Format, fromAlbum bool) tea.Cmd {
+	name := title(candidates[0])
+	var album *site.Album
+	if fromAlbum {
+		current := m.album
+		album = &current
+		name = albumTitle(current)
+	}
+	tasks := make([]download.Task, 0, len(candidates))
+	for _, track := range candidates {
+		tasks = append(tasks, download.Task{Track: track, Format: format, Album: album})
+	}
+	return m.enqueue(tasks, name)
+}
+
+func (m *Model) openFormatModal(candidates []site.Track, options []site.Format, fromAlbum bool) {
+	m.candidates = candidates
+	m.formats = options
+	m.formatFromAlbum = fromAlbum
+	m.formatCursor = 0
+	m.formatScrollOff = 0
+	m.formatOpen = true
+	m.status = ""
+}
+
+func (m *Model) closeFormatModal() {
+	m.formatOpen = false
+	m.formatFromAlbum = false
+	m.formatCursor = 0
+	m.formatScrollOff = 0
+}
+
+func (m *Model) formatKey(key tea.KeyPressMsg) tea.Cmd {
+	k := key.String()
+	n := len(m.formats)
+	switch k {
+	case "?":
+		m.helpOpen = true
+	case "q":
+		return m.requestQuit()
+	case "s":
+		m.closeFormatModal()
+		return m.openGlobalSearch()
+	case "up", "k":
+		if n > 0 {
+			m.formatCursor = max(0, m.formatCursor-1)
+		}
+	case "down", "j":
+		if n > 0 {
+			m.formatCursor = min(n-1, m.formatCursor+1)
+		}
+	case "home", "g":
+		m.formatCursor = 0
+	case "end", "G":
+		if n > 0 {
+			m.formatCursor = n - 1
+		}
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+		if idx := int(k[0] - '1'); idx < n {
+			m.formatCursor = idx
+			return m.confirmFormat()
+		}
+	case "enter":
+		return m.confirmFormat()
+	}
+	return nil
+}
+
+func (m *Model) confirmFormat() tea.Cmd {
+	if !m.formatOpen || m.formatCursor < 0 || m.formatCursor >= len(m.formats) || len(m.candidates) == 0 {
+		m.closeFormatModal()
+		return nil
+	}
+	format := m.formats[m.formatCursor]
+	candidates := m.candidates
+	fromAlbum := m.formatFromAlbum
+	m.closeFormatModal()
+	return m.enqueueCandidates(candidates, format, fromAlbum)
+}
+
+func (m *Model) back() tea.Cmd {
+	if m.page == detailPage {
+		m.page = m.detailBack
+		m.detailBack = query
+		return m.syncActiveCover(false)
+	}
+	m.cancelLoad()
+	m.status, m.note = "", ""
+	m.exitVisual(false)
+	m.clearFilter()
+	m.scrollOff = 0
+	switch m.page {
+	case query:
+		m.queryPick = false
+		m.resetHistoryBrowse()
+		if m.queryReturnQueue {
+			m.page = m.queryReturnPage
+			m.cursor = m.queryReturnCursor
+			m.queue.open = true
+			m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
+			return nil
+		}
+		if m.queryReturnPage != query {
+			m.page = m.queryReturnPage
+			if m.page == detailPage && m.layout().split {
+				m.page = m.detailBack
+				m.detailBack = query
+			}
+			m.cursor = m.queryReturnCursor
+			m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
+			return nil
+		}
+		if len(m.input.value) > 0 {
+			m.input = textInput{}
+			return nil
+		}
+		return m.requestQuit()
+	case tracks:
+		m.cursor = 0
+		m.topMode = false
+		m.page = query
+		m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
+	case albums:
+		m.page, m.cursor = query, 0
+		m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
+	case albumTracks:
+		if len(m.albums) == 0 {
+			m.page = query
+			m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
+		} else {
+			m.page = albums
+		}
+		m.cursor = 0
+		return nil
+	}
+	return nil
+}

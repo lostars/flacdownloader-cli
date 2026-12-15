@@ -236,3 +236,72 @@ func TestExpandPath(t *testing.T) {
 		}
 	}
 }
+
+func TestPreferPolicyAndTemplateValidation(t *testing.T) {
+	for _, valid := range []string{"", "max", "FLAC_HIGH", "flac_cd", " mp3_320 ", "mp3_128"} {
+		cfg := Defaults()
+		cfg.PreferPolicy = valid
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("PreferPolicy %q should be valid, got %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"flac", "wav", "alac", "hires"} {
+		cfg := Defaults()
+		cfg.PreferPolicy = invalid
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("PreferPolicy %q should be rejected", invalid)
+		}
+	}
+	for _, badTrack := range []string{"", " ", "%artist/%title", `a\b`, ".."} {
+		cfg := Defaults()
+		cfg.TrackTemplate = badTrack
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("TrackTemplate %q should be rejected", badTrack)
+		}
+	}
+	for _, badAlbum := range []string{
+		"", " ", "/%artist/%title", "%artist/%title/", "%artist//%title",
+		`%artist\%title`, "../%title", "%track/%title", "%title/%artist", "%artist - %title/%track. %title",
+	} {
+		cfg := Defaults()
+		cfg.AlbumTemplate = badAlbum
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("AlbumTemplate %q should be rejected", badAlbum)
+		}
+	}
+	for _, okAlbum := range []string{
+		"%artist-%album-%year/%track.%title",
+		"%artist/%album/%track. %title",
+		"%artist/%year - %album/%track - %artist - %title",
+		"%track. %title",
+	} {
+		cfg := Defaults()
+		cfg.AlbumTemplate = okAlbum
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("AlbumTemplate %q should be valid, got %v", okAlbum, err)
+		}
+	}
+}
+
+func TestAppStateRoundTripAndCap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state", "state.json")
+	st, err := LoadState(path)
+	if err != nil || st.Version != AppStateVersion || len(st.SearchHistory) != 0 {
+		t.Fatalf("missing state = (%+v, %v)", st, err)
+	}
+	var items []string
+	for i := range 25 {
+		items = append(items, strings.Repeat("q", i+1))
+	}
+	items = append([]string{"  ", "q", "qq"}, items...)
+	if err := SaveState(path, AppState{SearchHistory: items}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadState(path)
+	if err != nil || loaded.Version != AppStateVersion || len(loaded.SearchHistory) != MaxSearchHistory {
+		t.Fatalf("loaded state = (%+v, %v)", loaded, err)
+	}
+	if loaded.SearchHistory[0] != "q" || loaded.SearchHistory[1] != "qq" {
+		t.Fatalf("unexpected history order: %v", loaded.SearchHistory[:3])
+	}
+}

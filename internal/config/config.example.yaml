@@ -7,6 +7,18 @@ cf_bypass_for_scraping_server_token: ""
 # 下载目录。支持 ~ 表示用户主目录；相对路径以启动 CLI 时的目录为基准。
 output_dir: ~/Music
 
+# 偏好音质策略（默认留空）。可选：max / flac_high / flac_cd / mp3_320 / mp3_128。
+# 配置后，TUI 右上角会显示当前偏好，可使用 Shift+Enter 或 d 直接按偏好音质下载；
+# 当所选音质不可用时自动降级到最接近的可用音质。
+prefer_policy: ""
+
+# 单曲命名模板（不含扩展名）。可用变量：%artist %title %track %album %year。
+track_template: "%artist - %title"
+
+# 专辑组织与命名模板（不含扩展名），支持使用 / 划分文件夹层级。
+# 可用变量：%artist %title %track %album %year；%track 与 %title 仅可用于文件名，不能用于文件夹名。
+album_template: "%artist - %album/%track. %artist - %title"
+
 # 同一专辑相邻曲目启动的最短间隔，单位为毫秒。设为 0 可取消这个间隔。
 album_track_interval_ms: 1200
 

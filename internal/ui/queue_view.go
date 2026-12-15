@@ -28,7 +28,24 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		job := &q.items[real]
-		resolve := func(overwrite bool) {
+		resolve := func(overwrite, applyAll bool) {
+			if applyAll {
+				if overwrite {
+					job.conflictPolicy = conflictOverwriteAll
+				} else {
+					job.conflictPolicy = conflictSkipAll
+				}
+				for i := range job.tracks {
+					t := &job.tracks[i]
+					if t.reply != nil {
+						t.reply <- overwrite
+						t.reply, t.conflictPath = nil, ""
+						q.rev++
+					}
+				}
+				q.confirming = false
+				return
+			}
 			track := &job.tracks[q.confirmTrack]
 			if track.reply != nil {
 				track.reply <- overwrite
@@ -39,15 +56,29 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 		}
 		switch k {
 		case "up", "left", "k":
-			q.choice = 0
+			q.choice = max(0, q.choice-1)
 		case "down", "right", "j":
-			q.choice = 1
-		case "s":
-			resolve(false)
-		case "o":
-			resolve(true)
+			q.choice = min(4, q.choice+1)
+		case "home", "g":
+			q.choice = 0
+		case "end", "G":
+			q.choice = 4
+		case "s", "1":
+			resolve(false, false)
+		case "o", "2":
+			resolve(true, false)
+		case "S", "3":
+			resolve(false, true)
+		case "O", "4":
+			resolve(true, true)
+		case "5":
+			q.confirming = false
 		case "enter":
-			resolve(q.choice == 1)
+			if q.choice == 4 {
+				q.confirming = false
+				return nil
+			}
+			resolve(q.choice == 1 || q.choice == 3, q.choice >= 2)
 		case "x":
 			return m.cancelJob(real)
 		}
@@ -111,6 +142,8 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 		if real >= 0 && real < len(q.items) {
 			return m.retryJob(real)
 		}
+	case "R":
+		return m.retryAllJobs()
 	}
 	return nil
 }

@@ -19,7 +19,8 @@
 下载对应操作系统和架构的发布包，解压后运行：
 
 ```sh
-./flacdownloader
+./flacdownloader                                            # 进入交互式 TUI
+./flacdownloader <track_or_album_url> [-q flac_cd] [-o dir] # 命令行非交互直下
 ```
 
 Windows 使用：
@@ -32,6 +33,10 @@ Windows 使用：
 
 | 参数 | 说明 |
 | :--- | :--- |
+| `<track_or_album_url>` | 可选的 Qobuz / TIDAL / Deezer 单曲或专辑链接，传入后直接非交互下载 |
+| `-q`, `--quality <policy>` | 直下模式音质策略（`max`、`flac_high`、`flac_cd`、`mp3_320`、`mp3_128`；默认取 `prefer_policy` 或 `max`） |
+| `-o`, `--output <dir>` | 直下模式保存目录（覆盖配置中的 `output_dir`） |
+| `--overwrite` | 直下模式遇到同名文件直接覆盖（默认跳过，不交互询问） |
 | `--config <path>` | 指定 YAML 配置文件路径 |
 | `-d`, `--debug` | 启用调试模式（顶部显示 `fd_sp` 有效期倒计时、剩余解析额度及封面调试状态） |
 | `--version` | 输出版本号并退出 |
@@ -53,7 +58,7 @@ Windows 使用：
 | `Enter` | 执行搜索，或直达解析粘贴的单曲/专辑链接 |
 | `Ctrl+S` | 打开/关闭来源切换列表（支持 `1`–`6` 数字直选） |
 | `Ctrl+T` | 打开站点榜单 |
-| `↑` / `↓` | 浏览本次会话的最近搜索历史 |
+| `↑` / `↓` | 浏览持久化的最近搜索历史（最多 20 条） |
 | `Esc` | 关闭来源列表 / 清空输入 / 返回上一页（空首页再按退出） |
 
 ### 列表、专辑详情与弹窗
@@ -62,6 +67,7 @@ Windows 使用：
 | :--- | :--- |
 | `↑` / `↓` / `j` / `k` | 上下移动（`gg` / `G` 跳首末行，`Ctrl+u` / `Ctrl+d` 半页翻动，`PgUp` / `PgDn`，`Home` / `End`） |
 | `Enter` | 打开专辑详情，或弹出音质选择弹窗 |
+| `Shift+Enter` / `d` | 配置了 `prefer_policy` 时在单曲/专辑搜索列表及专辑详情页直接按偏好音质入队下载（不弹音质框） |
 | `←` / `→` | 搜索结果上一页/下一页；榜单页切换区域/源 |
 | `1`–`9` | 榜单页直切分类；音质弹窗内数字直选并入队 |
 | `/` | 当前列表页内实时筛选 |
@@ -73,8 +79,8 @@ Windows 使用：
 | 快捷键 | 功能 |
 | :--- | :--- |
 | `Tab` | 从任意界面打开/关闭下载队列 |
-| `Enter` | 处理队列中的同名文件冲突（`s` 跳过 / `o` 覆盖） |
-| `x` / `r` | 取消任务（保留暂存文件以便续传）/ 重试失败或已取消的任务 |
+| `Enter` | 处理队列中的同名文件冲突（`s` 跳过 / `o` 覆盖 / `S` 当前任务全部跳过 / `O` 当前任务全部覆盖） |
+| `x` / `r` / `R` | 取消任务（保留暂存文件以便续传）/ 重试当前任务 / 一键重试全部失败或已取消任务 |
 | `s` | 跳转搜索页面（非输入页面生效） |
 | `?` | 打开快捷键说明弹窗 |
 | `Esc` | 关闭弹窗 / 清除筛选 / 取消加载 / 返回上一级 |
@@ -84,7 +90,8 @@ Windows 使用：
 
 默认路径遵循 XDG 规范：
 - **配置文件**：`$XDG_CONFIG_HOME/flacdownloader/config.yaml`（未设置时回退至 `~/.config/flacdownloader/config.yaml`）。未指定 `--config` 且默认位置尚无配置文件时，启动会自动生成一份默认配置（`output_dir: ~/Music`）。
-- **恢复记录**：`$XDG_STATE_HOME/flacdownloader/downloads`（回退至 `~/.local/state/flacdownloader/downloads`）
+- **恢复记录**：`$XDG_STATE_HOME/flacdownloader/downloads`（回退至 `~/.local/state/flacdownloader/downloads`）；交互模式启动时自动异步清理超过 30 天且未加锁的陈旧断点文件
+- **持久化状态**：`$XDG_STATE_HOME/flacdownloader/state.json`（可扩展版本化 JSON，当前保存最近 20 条搜索历史）
 
 完整样例见 [config.example.yaml](internal/config/config.example.yaml)。
 
@@ -94,6 +101,9 @@ Windows 使用：
 | `cf_bypass_for_scraping_server` | `""` | 可选的 CloudflareBypassForScraping 服务地址 |
 | `cf_bypass_for_scraping_server_token` | `""` | 可选的验证服务鉴权 Token |
 | `output_dir` | `~/Music` | 下载目录（支持 `~` 表示用户主目录；相对路径以启动 CLI 的目录为基准） |
+| `prefer_policy` | `""` | 偏好音质策略（`max`、`flac_high`、`flac_cd`、`mp3_320`、`mp3_128`），不可用时自动降级到最接近可用音质 |
+| `track_template` | `%artist - %title` | 单曲命名模板（可用变量 `%artist`、`%title`、`%track`、`%album`、`%year`） |
+| `album_template` | `%artist - %album/%track. %artist - %title` | 专辑目录与文件名模板（`/` 分隔文件夹；`%track`/`%title` 仅限文件名） |
 | `album_track_interval_ms` | `1200` | 同一专辑相邻曲目启动的最短间隔（毫秒，设 `0` 关闭） |
 | `request_interval_ms` | `1000` | 同一主机请求之间的最小间隔（毫秒，最小值 `1`） |
 | `site_download_concurrency` | `2` | FlacDownloader 自有域名并发音频下载数（最小值 `1`） |

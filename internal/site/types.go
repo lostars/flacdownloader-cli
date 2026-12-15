@@ -163,6 +163,78 @@ func (f Format) Extension() string {
 	}
 }
 
+func (f Format) qualityRank() int {
+	id, label := strings.ToLower(string(f.ID)), strings.ToLower(f.Label)
+	switch {
+	case id == "27" || id == "hi_res_lossless" || id == "hi_res" || strings.Contains(label, "192"):
+		return 50
+	case id == "7" || strings.Contains(label, "24-bit") || strings.Contains(label, "hi-res") || strings.Contains(label, "96"):
+		return 40
+	case f.Extension() == ".flac":
+		return 30
+	case id == "5" || id == "mp3_320" || strings.Contains(label, "320"):
+		return 20
+	case id == "mp3_128" || strings.Contains(label, "128") || f.Extension() == ".mp3":
+		return 10
+	default:
+		return 0
+	}
+}
+
+// SelectFormat chooses the best matching Format for policy ("max", "flac_high",
+// "flac_cd", "mp3_320", "mp3_128"), automatically falling back to the closest
+// available quality when the exact tier is unavailable.
+func SelectFormat(options []Format, policy string) (Format, bool) {
+	var valid []Format
+	for _, f := range options {
+		if f.Extension() != "" {
+			valid = append(valid, f)
+		}
+	}
+	if len(valid) == 0 {
+		return Format{}, false
+	}
+	p := strings.ToLower(strings.TrimSpace(policy))
+	if p == "" || p == "max" {
+		best := valid[0]
+		bestRank := best.qualityRank()
+		for _, f := range valid[1:] {
+			if r := f.qualityRank(); r > bestRank {
+				best, bestRank = f, r
+			}
+		}
+		return best, true
+	}
+	target := 30
+	switch p {
+	case "flac_high":
+		target = 40
+	case "flac_cd":
+		target = 30
+	case "mp3_320":
+		target = 20
+	case "mp3_128":
+		target = 10
+	}
+	absDiff := func(a, b int) int {
+		if a > b {
+			return a - b
+		}
+		return b - a
+	}
+	best := valid[0]
+	bestRank := best.qualityRank()
+	bestDiff := absDiff(bestRank, target)
+	for _, f := range valid[1:] {
+		r := f.qualityRank()
+		d := absDiff(r, target)
+		if d < bestDiff || (d == bestDiff && r > bestRank) {
+			best, bestRank, bestDiff = f, r, d
+		}
+	}
+	return best, true
+}
+
 func (a Album) Formats() []Format {
 	if a.Source == Tidal {
 		return []Format{{"LOSSLESS", "FLAC CD"}}

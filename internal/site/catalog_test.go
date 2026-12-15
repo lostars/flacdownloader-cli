@@ -394,3 +394,51 @@ func TestLocalizedRegionNamePeru(t *testing.T) {
 		t.Fatalf("localizedRegionName(PE, Peru) in EN = %q, want Peru", got)
 	}
 }
+
+func TestSelectFormat(t *testing.T) {
+	qobuz := []Format{
+		{ID: "6", Label: "FLAC CD"},
+		{ID: "5", Label: "MP3 320"},
+		{ID: "7", Label: "FLAC 24-bit / 96 kHz"},
+		{ID: "27", Label: "FLAC 24-bit / 192 kHz"},
+	}
+	tidal := []Format{
+		{ID: "HI_RES_LOSSLESS", Label: "FLAC 24-bit Hi-Res"},
+		{ID: "LOSSLESS", Label: "FLAC CD"},
+	}
+	deezer := []Format{
+		{ID: "flac", Label: "FLAC"},
+		{ID: "mp3_320", Label: "MP3 320"},
+		{ID: "mp3_128", Label: "MP3 128"},
+	}
+
+	cases := []struct {
+		name    string
+		options []Format
+		policy  string
+		wantID  ID
+	}{
+		{"qobuz max", qobuz, "max", "27"},
+		{"qobuz flac_high", qobuz, "flac_high", "7"},
+		{"qobuz flac_cd", qobuz, "flac_cd", "6"},
+		{"qobuz mp3_320", qobuz, "mp3_320", "5"},
+		{"qobuz mp3_128 fallback", qobuz, "mp3_128", "5"},
+		{"tidal max", tidal, "max", "HI_RES_LOSSLESS"},
+		{"tidal flac_high", tidal, "flac_high", "HI_RES_LOSSLESS"},
+		{"tidal flac_cd", tidal, "flac_cd", "LOSSLESS"},
+		{"tidal mp3_320 fallback", tidal, "mp3_320", "LOSSLESS"},
+		{"deezer max", deezer, "max", "flac"},
+		{"deezer flac_high fallback", deezer, "flac_high", "flac"},
+		{"deezer flac_cd", deezer, "flac_cd", "flac"},
+		{"deezer mp3_320", deezer, "mp3_320", "mp3_320"},
+		{"deezer mp3_128", deezer, "mp3_128", "mp3_128"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := SelectFormat(tc.options, tc.policy)
+			if !ok || got.ID != tc.wantID {
+				t.Fatalf("SelectFormat(%s) = (%+v, %v), want ID=%q", tc.policy, got, ok, tc.wantID)
+			}
+		})
+	}
+}

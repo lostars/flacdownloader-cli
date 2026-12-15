@@ -259,7 +259,7 @@ func TestDeezerQueueResumesWithoutNewGrant(t *testing.T) {
 	// Restarting the process uses a new client but the existing filesystem checkpoint.
 	m.Site = site.New(&http.Client{Transport: request}, 0)
 	got, err := m.Download(t.Context(), task, &listener{})
-	if err != nil || filepath.Base(got.Path) != "Track.flac" || submits != 1 || polls != 2 || got.Warning != "" {
+	if err != nil || filepath.Base(got.Path) != "Art - 曲名.flac" || submits != 1 || polls != 2 || got.Warning != "" {
 		t.Fatalf("got %+v, err %v, submits %d, polls %d", got, err, submits, polls)
 	}
 }
@@ -516,5 +516,117 @@ func TestNamesAndConflictBoundaries(t *testing.T) {
 	v, err := root.ReadFile("final")
 	if err != nil || string(v) != "changed" || len(obs.paths) != 1 {
 		t.Fatalf("%q %v %v", v, err, obs.paths)
+	}
+}
+
+func TestTemplateNamingAndEmptyFields(t *testing.T) {
+	t.Run("single track omits dangling separators for missing fields", func(t *testing.T) {
+		task := Task{
+			Track: site.Track{
+				Source:      site.Deezer,
+				ID:          "1",
+				Artist:      "taylor swift",
+				Title:       "",
+				ReleaseDate: "2014-10-27",
+			},
+			Format: site.Format{ID: "mp3_320", Label: "MP3 320"},
+		}
+		if got := targetNameWithTemplates(task, "", ".mp3", "%artist-%year-%album", ""); got != "taylor swift-2014.mp3" {
+			t.Fatalf("trailing empty var = %q, want %q", got, "taylor swift-2014.mp3")
+		}
+		task.Track.Title = "Blank Space"
+		task.Track.ReleaseDate = ""
+		if got := targetNameWithTemplates(task, "", ".mp3", "%artist-%year-%title", ""); got != "taylor swift-Blank Space.mp3" {
+			t.Fatalf("middle empty var = %q, want %q", got, "taylor swift-Blank Space.mp3")
+		}
+		if got := targetNameWithTemplates(task, "", ".mp3", "%track. %artist - %title (%year)", ""); got != "taylor swift - Blank Space.mp3" {
+			t.Fatalf("leading empty var and brackets = %q", got)
+		}
+	})
+
+	t.Run("album nested folders and multi-disc track number", func(t *testing.T) {
+		task := Task{
+			Track: site.Track{
+				Source:      site.Qobuz,
+				ID:          "2",
+				Artist:      "Taylor Swift",
+				Title:       "Style",
+				TrackNumber: 3,
+				DiscNumber:  2,
+				DiscTotal:   2,
+			},
+			Album: &site.Album{
+				ID:     "alb",
+				Artist: "Taylor Swift",
+				Title:  "1989",
+				Year:   "2014",
+			},
+			Format: site.Format{ID: "6", Label: "FLAC CD"},
+		}
+		got1 := targetNameWithTemplates(task, "", ".flac", "", "%artist-%album-%year/%track.%title")
+		want1 := filepath.Join("Taylor Swift-1989-2014", "2-03.Style.flac")
+		if got1 != want1 {
+			t.Fatalf("flat album template = %q, want %q", got1, want1)
+		}
+		got2 := targetNameWithTemplates(task, "", ".flac", "", "%artist/%album/%track. %title")
+		want2 := filepath.Join("Taylor Swift", "1989", "2-03. Style.flac")
+		if got2 != want2 {
+			t.Fatalf("nested album template = %q, want %q", got2, want2)
+		}
+		// Missing year folder segment is skipped cleanly.
+		task.Album.Year = ""
+		got3 := targetNameWithTemplates(task, "", ".flac", "", "%artist/%year/%album/%track. %title")
+		if got3 != want2 {
+			t.Fatalf("empty folder segment = %q, want %q", got3, want2)
+		}
+	})
+}
+
+func TestCleanStaleCheckpoints(t *testing.T) {
+	stateDir := t.TempDir()
+	dlDir := filepath.Join(stateDir, "downloads")
+	if err := os.MkdirAll(dlDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-40 * 24 * time.Hour)
+
+	staleJSON := filepath.Join(dlDir, "stale.json")
+	staleLock := filepath.Join(dlDir, "stale.lock")
+	freshJSON := filepath.Join(dlDir, "fresh.json")
+	lockedJSON := filepath.Join(dlDir, "locked.json")
+	lockedLock := filepath.Join(dlDir, "locked.lock")
+	for _, p := range []string{staleJSON, staleLock, freshJSON, lockedJSON, lockedLock} {
+		if err := os.WriteFile(p, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{staleJSON, staleLock, lockedJSON, lockedLock} {
+		if err := os.Chtimes(p, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Hold lock on locked.lock to simulate an active download.
+	lf, err := os.OpenFile(lockedLock, os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lf.Close() }()
+	if err := lock(lf); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := CleanStaleCheckpoints(stateDir, DefaultStaleCheckpointAge)
+	if err != nil || removed != 1 {
+		t.Fatalf("CleanStaleCheckpoints = (%d, %v), want (1, nil)", removed, err)
+	}
+	if _, err := os.Stat(staleJSON); !os.IsNotExist(err) {
+		t.Fatalf("stale checkpoint should be removed, err=%v", err)
+	}
+	if _, err := os.Stat(freshJSON); err != nil {
+		t.Fatalf("fresh checkpoint should remain: %v", err)
+	}
+	if _, err := os.Stat(lockedJSON); err != nil {
+		t.Fatalf("locked checkpoint should remain: %v", err)
 	}
 }
