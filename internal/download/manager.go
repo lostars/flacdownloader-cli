@@ -93,7 +93,11 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 	if task.Track.ID == "" || task.Format.Extension() == "" {
 		return Result{}, i18n.Error("download task is missing track or format", "下载任务缺少曲目或音质")
 	}
-	output, err := filepath.Abs(m.OutputDir)
+	expanded, err := config.ExpandPath(m.OutputDir)
+	if err != nil {
+		return Result{}, err
+	}
+	output, err := filepath.Abs(expanded)
 	if err != nil {
 		return Result{}, err
 	}

@@ -83,7 +83,7 @@ When a credential is rejected, affected jobs pause in the download queue without
 ## Configuration
 
 Default paths follow XDG conventions:
-- **Config file**: `$XDG_CONFIG_HOME/flacdownloader/config.yaml` (fallback: `~/.config/flacdownloader/config.yaml`). When launched without `--config` and no file exists at the default path, a default config file (with `output_dir: ./downloads`) is generated automatically.
+- **Config file**: `$XDG_CONFIG_HOME/flacdownloader/config.yaml` (fallback: `~/.config/flacdownloader/config.yaml`). When launched without `--config` and no file exists at the default path, a default config file (with `output_dir: ~/Music`) is generated automatically.
 - **Resume state**: `$XDG_STATE_HOME/flacdownloader/downloads` (fallback: `~/.local/state/flacdownloader/downloads`)
 
 See [config.example.yaml](config.example.yaml) for a full template.
@@ -93,7 +93,7 @@ See [config.example.yaml](config.example.yaml) for a full template.
 | `fd_sp` | `""` | Site download credential; updated automatically on renewal |
 | `cf_bypass_for_scraping_server` | `""` | Optional CloudflareBypassForScraping server URL |
 | `cf_bypass_for_scraping_server_token` | `""` | Optional bearer token for the bypass server |
-| `output_dir` | `./downloads` | Output directory (relative paths resolve from launch working directory) |
+| `output_dir` | `~/Music` | Output directory (`~` expands to user home; relative paths resolve from launch working directory) |
 | `album_track_interval_ms` | `1200` | Minimum delay between starting consecutive tracks in an album (`0` disables) |
 | `request_interval_ms` | `1000` | Minimum interval between requests to the same host (min `1`) |
 | `site_download_concurrency` | `2` | Max concurrent audio downloads via FlacDownloader domains (min `1`) |

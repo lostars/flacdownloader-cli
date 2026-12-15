@@ -186,7 +186,7 @@ func TestEnsureDefaultCreatesValidConfigOnce(t *testing.T) {
 		t.Fatalf("first EnsureDefault = (%v, %v), want (true, nil)", created, err)
 	}
 	cfg, err := Load(path)
-	if err != nil || cfg != Defaults() || cfg.OutputDir != "./downloads" {
+	if err != nil || cfg != Defaults() || cfg.OutputDir != "~/Music" {
 		t.Fatalf("loaded default config = %+v, err=%v", cfg, err)
 	}
 	if runtime.GOOS != "windows" {
@@ -207,5 +207,28 @@ func TestEnsureDefaultCreatesValidConfigOnce(t *testing.T) {
 	cfg, err = Load(path)
 	if err != nil || cfg.OutputDir != "./custom" {
 		t.Fatalf("EnsureDefault overwrote existing config: %+v, err=%v", cfg, err)
+	}
+}
+
+func TestExpandPath(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip(err)
+	}
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{in: "~", want: home},
+		{in: "~/Music", want: filepath.Join(home, "Music")},
+		{in: `~\Music`, want: filepath.Join(home, "Music")},
+		{in: "./downloads", want: "./downloads"},
+		{in: "~other/music", want: "~other/music"},
+	}
+	for _, tc := range cases {
+		got, err := ExpandPath(tc.in)
+		if err != nil || got != tc.want {
+			t.Fatalf("ExpandPath(%q) = (%q, %v), want (%q, nil)", tc.in, got, err, tc.want)
+		}
 	}
 }

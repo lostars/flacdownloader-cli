@@ -57,9 +57,24 @@ type Config struct {
 
 func Defaults() Config {
 	return Config{
-		OutputDir: "./downloads", AlbumTrackIntervalMS: 1200, RequestIntervalMS: 1000,
+		OutputDir: "~/Music", AlbumTrackIntervalMS: 1200, RequestIntervalMS: 1000,
 		SiteDownloadConcurrency: 2, SourceDownloadConcurrency: 2,
 	}
+}
+
+// ExpandPath expands a leading ~ (or ~/ / ~\) to the current user's home directory.
+func ExpandPath(path string) (string, error) {
+	if path == "~" {
+		return os.UserHomeDir()
+	}
+	if strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, path[2:]), nil
+	}
+	return path, nil
 }
 
 func (c Config) Validate() error {
@@ -114,8 +129,8 @@ fd_sp: ""
 cf_bypass_for_scraping_server: ""
 cf_bypass_for_scraping_server_token: ""
 
-# Download directory. Relative paths are resolved from the launch working directory.
-output_dir: ./downloads
+# Download directory. Supports leading ~ for home directory; relative paths resolve from launch working directory.
+output_dir: ~/Music
 
 # Minimum delay between starting consecutive tracks in an album (ms). Set 0 to disable.
 album_track_interval_ms: 1200
@@ -136,8 +151,8 @@ fd_sp: ""
 cf_bypass_for_scraping_server: ""
 cf_bypass_for_scraping_server_token: ""
 
-# 下载目录。相对路径以启动 CLI 时的目录为基准。
-output_dir: ./downloads
+# 下载目录。支持 ~ 表示用户主目录；相对路径以启动 CLI 时的目录为基准。
+output_dir: ~/Music
 
 # 同一专辑相邻曲目启动的最短间隔，单位为毫秒。设为 0 可取消这个间隔。
 album_track_interval_ms: 1200

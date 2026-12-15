@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"flacdownloader/internal/config"
 	"flacdownloader/internal/download"
 	"flacdownloader/internal/i18n"
 	"flacdownloader/internal/site"
@@ -167,6 +168,9 @@ func nextEvent(events <-chan workerEvent) tea.Cmd {
 func resolveOutputDir(dir string) string {
 	if dir == "" {
 		return ""
+	}
+	if expanded, err := config.ExpandPath(dir); err == nil {
+		dir = expanded
 	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {

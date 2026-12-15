@@ -4,8 +4,8 @@ fd_sp: ""
 cf_bypass_for_scraping_server: ""
 cf_bypass_for_scraping_server_token: ""
 
-# 下载目录。相对路径以启动 CLI 时的目录为基准。
-output_dir: ./downloads
+# 下载目录。支持 ~ 表示用户主目录；相对路径以启动 CLI 时的目录为基准。
+output_dir: ~/Music
 
 # 同一专辑相邻曲目启动的最短间隔，单位为毫秒。设为 0 可取消这个间隔。
 album_track_interval_ms: 1200

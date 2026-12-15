@@ -83,7 +83,7 @@ Windows 使用：
 ## 配置文件
 
 默认路径遵循 XDG 规范：
-- **配置文件**：`$XDG_CONFIG_HOME/flacdownloader/config.yaml`（未设置时回退至 `~/.config/flacdownloader/config.yaml`）。未指定 `--config` 且默认位置尚无配置文件时，启动会自动生成一份默认配置（`output_dir: ./downloads`）。
+- **配置文件**：`$XDG_CONFIG_HOME/flacdownloader/config.yaml`（未设置时回退至 `~/.config/flacdownloader/config.yaml`）。未指定 `--config` 且默认位置尚无配置文件时，启动会自动生成一份默认配置（`output_dir: ~/Music`）。
 - **恢复记录**：`$XDG_STATE_HOME/flacdownloader/downloads`（回退至 `~/.local/state/flacdownloader/downloads`）
 
 完整样例见 [config.example.yaml](config.example.yaml)。
@@ -93,7 +93,7 @@ Windows 使用：
 | `fd_sp` | `""` | 站点下载凭证，自动刷新后会写回该字段 |
 | `cf_bypass_for_scraping_server` | `""` | 可选的 CloudflareBypassForScraping 服务地址 |
 | `cf_bypass_for_scraping_server_token` | `""` | 可选的验证服务鉴权 Token |
-| `output_dir` | `./downloads` | 下载目录（相对路径以启动 CLI 的目录为基准） |
+| `output_dir` | `~/Music` | 下载目录（支持 `~` 表示用户主目录；相对路径以启动 CLI 的目录为基准） |
 | `album_track_interval_ms` | `1200` | 同一专辑相邻曲目启动的最短间隔（毫秒，设 `0` 关闭） |
 | `request_interval_ms` | `1000` | 同一主机请求之间的最小间隔（毫秒，最小值 `1`） |
 | `site_download_concurrency` | `2` | FlacDownloader 自有域名并发音频下载数（最小值 `1`） |
