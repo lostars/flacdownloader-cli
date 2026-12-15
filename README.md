@@ -111,7 +111,7 @@ See [config.example.yaml](internal/config/config.example.yaml) for a full templa
 
 ## Development
 
-Requires Go 1.26 or newer.
+Requires Go 1.27 or newer.
 
 ```sh
 make dev                    # download modules and build for host platform
