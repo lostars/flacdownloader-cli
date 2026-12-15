@@ -18,10 +18,6 @@ func (m *Model) layout() uiLayout {
 	return computeLayout(m.width, m.height)
 }
 
-func (m *Model) contentWidth() int {
-	return max(1, m.width)
-}
-
 func shortPath(p string) string {
 	p = safe(p)
 	if p == "" {
@@ -142,9 +138,10 @@ func (m *Model) View() tea.View {
 	bodyHeight := max(1, l.height-len(header)-len(footer)-topGap-botGap)
 
 	var body []string
-	if active == queuePage {
+	switch active {
+	case queuePage:
 		body = m.renderPageBody(queuePage, l, bodyHeight)
-	} else if active == query {
+	case query:
 		if m.bodyCache == nil {
 			padStr := strings.Repeat(" ", l.padX)
 			centered := m.queryPageView(l.innerWidth, bodyHeight)
@@ -155,7 +152,7 @@ func (m *Model) View() tea.View {
 			m.bodyCache = cached
 		}
 		body = m.bodyCache
-	} else {
+	default:
 		if m.bodyCache == nil {
 			m.bodyCache = m.renderPageBody(active, l, bodyHeight)
 		}

@@ -340,45 +340,6 @@ func newTable(width int, columns []column, rows [][]string, tones ...[][]cellTon
 	return t
 }
 
-func (t table) expandTo(minWidth int) table {
-	if len(t.widths) == 0 || minWidth <= t.width {
-		return t
-	}
-	extra := minWidth - t.width
-	totalWeight := 0
-	for _, w := range t.weights {
-		if w > 0 {
-			totalWeight += w
-		}
-	}
-	if totalWeight == 0 {
-		return t
-	}
-	out := t
-	out.widths = append([]int(nil), t.widths...)
-	for extra > 0 {
-		distributed := 0
-		for i, w := range out.weights {
-			if extra <= 0 || w <= 0 {
-				continue
-			}
-			share := (extra * w) / totalWeight
-			if share == 0 {
-				share = 1
-			}
-			add := min(share, extra)
-			out.widths[i] += add
-			extra -= add
-			distributed += add
-		}
-		if distributed == 0 {
-			break
-		}
-	}
-	out.width = minWidth - extra
-	return out
-}
-
 func (t table) overflow(row int) int {
 	if row < 0 || row >= len(t.rows) {
 		return 0

@@ -182,7 +182,9 @@ func TestMediaCooldownDoesNotBlockOtherHostSlots(t *testing.T) {
 	_ = resp.Body.Close()
 	cancel()
 	close(unblockWait)
-	<-cooledDone
+	if err := <-cooledDone; err == nil {
+		t.Fatal("expected error from canceled cooled host")
+	}
 }
 
 func TestZeroDownloadLimitsDoNotDeadlock(t *testing.T) {

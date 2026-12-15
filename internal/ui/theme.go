@@ -152,13 +152,6 @@ func (th theme) warnText(text string) string {
 	return th.paint(th.warn, text)
 }
 
-func (th theme) dangerText(text string) string {
-	if th.noColor {
-		return ansiBold + text + ansiReset
-	}
-	return th.paint(th.danger, text)
-}
-
 func (th theme) prompt(text string) string {
 	if th.noColor {
 		return ansiBold + text + ansiReset
@@ -236,13 +229,6 @@ func (th theme) statusPill(tone cellTone, text string) string {
 		style = th.pillAccent
 	}
 	return ansiBold + style + label + ansiReset + th.statusBg
-}
-
-func (th theme) rule(width int) string {
-	if width <= 0 {
-		return ""
-	}
-	return th.mutedText(strings.Repeat("─", width))
 }
 
 func (th theme) selectedRow(text string) string {

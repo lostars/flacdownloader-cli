@@ -281,7 +281,6 @@ func (c *Client) PreviewCover(ctx context.Context, location string) ([]byte, err
 		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
 			return nil, readErr
 		}
-		err = readErr
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

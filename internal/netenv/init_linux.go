@@ -62,3 +62,23 @@ func setupAndroidDNS(socketPath string) {
 		},
 	}
 }
+
+func isReadableFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	return err == nil && !info.IsDir() && info.Size() > 0
+}
+
+func isNonEmptyReadableDir(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	entries, err := f.ReadDir(1)
+	return err == nil && len(entries) > 0
+}

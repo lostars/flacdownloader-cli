@@ -17,8 +17,8 @@ import (
 
 func TestDNSProxyConnDoesNotImplementPacketConn(t *testing.T) {
 	c1, c2 := net.Pipe()
-	defer c1.Close()
-	defer c2.Close()
+	defer func() { _ = c1.Close() }()
+	defer func() { _ = c2.Close() }()
 
 	var conn net.Conn = newDNSProxyConn(c1)
 	if _, ok := conn.(net.PacketConn); ok {
@@ -82,8 +82,8 @@ func TestDNSProxyConnExchangeFormats(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			client, server := net.Pipe()
-			defer client.Close()
-			defer server.Close()
+			defer func() { _ = client.Close() }()
+			defer func() { _ = server.Close() }()
 
 			errCh := make(chan error, 1)
 			go func() {
@@ -212,8 +212,8 @@ func TestDNSProxyConnErrors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			client, server := net.Pipe()
-			defer client.Close()
-			defer server.Close()
+			defer func() { _ = client.Close() }()
+			defer func() { _ = server.Close() }()
 
 			if tc.respond != nil {
 				go func() {
@@ -238,7 +238,7 @@ func TestDNSProxyConnWithNetResolver(t *testing.T) {
 		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
 			client, server := net.Pipe()
 			go func() {
-				defer server.Close()
+				defer func() { _ = server.Close() }()
 				query, err := readResNSendCommand(server)
 				if err != nil || len(query) < 12 {
 					return
