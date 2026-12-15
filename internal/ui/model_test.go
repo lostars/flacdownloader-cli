@@ -1019,3 +1019,92 @@ func TestNarrowDetailPageShortcut(t *testing.T) {
 		t.Fatalf("i should not open detailPage on queue: display=%d page=%d", m.displayPage(), m.page)
 	}
 }
+
+func TestStartupCheckBypassAndFDSP(t *testing.T) {
+	t.Run("bypass reachable stays silent and skips site requests", func(t *testing.T) {
+		var hitPath string
+		client := site.New(&http.Client{Transport: audioTestTransport(func(r *http.Request) (*http.Response, error) {
+			hitPath = r.Method + " " + r.URL.String()
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"status":"ok"}`))}, nil
+		})}, 0)
+		cfg := config.Defaults()
+		cfg.CFBypassForScrapingServer = "http://127.0.0.1:8000"
+		cfg.CFBypassForScrapingServerToken = "tok"
+		m := testModel(t, cfg)
+		m.client = client
+
+		msg := m.startupCheck()()
+		if hitPath != "GET http://127.0.0.1:8000/health" {
+			t.Fatalf("probe = %q, want GET http://127.0.0.1:8000/health", hitPath)
+		}
+		if msg != nil {
+			t.Fatalf("expected nil msg when bypass is reachable, got %#v", msg)
+		}
+		if m.status != "" || m.note != "" {
+			t.Fatalf("expected silent state, got status=%q note=%q", m.status, m.note)
+		}
+	})
+
+	t.Run("bypass unreachable shows warning status", func(t *testing.T) {
+		client := site.New(&http.Client{Transport: audioTestTransport(func(r *http.Request) (*http.Response, error) {
+			return nil, fmt.Errorf("connection refused")
+		})}, 0)
+		cfg := config.Defaults()
+		cfg.CFBypassForScrapingServer = "http://127.0.0.1:8000"
+		m := testModel(t, cfg)
+		m.client = client
+
+		m.Update(m.startupCheck()())
+		if m.note != "" || !strings.Contains(m.status, i18n.T("Bypass check failed", "Bypass 检查失败")) {
+			t.Fatalf("expected warning status, got status=%q note=%q", m.status, m.note)
+		}
+		view := ansi.Strip(m.View().Content)
+		if !strings.Contains(view, i18n.T("Bypass check failed", "Bypass 检查失败")) {
+			t.Fatalf("expected warning in view:\n%s", view)
+		}
+	})
+
+	t.Run("fd_sp checks legality and expiry locally without network requests", func(t *testing.T) {
+		netCalled := false
+		client := site.New(&http.Client{Transport: audioTestTransport(func(r *http.Request) (*http.Response, error) {
+			netCalled = true
+			return nil, fmt.Errorf("unexpected network request %s", r.URL)
+		})}, 0)
+
+		cases := []struct {
+			name   string
+			fdsp   string
+			wantOK bool
+			en, zh string
+		}{
+			{name: "empty", fdsp: "", wantOK: false, en: "fd_sp is not configured", zh: "未配置 fd_sp"},
+			{name: "invalid format", fdsp: "not-a-valid-token", wantOK: false, en: "fd_sp format is invalid", zh: "fd_sp 格式无效"},
+			{name: "expired", fdsp: grant(time.Now().Add(-time.Minute)), wantOK: false, en: "fd_sp has expired", zh: "fd_sp 已过期"},
+			{name: "valid", fdsp: grant(time.Now().Add(time.Hour)), wantOK: true},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg := config.Defaults()
+				cfg.FDSP = tc.fdsp
+				m := testModel(t, cfg)
+				m.client = client
+
+				msg := m.startupCheck()()
+				if tc.wantOK {
+					if msg != nil || m.status != "" || m.note != "" {
+						t.Fatalf("valid fd_sp should stay silent, got msg=%#v status=%q note=%q", msg, m.status, m.note)
+					}
+					return
+				}
+				wantSub := i18n.T(tc.en, tc.zh)
+				m.Update(msg)
+				if m.note != "" || !strings.Contains(m.status, wantSub) {
+					t.Fatalf("want warning status containing %q, got status=%q note=%q", wantSub, m.status, m.note)
+				}
+			})
+		}
+		if netCalled {
+			t.Fatal("fd_sp startup check must not make any network request")
+		}
+	})
+}

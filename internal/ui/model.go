@@ -188,6 +188,8 @@ func (m *Model) SetDebug(enabled bool) {
 
 type maintenanceStatus bool
 
+type startupCheckWarning string
+
 type sourceStatus struct {
 	source site.Source
 	status site.Availability
@@ -199,18 +201,60 @@ type configSaved struct {
 
 func (m *Model) showToast(text string) tea.Cmd {
 	m.note = text
-	m.toastUntil = time.Now().Add(2500 * time.Millisecond)
+	now := time.Now()
+	if m.statusNow.After(now) {
+		now = m.statusNow
+	}
+	m.toastUntil = now.Add(2500 * time.Millisecond)
 	return nil
+}
+
+func (m *Model) startupCheck() tea.Cmd {
+	cfg := m.cfg
+	client := m.client
+	ctxBase := m.ctx
+	return func() tea.Msg {
+		if server := strings.TrimSpace(cfg.CFBypassForScrapingServer); server != "" {
+			if client == nil {
+				return nil
+			}
+			ctx, cancel := context.WithTimeout(ctxBase, 8*time.Second)
+			defer cancel()
+			if err := client.CheckBypass(ctx, server, cfg.CFBypassForScrapingServerToken); err != nil {
+				if ctxBase.Err() != nil {
+					return nil
+				}
+				return startupCheckWarning(i18n.Tf("Bypass check failed: %s", "Bypass 检查失败：%s", err.Error()))
+			}
+			return nil
+		}
+
+		grant := strings.TrimSpace(cfg.FDSP)
+		if grant == "" {
+			return startupCheckWarning(i18n.T("fd_sp is not configured; set fd_sp or bypass server before downloading", "未配置 fd_sp，下载前请配置 fd_sp 或 bypass 服务"))
+		}
+		exp, err := config.Expiry(grant)
+		if err != nil {
+			return startupCheckWarning(i18n.T("fd_sp format is invalid; check your config", "fd_sp 格式无效，请检查配置"))
+		}
+		if !exp.After(time.Now()) {
+			return startupCheckWarning(i18n.T("fd_sp has expired; please renew it", "fd_sp 已过期，请更新配置"))
+		}
+		return nil
+	}
 }
 
 func (m *Model) Init() tea.Cmd {
 	maintenance := func() tea.Msg {
+		if m.client == nil {
+			return maintenanceStatus(false)
+		}
 		ctx, cancel := context.WithTimeout(m.ctx, 8*time.Second)
 		defer cancel()
 		enabled, err := m.client.Maintenance(ctx)
 		return maintenanceStatus(enabled && err == nil)
 	}
-	return tea.Batch(maintenance, tea.RequestBackgroundColor, tea.RequestTerminalVersion, m.statusClock())
+	return tea.Batch(maintenance, m.startupCheck(), tea.RequestBackgroundColor, tea.RequestTerminalVersion, m.statusClock())
 }
 
 type loaded struct {
@@ -372,6 +416,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = m.finishLoad(msg)
 	case maintenanceStatus:
 		m.maintenance = bool(msg)
+	case startupCheckWarning:
+		if msg != "" && m.status == "" {
+			m.status = string(msg)
+			m.note = ""
+			m.toastUntil = time.Time{}
+		}
 	case sourceStatus:
 		if m.page == query && m.source == msg.source {
 			ready := msg.status.Download

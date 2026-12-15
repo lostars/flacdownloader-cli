@@ -511,7 +511,8 @@ func (c *Client) refreshGrant(ctx context.Context, cfg config.Config) (string, e
 	var out struct {
 		SP string `json:"sp"`
 	}
-	err := c.jsonWithTimeout(ctx, bypassJSONTimeout, cfg.CFBypassForScrapingServer, http.MethodPost, "/turnstile", "/turnstile", nil, "",
+	server := strings.TrimRight(strings.TrimSpace(cfg.CFBypassForScrapingServer), "/")
+	err := c.jsonWithTimeout(ctx, bypassJSONTimeout, server, http.MethodPost, "/turnstile", "/turnstile", nil, "",
 		q, &tokenOut, map[string]string{"x-auth-token": cfg.CFBypassForScrapingServerToken})
 	if err != nil {
 		return "", protectedError(err)
@@ -537,8 +538,47 @@ func (c *Client) refreshGrant(ctx context.Context, cfg config.Config) (string, e
 	return out.SP, nil
 }
 
+func (c *Client) CheckBypass(ctx context.Context, server, token string) error {
+	base := strings.TrimRight(strings.TrimSpace(server), "/")
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return i18n.Error("invalid bypass server URL", "bypass 服务地址无效")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/health", nil)
+	if err != nil {
+		return i18n.Error("invalid bypass server URL", "bypass 服务地址无效")
+	}
+	req.Header.Set("Accept", "application/json")
+	if strings.TrimSpace(token) != "" {
+		req.Header.Set("x-auth-token", token)
+	}
+	probeClient := *c.http
+	probeClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	resp, err := probeClient.Do(req)
+	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return i18n.Error("bypass server connection timed out", "连接 bypass 服务超时")
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return i18n.Errorf("bypass server unreachable: %w", "bypass 服务不可达: %w", err)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return i18n.Error("bypass server authentication failed (HTTP 401); check token", "bypass 服务鉴权失败（HTTP 401），请检查 token")
+	}
+	if resp.StatusCode >= 500 {
+		return i18n.Errorf("bypass server unavailable (HTTP %d)", "bypass 服务不可用（HTTP %d）", resp.StatusCode)
+	}
+	return nil
+}
+
 func (c *Client) PrepareWithByPassServer(ctx context.Context, cfg config.Config) (Permit, error) {
-	server := cfg.CFBypassForScrapingServer
+	server := strings.TrimSpace(cfg.CFBypassForScrapingServer)
 	grant := c.selectGrant(cfg.FDSP)
 	if server == "" {
 		return c.Prepare(ctx, grant)

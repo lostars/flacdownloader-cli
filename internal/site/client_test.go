@@ -421,3 +421,96 @@ func TestPrepareWithByPassServerHandlesEmptyTokenAndRejectedUnexpiredGrant(t *te
 		}
 	})
 }
+
+func TestCheckBypass(t *testing.T) {
+	t.Run("200 health reachable with auth token", func(t *testing.T) {
+		var gotMethod, gotURL, gotToken string
+		c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			gotMethod = r.Method
+			gotURL = r.URL.String()
+			gotToken = r.Header.Get("x-auth-token")
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"status":"ok"}`))}, nil
+		})}, 0)
+		if err := c.CheckBypass(t.Context(), "https://bypass.example/", "secret-token"); err != nil {
+			t.Fatalf("CheckBypass() = %v, want nil", err)
+		}
+		if gotMethod != http.MethodGet || gotURL != "https://bypass.example/health" || gotToken != "secret-token" {
+			t.Fatalf("probe = (%s %s token=%q)", gotMethod, gotURL, gotToken)
+		}
+	})
+
+	t.Run("404 or 400 without health route still counts as reachable", func(t *testing.T) {
+		for _, status := range []int{http.StatusNotFound, http.StatusBadRequest, http.StatusMethodNotAllowed} {
+			c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != "/health" {
+					t.Fatalf("should only probe /health, got %s", r.URL.Path)
+				}
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+			})}, 0)
+			if err := c.CheckBypass(t.Context(), "http://127.0.0.1:8000", ""); err != nil {
+				t.Fatalf("status %d: CheckBypass() = %v, want nil", status, err)
+			}
+		}
+	})
+
+	t.Run("401 unauthorized fails check", func(t *testing.T) {
+		c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusUnauthorized, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+		})}, 0)
+		if err := c.CheckBypass(t.Context(), "http://127.0.0.1:8000", "wrong"); err == nil {
+			t.Fatal("expected error for 401")
+		}
+	})
+
+	t.Run("5xx unavailable fails check", func(t *testing.T) {
+		c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(strings.NewReader(``))}, nil
+		})}, 0)
+		if err := c.CheckBypass(t.Context(), "http://127.0.0.1:8000", ""); err == nil {
+			t.Fatal("expected error for 502")
+		}
+	})
+
+	t.Run("network error fails check", func(t *testing.T) {
+		c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return nil, errors.New("connection refused")
+		})}, 0)
+		if err := c.CheckBypass(t.Context(), "http://127.0.0.1:8000", ""); err == nil {
+			t.Fatal("expected error for connection refused")
+		}
+	})
+
+	t.Run("invalid URL fails without network call", func(t *testing.T) {
+		called := false
+		c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			called = true
+			return nil, nil
+		})}, 0)
+		for _, bad := range []string{"", "not-a-url", "ftp://bypass.example", "http://"} {
+			if err := c.CheckBypass(t.Context(), bad, ""); err == nil {
+				t.Fatalf("expected error for invalid URL %q", bad)
+			}
+		}
+		if called {
+			t.Fatal("invalid URL should not trigger network request")
+		}
+	})
+
+	t.Run("does not follow redirects", func(t *testing.T) {
+		var calls int
+		c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			return &http.Response{
+				StatusCode: http.StatusFound,
+				Header:     http.Header{"Location": {"https://other.example/leak"}},
+				Body:       io.NopCloser(strings.NewReader("")),
+			}, nil
+		})}, 0)
+		if err := c.CheckBypass(t.Context(), "https://bypass.example", "secret"); err != nil {
+			t.Fatalf("CheckBypass() = %v, want nil", err)
+		}
+		if calls != 1 {
+			t.Fatalf("calls = %d, want 1", calls)
+		}
+	})
+}
