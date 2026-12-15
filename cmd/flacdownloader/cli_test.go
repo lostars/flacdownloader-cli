@@ -154,7 +154,7 @@ func TestRunDirectDownloadAlbumConcurrency(t *testing.T) {
 	}
 	var inFlight, maxInFlight atomic.Int32
 	bothRunning := make(chan struct{})
-	client := site.NewWithDownloadLimits(&http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+	client := site.NewWithDownloadLimit(&http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Path {
 		case "/api/qobuz/album/alb99":
 			body := `{"album":{"id":"alb99","title":"Duo","artist":"Artist"},"tracks":[{"id":"1","title":"One","artist":"Artist","trackNumber":1},{"id":"2","title":"Two","artist":"Artist","trackNumber":2}]}`
@@ -191,12 +191,11 @@ func TestRunDirectDownloadAlbumConcurrency(t *testing.T) {
 			t.Fatalf("unexpected request %s %s", r.Method, r.URL)
 			return nil, nil
 		}
-	})}, 0, 2, 2)
+	})}, 0, 2)
 
 	root := t.TempDir()
 	cfg := config.Defaults()
-	cfg.AlbumTrackIntervalMS = 0
-	cfg.SourceDownloadConcurrency = 2
+	cfg.DownloadConcurrency = 2
 	cfg.OutputDir = filepath.Join(root, "out")
 	cfg.FDSP = base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%d:192.0.2.1:example", time.Now().Add(time.Hour).Unix()))) + ".sig"
 	paths := config.Paths{Config: filepath.Join(root, "config.yaml"), State: filepath.Join(root, "state")}

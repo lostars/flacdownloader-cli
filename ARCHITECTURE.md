@@ -130,7 +130,7 @@ flowchart TD
     Ensure -- Yes --> GenCfg["config.EnsureDefault(paths.Config)<br/>不存在时写入嵌入的 config.example.yaml"]
     Ensure -- No --> LoadCfg["paths.LoadConfig()<br/>加载并校验 YAML 配置"]
     GenCfg --> LoadCfg
-    LoadCfg --> Client["site.NewWithDownloadLimits(...)<br/>初始化 HTTP/Media 客户端与双组并发槽位"]
+    LoadCfg --> Client["site.NewWithDownloadLimit(...)<br/>初始化 HTTP/Media 客户端与并发下载槽位"]
     Client --> Mode{"传入位置参数 URL?"}
     Mode -- "Yes (CLI 直下模式)" --> Direct["signal.NotifyContext<br/>runDirectDownload(...)"]
     Mode -- "No (交互 TUI 模式)" --> TUI["ui.New(...) -> SetDebug<br/>tea.NewProgram(model).Run()"]
@@ -173,13 +173,12 @@ flowchart TD
    ```text
    Model.enqueue()
      └── startQueued()
-           ├── 检查双组活跃数 active[siteGroup|sourceGroup] 与并发上限
-           ├── 检查 429 冷却期与 album_track_interval_ms 专辑发车间隔
+           ├── 检查当前活跃任务数与 download_concurrency 上限
+           ├── 检查 429 冷却期并定时 queueWake 唤醒
            └── startTrack() 启动 goroutine
                  └── download.Manager.Download(ctx, task, reporter)
                        ├── Progress 事件 -> workerEvent -> handleWorker()
                        │     ├── 新 fd_sp -> savePreparedGrant() -> persistConfig() + resumeWithGrant()
-                       │     ├── MediaHost 变更 -> 动态切换 siteGroup/sourceGroup 槽位 -> startQueued()
                        │     └── 实时累加 received 字节，由 statusTick 计算全局速率
                        ├── Overwrite 冲突 -> 携带 reply channel 上报 UI -> conflictModalBox 弹窗
                        │     ├── [s]/[o] 单条处理
@@ -196,8 +195,7 @@ runDirectDownload(ctx, client, cfg, paths, opts, out)
   │     ├── Qobuz / TIDAL 专辑 URL -> Album / TidalAlbum -> SelectFormat() -> 构造专辑任务集
   │     └── Qobuz / TIDAL / Deezer 单曲 URL -> Resolve -> Formats -> SelectFormat() -> 单曲任务
   └── 并发事件循环（与 TUI worker.go 同构）
-        ├── 双组并发槽位（cliSiteGroup / cliSourceGroup）+ MediaHost 动态切组
-        ├── album_track_interval_ms 启动间隔 + HTTP 429 Retry-After 冷却定时唤醒
+        ├── 单一并发槽位（download_concurrency）+ HTTP 429 Retry-After 冷却定时唤醒
         ├── cliWorkerObserver：冲突按 --overwrite 决定（默认跳过不交互），新 fd_sp 写回配置
         └── 进度输出：
               ├── TTY 终端 -> 250ms 定时 + 状态变更原位刷新队列摘要、速率与在途曲目进度
@@ -245,9 +243,9 @@ sequenceDiagram
 | 层级 | 对应包 | 职责边界 |
 | :--- | :--- | :--- |
 | **入口与表现层** | `cmd/flacdownloader`、`internal/ui` | CLI 参数解析、TTY/TUI 渲染、用户交互状态机、队列可视化与快捷键分发 |
-| **应用编排层** | `internal/ui/worker.go`、`cmd/flacdownloader/cli.go`、`internal/ui/startup.go` | 多任务并发调度、专辑节流、429 冷却唤醒、启动异步任务编排 |
+| **应用编排层** | `internal/ui/worker.go`、`cmd/flacdownloader/cli.go`、`internal/ui/startup.go` | 多任务并发调度、429 冷却唤醒、启动异步任务编排 |
 | **领域下载层** | `internal/download`、`internal/metadata` | 断点续传、模板命名与路径清洗、跨进程任务锁、音频标签/封面封装、原子文件发布 |
-| **协议与传输层** | `internal/site` | 多流媒体源适配、统一音质档位映射、站点/CDN 双通道限流与并发槽位、`fd_sp`/Bypass 自动续期 |
+| **协议与传输层** | `internal/site` | 多流媒体源适配、统一音质档位映射、站点防限流间隔与并发下载槽位、`fd_sp`/Bypass 自动续期 |
 | **基础设施层** | `internal/config`、`internal/netenv`、`internal/replace`、`internal/i18n` | XDG 配置与状态存储、保注释 YAML 编辑、Android/Termux 网络适配、跨平台原子替换、双语本地化 |
 
 ### 3.2 核心抽象与契约
@@ -255,9 +253,9 @@ sequenceDiagram
 1. **下载观察者抽象（`download.observer`）**
    - `Manager.Download` 通过极简接口 `Progress(Event)` + `Overwrite(ctx, path) (bool, error)` 与调用方解耦。
    - TUI 将其桥接为 Bubble Tea 消息与同步冲突通道；CLI 直下模式将其桥接为非交互跳过/覆盖策略与并发事件管道；单测直接注入内存 `listener`。
-2. **双层并发与限流隔离（`mediaTransport` + 调度器双组模型）**
-   - 流媒体下载存在两类完全不同瓶颈的流量：经过 `*.flacdownloader.com` 的代理/队列流量（`siteGroup`），以及直连 Qobuz/TIDAL/Deezer CDN 的音频流量（`sourceGroup`）。
-   - `site.mediaTransport` 在传输层按目标 Host 精确分配信号量槽位，且在**获取槽位之前先等待 429 冷却**，防止被限流域名占死槽位饿死其他健康源；调度层监听 `MediaHost` 动态切换归属组，最大化有效吞吐。
+2. **统一并发控制与源站 API 限流保护（`mediaTransport` + `request_interval_ms`）**
+   - 面向用户只暴露单一并发旋钮 `download_concurrency` 与源站 API 保护间隔 `request_interval_ms`（默认 `300ms`，允许 `0` 关闭）。
+   - `request_interval_ms` 仅作用于 FlacDownloader 站点 API（`jsonOnce`），不阻塞音频文件下载流与第三方 CDN；`site.mediaTransport` 按 `download_concurrency` 控制同时进行的音频流数，且在**获取槽位之前先等待 429 冷却**，防止被限流域名占死槽位。
 3. **串行凭证续期门控（`Client.prepareGate`）**
    - 多曲目并发下载遇到 `fd_sp` 过期或额度归零时，通过容量为 1 的 channel `prepareGate` 串行化 Cloudflare Turnstile 求解与 `/prepare` 续期，首个 worker 刷新后写入共享内存凭证，其余等待 worker 直接复用新凭证，避免并发重复触发耗时的 bypass 求解。
 4. **可扩展的启动异步任务注册表（`startupTask`）**

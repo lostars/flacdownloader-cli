@@ -56,17 +56,17 @@ func TestLocate(t *testing.T) {
 func TestConfigSaveAndDefaults(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "private", "config.yaml")
 	cfg, err := Load(path)
-	if err != nil || cfg.AlbumTrackIntervalMS != 1200 || cfg.RequestIntervalMS != 1000 {
+	if err != nil || cfg.RequestIntervalMS != 300 || cfg.DownloadConcurrency != 2 {
 		t.Fatalf("%+v %v", cfg, err)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("# 专辑间隔\nalbum_track_interval_ms: 0 # 保留行尾注释\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("# 请求间隔\nrequest_interval_ms: 0 # 保留行尾注释\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err = Load(path)
-	if err != nil || cfg.AlbumTrackIntervalMS != 0 || cfg.RequestIntervalMS != 1000 {
+	if err != nil || cfg.RequestIntervalMS != 0 || cfg.DownloadConcurrency != 2 {
 		t.Fatalf("%+v %v", cfg, err)
 	}
 	cfg.FDSP = "fake-for-configuration-test"
@@ -90,11 +90,11 @@ func TestConfigSaveAndDefaults(t *testing.T) {
 	}
 	content, err := os.ReadFile(path)
 	if err != nil || !strings.Contains(string(content), "fd_sp: new-fake") ||
-		!strings.Contains(string(content), "# 专辑间隔") || !strings.Contains(string(content), "# 保留行尾注释") {
+		!strings.Contains(string(content), "# 请求间隔") || !strings.Contains(string(content), "# 保留行尾注释") {
 		t.Fatalf("expected YAML and preserved comments: %q %v", content, err)
 	}
 	invalid := cfg
-	invalid.AlbumTrackIntervalMS = -1
+	invalid.RequestIntervalMS = -1
 	if err := Save(path, invalid); err == nil {
 		t.Fatal("accepted negative interval")
 	}
@@ -137,20 +137,18 @@ func TestCredentialUpdatePreservesConfiguredServer(t *testing.T) {
 
 func TestDownloadConcurrencyConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(path, []byte("site_download_concurrency: 3\nsource_download_concurrency: 1\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("download_concurrency: 3\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := Load(path)
-	if err != nil || cfg.SiteDownloadConcurrency != 3 || cfg.SourceDownloadConcurrency != 1 {
+	if err != nil || cfg.DownloadConcurrency != 3 {
 		t.Fatalf("config = %+v, err = %v", cfg, err)
 	}
-	for _, field := range []string{"site_download_concurrency", "source_download_concurrency"} {
-		if err := os.WriteFile(path, []byte(field+": 0\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), field) {
-			t.Fatalf("did not reject a zero limit for %s: %v", field, err)
-		}
+	if err := os.WriteFile(path, []byte("download_concurrency: 0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "download_concurrency") {
+		t.Fatalf("did not reject a zero limit for download_concurrency: %v", err)
 	}
 }
 

@@ -241,8 +241,8 @@ func (q *downloadQueue) table(width int, indices []int, filter string) table {
 }
 
 func (m *Model) queueHeading(width int) string {
-	site, source := m.client.DownloadActivity()
-	counts := i18n.Tf("Site %d/%d · Source %d/%d", "站点 %d/%d · 源站 %d/%d", site.Active, site.Limit, source.Active, source.Limit)
+	slots := m.client.DownloadActivity()
+	counts := i18n.Tf("Active %d/%d", "并发 %d/%d", slots.Active, slots.Limit)
 	heading := i18n.T("Download Queue · ", "下载队列 · ") + counts
 	if ansi.StringWidth(heading) <= width {
 		return heading
@@ -250,7 +250,7 @@ func (m *Model) queueHeading(width int) string {
 	if ansi.StringWidth(counts) <= width {
 		return counts
 	}
-	return i18n.Tf("S:%d/%d D:%d/%d", "站%d/%d 源%d/%d", site.Active, site.Limit, source.Active, source.Limit)
+	return fmt.Sprintf("%d/%d", slots.Active, slots.Limit)
 }
 
 func (q *downloadQueue) body(width, height int, split bool, indices []int, filter string, scroll tableScroll, th theme) []string {
@@ -332,9 +332,6 @@ func (j queueItem) label() string {
 	}
 	switch j.state() {
 	case queued:
-		if j.nextAt.After(time.Now()) {
-			return "· " + i18n.T("Cooldown", "专辑间隔")
-		}
 		return "· " + i18n.T("Queued", "等待中")
 	case downloading:
 		var active int

@@ -17,8 +17,8 @@ func IsSiteHost(host string) bool {
 type mediaTransport struct {
 	base         http.RoundTripper
 	waitCooldown func(context.Context, string) error
-	tryTake      func(context.Context, string) (bool, error)
-	site, source mediaSlots
+	isCooled     func(string) bool
+	slots        mediaSlots
 }
 
 type mediaSlots struct {
@@ -31,8 +31,8 @@ type DownloadSlots struct {
 	Limit  int
 }
 
-func (c *Client) DownloadActivity() (site, source DownloadSlots) {
-	return c.transfers.site.activity(), c.transfers.source.activity()
+func (c *Client) DownloadActivity() DownloadSlots {
+	return c.transfers.slots.activity()
 }
 
 func (s *mediaSlots) activity() DownloadSlots {
@@ -46,10 +46,7 @@ func (s *mediaSlots) release() {
 
 func (t *mediaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	host := req.URL.Hostname()
-	slots := &t.source
-	if IsSiteHost(host) {
-		slots = &t.site
-	}
+	slots := &t.slots
 	ctx := req.Context()
 	bHost := budgetHost(host)
 
@@ -66,12 +63,7 @@ func (t *mediaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 
 		// A redirect closes its previous response and starts a new RoundTrip.
-		ok, err := t.tryTake(ctx, bHost)
-		if err != nil {
-			<-slots.permits
-			return nil, err
-		}
-		if ok {
+		if !t.isCooled(bHost) {
 			break
 		}
 		<-slots.permits

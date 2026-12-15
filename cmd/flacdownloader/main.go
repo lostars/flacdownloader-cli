@@ -55,8 +55,7 @@ func run(opts cliOptions) error {
 	if err != nil {
 		return err
 	}
-	client := site.NewWithDownloadLimits(nil, time.Duration(cfg.RequestIntervalMS)*time.Millisecond,
-		cfg.SiteDownloadConcurrency, cfg.SourceDownloadConcurrency)
+	client := site.NewWithDownloadLimit(nil, time.Duration(cfg.RequestIntervalMS)*time.Millisecond, cfg.DownloadConcurrency)
 	if opts.url != "" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()

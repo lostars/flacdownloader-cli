@@ -35,7 +35,6 @@ type Task struct {
 
 type Event struct {
 	Phase        string
-	MediaHost    string
 	Bytes, Total int64
 	Received     int64
 	Remaining    *int

@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -25,7 +24,7 @@ import (
 
 func TestQueueGroupsAlbumAndCancelsWaitingAndActiveJobs(t *testing.T) {
 	cfg := config.Defaults()
-	cfg.SiteDownloadConcurrency = 1
+	cfg.DownloadConcurrency = 1
 	m := testModel(t, cfg)
 	activeCanceled := false
 	m.queue = downloadQueue{
@@ -95,12 +94,11 @@ func TestQueueOverlayKeepsLoadingAndInputIndependent(t *testing.T) {
 	}
 }
 
-func TestQueueStartsJobsInBothDownloadGroups(t *testing.T) {
+func TestQueueStartsJobsUpToConcurrencyLimit(t *testing.T) {
 	cfg := config.Defaults()
-	cfg.SiteDownloadConcurrency = 2
-	cfg.SourceDownloadConcurrency = 1
+	cfg.DownloadConcurrency = 2
 	m := testModel(t, cfg)
-	sources := []site.Source{site.Tidal, site.Deezer, site.Tidal, site.Qobuz, site.Qobuz}
+	sources := []site.Source{site.Tidal, site.Deezer, site.Qobuz, site.Qobuz}
 	for i, source := range sources {
 		track := site.Track{Source: source, ID: site.ID(string(rune('a' + i)))}
 		m.queue.items = append(m.queue.items, queueItem{tracks: []queueTrack{{task: download.Task{Track: track}}}})
@@ -108,7 +106,7 @@ func TestQueueStartsJobsInBothDownloadGroups(t *testing.T) {
 	if m.startQueued() == nil {
 		t.Fatal("queue did not start")
 	}
-	for i, started := range []bool{true, true, false, true, false} {
+	for i, started := range []bool{true, true, false, false} {
 		_, ok := m.queue.runs[trackKey{job: i}]
 		if ok != started {
 			t.Fatalf("job %d started = %v, want %v", i, ok, started)
@@ -117,12 +115,12 @@ func TestQueueStartsJobsInBothDownloadGroups(t *testing.T) {
 
 	// These workers finish without a network request due to their empty formats.
 	m.handleWorker(nextEvent(m.queue.runs[trackKey{job: 0}].events)().(workerEvent))
-	if _, ok := m.queue.runs[trackKey{job: 2}]; !ok || m.queue.items[4].state() != queued {
-		t.Fatal("releasing a site worker did not advance just the site group")
+	if _, ok := m.queue.runs[trackKey{job: 2}]; !ok || m.queue.items[3].state() != queued {
+		t.Fatal("releasing a worker did not advance the next queued job")
 	}
-	m.handleWorker(nextEvent(m.queue.runs[trackKey{job: 3}].events)().(workerEvent))
-	if _, ok := m.queue.runs[trackKey{job: 4}]; !ok {
-		t.Fatal("releasing a source worker did not advance the source group")
+	m.handleWorker(nextEvent(m.queue.runs[trackKey{job: 1}].events)().(workerEvent))
+	if _, ok := m.queue.runs[trackKey{job: 3}]; !ok {
+		t.Fatal("releasing a second worker did not advance the fourth job")
 	}
 	for key, run := range m.queue.runs {
 		m.handleWorker(nextEvent(run.events)().(workerEvent))
@@ -132,69 +130,35 @@ func TestQueueStartsJobsInBothDownloadGroups(t *testing.T) {
 	}
 }
 
-func TestAlbumStartsNextTrackAfterInterval(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		m := testModel(t, config.Defaults())
-		album := site.Album{ID: "album"}
-		tasks := []download.Task{
-			{Track: site.Track{ID: "1", Source: site.Qobuz}, Album: &album},
-			{Track: site.Track{ID: "2", Source: site.Qobuz}, Album: &album},
-		}
-		start := time.Now()
-		cmd := m.enqueue(tasks, "album")
-		if cmd == nil || len(m.queue.runs) != 1 || m.queue.wakeAt.Sub(start) != 1200*time.Millisecond {
-			t.Fatal("the first track should start immediately and schedule the second")
-		}
-		outer, ok := cmd().(tea.BatchMsg)
-		if !ok || len(outer) == 0 {
-			t.Fatal("the album did not schedule its interval timer")
-		}
-		inner, ok := outer[0]().(tea.BatchMsg)
-		if !ok || len(inner) != 2 {
-			t.Fatal("the album did not schedule its interval timer")
-		}
-		m.Update(inner[1]())
-		if time.Since(start) != 1200*time.Millisecond || len(m.queue.runs) != 2 || !m.queue.wakeAt.IsZero() {
-			t.Fatal("the second track should start while the first is active, with no timer after the last track")
-		}
-		jobID := m.queue.items[0].id
-		first, second := trackKey{job: jobID, track: 0}, trackKey{job: jobID, track: 1}
-		m.handleWorker(workerEvent{key: second, id: m.queue.runs[second].id, result: download.Result{Path: "second.flac"}})
-		if m.queue.items[0].state() != downloading || m.queue.items[0].finished() != 1 {
-			t.Fatal("the second track finishing early completed the album")
-		}
-		m.handleWorker(workerEvent{key: first, id: m.queue.runs[first].id, err: errors.New("传输失败")})
-		if m.queue.items[0].state() != downloadFailed {
-			t.Fatal("the album did not report the failed track")
-		}
-		m.retryJob(0)
-		if _, active := m.queue.runs[first]; !active || len(m.queue.runs) != 1 || m.queue.items[0].finished() != 1 {
-			t.Fatal("retry should start just the unfinished track")
-		}
-	})
-}
-
-func TestProxyFallbackFreesSourceSchedulingSlot(t *testing.T) {
-	cfg := config.Defaults()
-	cfg.SourceDownloadConcurrency = 1
-	m := testModel(t, cfg)
-	m.queue = downloadQueue{
-		items: []queueItem{
-			{tracks: []queueTrack{
-				{state: downloading, task: download.Task{Track: site.Track{Source: site.Qobuz, ID: "one"}}},
-				{task: download.Task{Track: site.Track{Source: site.Qobuz, ID: "two"}}},
-			}},
-			{tracks: []queueTrack{{task: download.Task{Track: site.Track{Source: site.Deezer, ID: "three"}}}}},
-		},
-		runs: map[trackKey]downloadRun{{job: 0}: {id: 1, group: sourceGroup}}, runID: 1,
+func TestAlbumStartsTracksUpToConcurrencyAndRetriesFailed(t *testing.T) {
+	m := testModel(t, config.Defaults())
+	album := site.Album{ID: "album"}
+	tasks := []download.Task{
+		{Track: site.Track{ID: "1", Source: site.Qobuz}, Album: &album},
+		{Track: site.Track{ID: "2", Source: site.Qobuz}, Album: &album},
 	}
-	m.handleWorker(workerEvent{id: 1, progress: &download.Event{MediaHost: "dl.flacdownloader.com"}})
-	if m.queue.runs[trackKey{job: 0}].group != siteGroup || len(m.queue.runs) != 3 ||
-		m.queue.runs[trackKey{track: 1}].group != sourceGroup || m.queue.runs[trackKey{job: 1}].group != siteGroup {
-		t.Fatalf("fallback did not free the source queue while charging the site group: %+v", m.queue.runs)
+	cmd := m.enqueue(tasks, "album")
+	if cmd == nil || len(m.queue.runs) != 2 || !m.queue.wakeAt.IsZero() {
+		t.Fatalf("both album tracks should start up to download_concurrency=2 without interval timer: runs=%d wakeAt=%v", len(m.queue.runs), m.queue.wakeAt)
 	}
-	for _, key := range []trackKey{{track: 1}, {job: 1}} {
-		m.handleWorker(nextEvent(m.queue.runs[key].events)().(workerEvent))
+	jobID := m.queue.items[0].id
+	first, second := trackKey{job: jobID, track: 0}, trackKey{job: jobID, track: 1}
+	m.handleWorker(workerEvent{key: second, id: m.queue.runs[second].id, result: download.Result{Path: "second.flac"}})
+	if m.queue.items[0].state() != downloading || m.queue.items[0].finished() != 1 {
+		t.Fatal("the second track finishing early completed the album")
+	}
+	m.handleWorker(workerEvent{key: first, id: m.queue.runs[first].id, err: errors.New("传输失败")})
+	if m.queue.items[0].state() != downloadFailed {
+		t.Fatal("the album did not report the failed track")
+	}
+	m.retryJob(0)
+	if _, active := m.queue.runs[first]; !active || len(m.queue.runs) != 1 || m.queue.items[0].finished() != 1 {
+		t.Fatal("retry should start just the unfinished track")
+	}
+	for _, run := range m.queue.runs {
+		run.cancel()
+		for range run.events {
+		}
 	}
 }
 

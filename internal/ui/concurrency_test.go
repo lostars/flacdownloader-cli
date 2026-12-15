@@ -37,7 +37,6 @@ func (pendingAudio) Close() error { return nil }
 
 func TestQueueShowsDefaultLimitAndLiveParallelConnections(t *testing.T) {
 	cfg := config.Defaults()
-	cfg.AlbumTrackIntervalMS = 0
 	cfg.FDSP = grant(time.Now().Add(time.Minute))
 	m := testModel(t, cfg)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -75,43 +74,34 @@ func TestQueueShowsDefaultLimitAndLiveParallelConnections(t *testing.T) {
 			t.Fatalf("queue did not show %q:\n%s", want, content)
 		}
 	}
-	assertCounts("站点 0/2 · 源站 0/2")
+	assertCounts("并发 0/2")
 
-	for _, source := range []site.Source{site.Qobuz, site.Tidal} {
-		album := site.Album{ID: site.ID(source), Title: source.String()}
-		var tasks []download.Task
-		for i := range 3 {
-			id := fmt.Sprintf("%s-%d", source, i+1)
-			tasks = append(tasks, download.Task{
-				Track:  site.Track{ID: site.ID(id), Source: source, URL: "https://catalog.example/track/" + id},
-				Format: site.Format{ID: "6", Label: "FLAC"},
-				Album:  &album,
-			})
-		}
-		m.enqueue(tasks, album.Title)
+	album := site.Album{ID: "qobuz", Title: "Qobuz"}
+	var tasks []download.Task
+	for i := range 3 {
+		id := fmt.Sprintf("qobuz-%d", i+1)
+		tasks = append(tasks, download.Task{
+			Track:  site.Track{ID: site.ID(id), Source: site.Qobuz, URL: "https://catalog.example/track/" + id},
+			Format: site.Format{ID: "6", Label: "FLAC"},
+			Album:  &album,
+		})
 	}
-	requests := make(map[string]int)
-	for range 4 {
+	m.enqueue(tasks, album.Title)
+	for range 2 {
 		select {
-		case host := <-reached:
-			requests[host]++
+		case <-reached:
 		case <-ctx.Done():
-			t.Fatalf("parallel audio requests timed out: %v", requests)
+			t.Fatal("parallel audio requests timed out")
 		}
 	}
-	if requests["cdn.example"] != 2 || requests["dl.flacdownloader.com"] != 2 {
-		t.Fatalf("unexpected audio concurrency: %v", requests)
+	if len(m.queue.items) != 1 || len(m.queue.runs) != 2 {
+		t.Fatalf("expected 1 album job with 2 active tracks, got items=%d runs=%d", len(m.queue.items), len(m.queue.runs))
 	}
-	if len(m.queue.items) != 2 || len(m.queue.runs) != 4 {
-		t.Fatal("each album should be one queue entry with two active tracks and one awaiting a slot")
+	qobuzID := m.queue.items[0].id
+	if m.queue.track(trackKey{job: qobuzID, track: 2}).state != queued {
+		t.Fatal("third track should be awaiting a concurrency slot")
 	}
-	qobuzIdx, deezerIdx := 1, 0
-	qobuzID, deezerID := m.queue.items[qobuzIdx].id, m.queue.items[deezerIdx].id
-	if m.queue.track(trackKey{job: qobuzID, track: 2}).state != queued ||
-		m.queue.track(trackKey{job: deezerID, track: 2}).state != queued {
-		t.Fatal("each album should be one queue entry with two active tracks and one awaiting a slot")
-	}
-	assertCounts("站点 2/2 · 源站 2/2")
+	assertCounts("并发 2/2")
 
 	drain := func(key trackKey) {
 		t.Helper()
@@ -131,38 +121,29 @@ func TestQueueShowsDefaultLimitAndLiveParallelConnections(t *testing.T) {
 			}
 		}
 	}
-	// Releasing one source slot lets the third track start while the second is still streaming.
+	// Releasing one slot lets the third track start while the second is still streaming.
 	first := trackKey{job: qobuzID, track: 0}
 	m.queue.runs[first].cancel()
 	drain(first)
 	select {
-	case host := <-reached:
-		if host != "cdn.example" {
-			t.Fatalf("the wrong group advanced: %s", host)
-		}
+	case <-reached:
 	case <-ctx.Done():
 		t.Fatal("the next track did not use the freed download slot")
 	}
-	assertCounts("站点 2/2 · 源站 2/2")
+	assertCounts("并发 2/2")
 
-	m.cancelJob(deezerIdx)
-	drain(trackKey{job: deezerID, track: 0})
-	drain(trackKey{job: deezerID, track: 1})
-	if m.queue.items[deezerIdx].state() != canceled {
-		t.Fatal("canceling the album left tracks in the queue")
-	}
-	assertCounts("站点 0/2 · 源站 2/2")
-
-	m.cancelJob(qobuzIdx)
+	m.cancelJob(0)
 	for _, key := range []trackKey{{job: qobuzID, track: 1}, {job: qobuzID, track: 2}} {
 		drain(key)
 	}
-	assertCounts("站点 0/2 · 源站 0/2")
+	if m.queue.items[0].state() != canceled {
+		t.Fatal("canceling the album left tracks in the queue")
+	}
+	assertCounts("并发 0/2")
 }
 
 func TestParallelWorkersShareRefreshedGrantWithoutCfgRace(t *testing.T) {
 	cfg := config.Defaults()
-	cfg.AlbumTrackIntervalMS = 0
 	cfg.FDSP = grant(time.Now().Add(-time.Minute))
 	cfg.CFBypassForScrapingServer = "https://bypass.example"
 	cfg.CFBypassForScrapingServerToken = "tok"
@@ -245,10 +226,9 @@ func TestParallelWorkersShareRefreshedGrantWithoutCfgRace(t *testing.T) {
 	}
 }
 
-func TestRateLimitCoolingUsesErrorHostGroup(t *testing.T) {
+func TestRateLimitCoolingPausesQueuedDownloads(t *testing.T) {
 	cfg := config.Defaults()
-	cfg.SiteDownloadConcurrency = 2
-	cfg.SourceDownloadConcurrency = 2
+	cfg.DownloadConcurrency = 2
 	m := testModel(t, cfg)
 	m.queue = downloadQueue{
 		items: []queueItem{
@@ -256,7 +236,7 @@ func TestRateLimitCoolingUsesErrorHostGroup(t *testing.T) {
 			{tracks: []queueTrack{{state: queued, task: download.Task{Track: site.Track{Source: site.Tidal, ID: "2"}}}}},
 			{tracks: []queueTrack{{state: queued, task: download.Task{Track: site.Track{Source: site.Qobuz, ID: "3"}}}}},
 		},
-		runs:  map[trackKey]downloadRun{{job: 0}: {id: 1, group: sourceGroup}},
+		runs:  map[trackKey]downloadRun{{job: 0}: {id: 1}},
 		runID: 1,
 	}
 	retry := time.Now().Add(time.Minute)
@@ -265,19 +245,11 @@ func TestRateLimitCoolingUsesErrorHostGroup(t *testing.T) {
 		id:  1,
 		err: &site.HTTPError{Status: http.StatusTooManyRequests, Endpoint: "/prepare", Host: "flacdownloader.com", RetryAt: retry},
 	})
-	if m.queue.items[0].tracks[0].retryGroup != siteGroup {
-		t.Fatalf("retryGroup = %d, want siteGroup (%d)", m.queue.items[0].tracks[0].retryGroup, siteGroup)
+	if m.queue.items[0].tracks[0].state != rateLimited {
+		t.Fatalf("state = %v, want rateLimited", m.queue.items[0].tracks[0].state)
 	}
-	if _, started := m.queue.runs[trackKey{job: 1}]; started {
-		t.Fatal("site group job should stay cooled when flacdownloader.com returned 429")
-	}
-	if _, started := m.queue.runs[trackKey{job: 2}]; !started {
-		t.Fatal("source group job should not be cooled by a site host 429")
-	}
-	if run, ok := m.queue.runs[trackKey{job: 2}]; ok {
-		run.cancel()
-		for range run.events {
-		}
+	if len(m.queue.runs) != 0 || m.queue.wakeAt.IsZero() {
+		t.Fatalf("queued jobs should stay cooled with wake timer scheduled, runs=%d wakeAt=%v", len(m.queue.runs), m.queue.wakeAt)
 	}
 }
 
@@ -295,7 +267,7 @@ func TestTaskRunningNormalizesEquivalentOutputPaths(t *testing.T) {
 			{output: "./downloads", resolvedOutput: resolveOutputDir("./downloads"), tracks: []queueTrack{{task: task, state: downloading}}},
 			{output: absOut, resolvedOutput: resolveOutputDir(absOut), tracks: []queueTrack{{task: task, state: queued}}},
 		},
-		runs:  map[trackKey]downloadRun{{job: 0}: {id: 1, group: sourceGroup}},
+		runs:  map[trackKey]downloadRun{{job: 0}: {id: 1}},
 		runID: 1,
 	}
 	if !m.queue.taskRunning(trackKey{job: 1}) {

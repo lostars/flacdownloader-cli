@@ -77,9 +77,7 @@ func contentRange(value string) (start, end, total int64, ok bool) {
 func (m *Manager) transfer(ctx context.Context, d delivery, root *os.Root, part, statePath string, state *checkpoint, emit func(Event)) error {
 	last := errMedia
 	for _, location := range d.locations {
-		if u, err := url.Parse(location); err == nil {
-			emit(Event{Phase: PhaseWaitConn(), MediaHost: u.Hostname()})
-		}
+		emit(Event{Phase: PhaseWaitConn()})
 		if d.origin == "server" {
 			state.Transport = ""
 		} else if site.IsProxy(location) {

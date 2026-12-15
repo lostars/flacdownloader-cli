@@ -120,12 +120,11 @@ type Client struct {
 
 func New(httpClient *http.Client, interval time.Duration) *Client {
 	cfg := config.Defaults()
-	return NewWithDownloadLimits(httpClient, interval, cfg.SiteDownloadConcurrency, cfg.SourceDownloadConcurrency)
+	return NewWithDownloadLimit(httpClient, interval, cfg.DownloadConcurrency)
 }
 
-func NewWithDownloadLimits(httpClient *http.Client, interval time.Duration, siteLimit, sourceLimit int) *Client {
-	siteLimit = max(1, siteLimit)
-	sourceLimit = max(1, sourceLimit)
+func NewWithDownloadLimit(httpClient *http.Client, interval time.Duration, downloadLimit int) *Client {
+	downloadLimit = max(1, downloadLimit)
 	if httpClient == nil {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		// wait for Cloudflare solver response
@@ -158,9 +157,8 @@ func NewWithDownloadLimits(httpClient *http.Client, interval time.Duration, site
 	c.transfers = &mediaTransport{
 		base:         base,
 		waitCooldown: c.waitCooldown,
-		tryTake:      c.tryTake,
-		site:         mediaSlots{permits: make(chan struct{}, siteLimit)},
-		source:       mediaSlots{permits: make(chan struct{}, sourceLimit)},
+		isCooled:     c.isCooled,
+		slots:        mediaSlots{permits: make(chan struct{}, downloadLimit)},
 	}
 	audio.Transport = c.transfers
 	c.audio = &audio
@@ -205,6 +203,12 @@ func (c *Client) waitCooldown(ctx context.Context, host string) error {
 	}
 }
 
+func (c *Client) isCooled(host string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.budgets[host].until.After(c.now())
+}
+
 func (c *Client) tryTake(ctx context.Context, host string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -216,19 +220,20 @@ func (c *Client) tryTake(ctx context.Context, host string) (bool, error) {
 		c.mu.Unlock()
 		return false, nil
 	}
-	slot := maxTime(b.next, now)
-	b.next = slot.Add(c.interval)
-	c.budgets[host] = b
+	var delay time.Duration
+	if c.interval > 0 {
+		slot := maxTime(b.next, now)
+		b.next = slot.Add(c.interval)
+		c.budgets[host] = b
+		delay = slot.Sub(now)
+	}
 	c.mu.Unlock()
-	if delay := slot.Sub(now); delay > 0 {
+	if delay > 0 {
 		if err := c.wait(ctx, delay); err != nil {
 			return false, err
 		}
 	}
-	c.mu.Lock()
-	cooled := c.budgets[host].until.After(c.now())
-	c.mu.Unlock()
-	if cooled {
+	if c.isCooled(host) {
 		return false, nil
 	}
 	return true, nil
@@ -335,8 +340,13 @@ func (c *Client) jsonOnce(ctx context.Context, timeout time.Duration, base, meth
 	if err != nil {
 		return false, i18n.Errorf("failed to build site request %s: %w", "无法构造站点请求 %s: %w", endpoint, err)
 	}
-	host := budgetHost(req.URL.Hostname())
-	if err := c.take(ctx, host); err != nil {
+	rawHost := req.URL.Hostname()
+	host := budgetHost(rawHost)
+	if IsSiteHost(rawHost) {
+		if err := c.take(ctx, host); err != nil {
+			return false, err
+		}
+	} else if err := c.waitCooldown(ctx, host); err != nil {
 		return false, err
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -647,7 +657,7 @@ func (c *Client) media(ctx context.Context, location string, headers http.Header
 	client := c.audio
 	if !audio {
 		client = c.http
-		if err := c.take(ctx, host); err != nil {
+		if err := c.waitCooldown(ctx, host); err != nil {
 			return nil, err
 		}
 	}

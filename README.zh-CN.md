@@ -105,10 +105,8 @@ Windows 使用：
 | `prefer_policy` | `""` | 偏好音质策略（`max`、`flac_high`、`flac_cd`、`mp3_320`、`mp3_128`），不可用时自动降级到最接近可用音质 |
 | `track_template` | `%artist - %title` | 单曲命名模板（可用变量 `%artist`、`%title`、`%track`、`%album`、`%year`） |
 | `album_template` | `%artist - %album/%track. %artist - %title` | 专辑目录与文件名模板（`/` 分隔文件夹；`%track`/`%title` 仅限文件名） |
-| `album_track_interval_ms` | `1200` | 同一专辑相邻曲目启动的最短间隔（毫秒，设 `0` 关闭） |
-| `request_interval_ms` | `1000` | 同一主机请求之间的最小间隔（毫秒，最小值 `1`） |
-| `site_download_concurrency` | `2` | FlacDownloader 自有域名并发音频下载数（最小值 `1`） |
-| `source_download_concurrency` | `2` | 直连流媒体 CDN 的并发音频下载数（最小值 `1`） |
+| `request_interval_ms` | `300` | 对源站 FlacDownloader API 请求之间的最小间隔，仅保护站点 API（毫秒，设 `0` 关闭） |
+| `download_concurrency` | `2` | 最大同时下载曲目数（最小值 `1`） |
 
 ## 开发与构建
 

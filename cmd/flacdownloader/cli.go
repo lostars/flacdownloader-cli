@@ -190,11 +190,6 @@ func resolveDirectTasks(ctx context.Context, client *site.Client, rawURL, policy
 	return []download.Task{{Track: track, Format: format}}, format, label, nil
 }
 
-const (
-	cliSiteGroup = iota
-	cliSourceGroup
-)
-
 type cliTrackState uint8
 
 const (
@@ -206,13 +201,12 @@ const (
 )
 
 type cliTrackSlot struct {
-	task       download.Task
-	state      cliTrackState
-	progress   download.Event
-	result     download.Result
-	err        error
-	retryAt    time.Time
-	retryGroup int
+	task     download.Task
+	state    cliTrackState
+	progress download.Event
+	result   download.Result
+	err      error
+	retryAt  time.Time
 }
 
 type cliWorkerMsg struct {
@@ -236,13 +230,6 @@ func (o cliWorkerObserver) Progress(ev download.Event) {
 
 func (o cliWorkerObserver) Overwrite(_ context.Context, _ string) (bool, error) {
 	return o.overwrite, nil
-}
-
-func cliInitialGroup(task download.Task) int {
-	if task.Track.Source == site.Qobuz {
-		return cliSourceGroup
-	}
-	return cliSiteGroup
 }
 
 func isTTYWriter(w io.Writer) bool {
@@ -376,12 +363,10 @@ func runDirectDownload(ctx context.Context, client *site.Client, cfg config.Conf
 		slots[i] = cliTrackSlot{task: t, state: cliQueued}
 	}
 	covers := download.NewCoverCache(0, 0)
-	limits := [2]int{max(1, cfg.SiteDownloadConcurrency), max(1, cfg.SourceDownloadConcurrency)}
-	interval := time.Duration(cfg.AlbumTrackIntervalMS) * time.Millisecond
+	limit := max(1, cfg.DownloadConcurrency)
 
 	msgCh := make(chan cliWorkerMsg, 64)
-	running := make(map[int]int) // track index -> group
-	var nextStart time.Time
+	running := make(map[int]struct{})
 	var savedPath string
 	var receivedSinceSample int64
 	var speed float64
@@ -482,15 +467,11 @@ func runDirectDownload(ctx context.Context, client *site.Client, cfg config.Conf
 				wakeAt = at
 			}
 		}
-		var active [2]int
-		var cooling [2]bool
-		for _, g := range running {
-			active[g]++
-		}
+		var cooling bool
 		for i := range slots {
 			if slots[i].state == cliRateLimited {
 				if slots[i].retryAt.After(now) {
-					cooling[slots[i].retryGroup] = true
+					cooling = true
 					wakeBy(slots[i].retryAt)
 				} else {
 					slots[i].state = cliQueued
@@ -498,28 +479,19 @@ func runDirectDownload(ctx context.Context, client *site.Client, cfg config.Conf
 				}
 			}
 		}
+		if cooling {
+			return wakeAt
+		}
 		for i := range slots {
-			if len(running)-limits[cliSiteGroup] >= limits[cliSourceGroup] {
+			if len(running) >= limit {
 				break
 			}
 			if slots[i].state != cliQueued {
 				continue
 			}
-			group := cliInitialGroup(slots[i].task)
-			if active[group] >= limits[group] || cooling[group] {
-				continue
-			}
-			if nextStart.After(now) {
-				wakeBy(nextStart)
-				break
-			}
 			slots[i].state = cliDownloading
 			slots[i].progress = download.Event{Phase: i18n.T("Preparing download", "准备下载")}
-			running[i] = group
-			active[group]++
-			if len(slots) > 1 && interval > 0 {
-				nextStart = time.Now().Add(interval)
-			}
+			running[i] = struct{}{}
 
 			mgr := download.Manager{
 				Site:      client,
@@ -603,16 +575,6 @@ func runDirectDownload(ctx context.Context, client *site.Client, cfg config.Conf
 				}
 				slot.progress = ev
 				receivedSinceSample += ev.Received
-				if host := ev.MediaHost; host != "" {
-					nextGroup := cliSourceGroup
-					if site.IsSiteHost(host) {
-						nextGroup = cliSiteGroup
-					}
-					if curGroup, ok := running[msg.index]; ok && curGroup != nextGroup {
-						running[msg.index] = nextGroup
-						resetWake(dispatch())
-					}
-				}
 				continue
 			}
 
@@ -645,11 +607,6 @@ func runDirectDownload(ctx context.Context, client *site.Client, cfg config.Conf
 				if ctx.Err() == nil && errors.As(msg.err, &response) && response.Status == http.StatusTooManyRequests && response.RetryAt.After(time.Now()) {
 					slot.state = cliRateLimited
 					slot.retryAt = response.RetryAt
-					if site.IsSiteHost(response.Host) {
-						slot.retryGroup = cliSiteGroup
-					} else {
-						slot.retryGroup = cliSourceGroup
-					}
 				} else {
 					slot.state = cliFailed
 					slot.err = msg.err

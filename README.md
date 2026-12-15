@@ -105,10 +105,8 @@ See [config.example.yaml](internal/config/config.example.yaml) for a full templa
 | `prefer_policy` | `""` | Preferred quality policy (`max`, `flac_high`, `flac_cd`, `mp3_320`, `mp3_128`); auto-downgrades to closest available quality |
 | `track_template` | `%artist - %title` | Single-track filename template (`%artist`, `%title`, `%track`, `%album`, `%year`) |
 | `album_template` | `%artist - %album/%track. %artist - %title` | Album folder & filename template (`/` separates folders; `%track`/`%title` allowed in filename only) |
-| `album_track_interval_ms` | `1200` | Minimum delay between starting consecutive tracks in an album (`0` disables) |
-| `request_interval_ms` | `1000` | Minimum interval between requests to the same host (min `1`) |
-| `site_download_concurrency` | `2` | Max concurrent audio downloads via FlacDownloader domains (min `1`) |
-| `source_download_concurrency` | `2` | Max concurrent direct CDN audio downloads (min `1`) |
+| `request_interval_ms` | `300` | Minimum interval between FlacDownloader site API requests for rate-limit protection (`0` disables) |
+| `download_concurrency` | `2` | Maximum concurrent track downloads (min `1`) |
 
 ## Development
 

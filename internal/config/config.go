@@ -56,21 +56,19 @@ type Config struct {
 	PreferPolicy                   string `yaml:"prefer_policy"`
 	TrackTemplate                  string `yaml:"track_template"`
 	AlbumTemplate                  string `yaml:"album_template"`
-	AlbumTrackIntervalMS           int    `yaml:"album_track_interval_ms"`
 	RequestIntervalMS              int    `yaml:"request_interval_ms"`
-	SiteDownloadConcurrency        int    `yaml:"site_download_concurrency"`
-	SourceDownloadConcurrency      int    `yaml:"source_download_concurrency"`
+	DownloadConcurrency            int    `yaml:"download_concurrency"`
 	CFBypassForScrapingServer      string `yaml:"cf_bypass_for_scraping_server"`
 	CFBypassForScrapingServerToken string `yaml:"cf_bypass_for_scraping_server_token"`
 }
 
 func Defaults() Config {
 	return Config{
-		OutputDir: "~/Music",
-		TrackTemplate: DefaultTrackTemplate,
-		AlbumTemplate: DefaultAlbumTemplate,
-		AlbumTrackIntervalMS: 1200, RequestIntervalMS: 1000,
-		SiteDownloadConcurrency: 2, SourceDownloadConcurrency: 2,
+		OutputDir:           "~/Music",
+		TrackTemplate:       DefaultTrackTemplate,
+		AlbumTemplate:       DefaultAlbumTemplate,
+		RequestIntervalMS:   300,
+		DownloadConcurrency: 2,
 	}
 }
 
@@ -171,14 +169,10 @@ func (c Config) Validate() error {
 	switch {
 	case strings.TrimSpace(c.OutputDir) == "":
 		return i18n.Error("output_dir cannot be empty", "下载目录不能为空")
-	case c.AlbumTrackIntervalMS < 0 || c.AlbumTrackIntervalMS > int(24*time.Hour/time.Millisecond):
-		return i18n.Error("album_track_interval_ms must be between 0 and 86400000", "album_track_interval_ms 必须在 0 到 86400000 之间")
-	case c.RequestIntervalMS < 1 || c.RequestIntervalMS > int(24*time.Hour/time.Millisecond):
-		return i18n.Error("request_interval_ms must be between 1 and 86400000", "request_interval_ms 必须在 1 到 86400000 之间")
-	case c.SiteDownloadConcurrency < 1:
-		return i18n.Error("site_download_concurrency must be at least 1", "site_download_concurrency 必须大于或等于 1")
-	case c.SourceDownloadConcurrency < 1:
-		return i18n.Error("source_download_concurrency must be at least 1", "source_download_concurrency 必须大于或等于 1")
+	case c.RequestIntervalMS < 0 || c.RequestIntervalMS > int(24*time.Hour/time.Millisecond):
+		return i18n.Error("request_interval_ms must be between 0 and 86400000", "request_interval_ms 必须在 0 到 86400000 之间")
+	case c.DownloadConcurrency < 1:
+		return i18n.Error("download_concurrency must be at least 1", "download_concurrency 必须大于或等于 1")
 	default:
 		return nil
 	}

@@ -30,11 +30,6 @@ const (
 )
 
 const (
-	siteGroup = iota
-	sourceGroup
-)
-
-const (
 	conflictAsk uint8 = iota
 	conflictSkipAll
 	conflictOverwriteAll
@@ -54,7 +49,6 @@ type queueItem struct {
 	name, artist, quality         string
 	source                        site.Source
 	tracks                        []queueTrack
-	nextAt                        time.Time
 	last                          download.Result
 	conflictPolicy                uint8
 	deleting                      bool
@@ -65,7 +59,6 @@ type queueTrack struct {
 	state        jobState
 	issue        string
 	retryAt      time.Time
-	retryGroup   int
 	progress     download.Event
 	conflictPath string
 	reply        chan bool
@@ -205,7 +198,6 @@ type queueTableCache struct {
 
 type downloadRun struct {
 	id     int
-	group  int
 	cancel context.CancelFunc
 	events chan workerEvent
 	grant  string
@@ -377,7 +369,7 @@ func (m *Model) startQueued() tea.Cmd {
 	if m.quitting {
 		return nil
 	}
-	limits := [2]int{m.cfg.SiteDownloadConcurrency, m.cfg.SourceDownloadConcurrency}
+	limit := max(1, m.cfg.DownloadConcurrency)
 	now := time.Now()
 	var wakeAt time.Time
 	wakeBy := func(at time.Time) {
@@ -385,12 +377,8 @@ func (m *Model) startQueued() tea.Cmd {
 			wakeAt = at
 		}
 	}
-	var active [2]int
-	var cooling [2]bool
+	var cooling bool
 	var waitingForGrant bool
-	for _, run := range q.runs {
-		active[run.group]++
-	}
 	for i := range q.items {
 		job := &q.items[i]
 		if job.deleting {
@@ -403,7 +391,7 @@ func (m *Model) startQueued() tea.Cmd {
 				waitingForGrant = true
 			case rateLimited:
 				if track.retryAt.After(now) {
-					cooling[track.retryGroup] = true
+					cooling = true
 					wakeBy(track.retryAt)
 				} else {
 					track.state, track.issue = queued, ""
@@ -414,8 +402,7 @@ func (m *Model) startQueued() tea.Cmd {
 	}
 
 	var commands []tea.Cmd
-	if !waitingForGrant {
-		interval := time.Duration(m.cfg.AlbumTrackIntervalMS) * time.Millisecond
+	if !waitingForGrant && !cooling {
 	jobs:
 		for i := range q.items {
 			job := &q.items[i]
@@ -424,25 +411,15 @@ func (m *Model) startQueued() tea.Cmd {
 			}
 			jk := job.jobKey(i)
 			for j := range job.tracks {
-				// Bound workers still preparing a URL or waiting on a different group.
-				if len(q.runs)-limits[siteGroup] >= limits[sourceGroup] {
+				if len(q.runs) >= limit {
 					break jobs
 				}
 				track := &job.tracks[j]
 				key := trackKey{job: jk, track: j}
-				group := downloadGroup(track.task)
-				if track.state != queued || active[group] >= limits[group] || cooling[group] || q.taskRunning(key) {
+				if track.state != queued || q.taskRunning(key) {
 					continue
 				}
-				if job.nextAt.After(now) {
-					wakeBy(job.nextAt)
-					break
-				}
-				commands = append(commands, m.startTrack(i, key, group))
-				active[group]++
-				if len(job.tracks) > 1 && interval > 0 {
-					job.nextAt = time.Now().Add(interval)
-				}
+				commands = append(commands, m.startTrack(i, key))
 			}
 		}
 	}
@@ -455,14 +432,6 @@ func (m *Model) startQueued() tea.Cmd {
 		}
 	}
 	return tea.Batch(commands...)
-}
-
-// Use the first delivery path until the worker has selected an audio URL.
-func downloadGroup(task download.Task) int {
-	if task.Track.Source == site.Qobuz {
-		return sourceGroup
-	}
-	return siteGroup
 }
 
 func (q *downloadQueue) outputKey(index int) string {
@@ -496,7 +465,7 @@ func (q *downloadQueue) taskRunning(key trackKey) bool {
 	return false
 }
 
-func (m *Model) startTrack(jobIndex int, key trackKey, group int) tea.Cmd {
+func (m *Model) startTrack(jobIndex int, key trackKey) tea.Cmd {
 	q := &m.queue
 	job := &q.items[jobIndex]
 	track := &job.tracks[key.track]
@@ -511,7 +480,7 @@ func (m *Model) startTrack(jobIndex int, key trackKey, group int) tea.Cmd {
 	if q.runs == nil {
 		q.runs = make(map[trackKey]downloadRun)
 	}
-	q.runs[key] = downloadRun{id: id, group: group, cancel: cancel, events: events, grant: m.cfg.FDSP}
+	q.runs[key] = downloadRun{id: id, cancel: cancel, events: events, grant: m.cfg.FDSP}
 	if q.sampledAt.IsZero() {
 		q.sampledAt = time.Now()
 	}
@@ -565,22 +534,8 @@ func (m *Model) handleWorker(msg workerEvent) tea.Cmd {
 			if progress.Remaining != nil && (grantSaved || run.grant == m.cfg.FDSP) {
 				m.remain = progress.Remaining
 			}
-			groupChanged := false
-			if host := progress.MediaHost; host != "" {
-				group := sourceGroup
-				if site.IsSiteHost(host) {
-					group = siteGroup
-				}
-				if run.group != group {
-					run.group = group
-					q.runs[msg.key] = run
-					groupChanged = true
-				}
-			}
 			if grantSaved {
 				dispatch = m.resumeWithGrant()
-			} else if groupChanged {
-				dispatch = m.startQueued()
 			}
 		}
 		return tea.Batch(nextEvent(run.events), saveCmd, dispatch)
@@ -635,15 +590,6 @@ func (m *Model) handleWorker(msg workerEvent) tea.Cmd {
 		case errors.As(msg.err, &response) && response.Status == http.StatusTooManyRequests && !response.RetryAt.IsZero():
 			if response.RetryAt.After(time.Now()) {
 				track.state, track.issue, track.retryAt = rateLimited, msg.err.Error(), response.RetryAt
-				retryGroup := run.group
-				if response.Host != "" {
-					if site.IsSiteHost(response.Host) {
-						retryGroup = siteGroup
-					} else {
-						retryGroup = sourceGroup
-					}
-				}
-				track.retryGroup = retryGroup
 			} else {
 				track.state = queued
 			}
@@ -744,7 +690,6 @@ func (m *Model) retryJob(index int) tea.Cmd {
 			track.state, track.issue = queued, ""
 		}
 	}
-	job.nextAt = time.Time{}
 	job.conflictPolicy = conflictAsk
 	m.queue.rev++
 	return tea.Batch(m.startQueued(), m.persistState())
@@ -769,7 +714,6 @@ func (m *Model) retryAllJobs() tea.Cmd {
 			}
 		}
 		if changed {
-			job.nextAt = time.Time{}
 			job.conflictPolicy = conflictAsk
 			retried++
 		}

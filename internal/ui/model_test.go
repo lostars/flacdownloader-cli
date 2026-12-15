@@ -28,7 +28,7 @@ func testModel(t *testing.T, c config.Config) *Model {
 	root := t.TempDir()
 	paths := config.Paths{Config: filepath.Join(root, "config.yaml"), State: filepath.Join(root, "state")}
 	c.OutputDir = filepath.Join(root, "out")
-	return New(t.Context(), site.NewWithDownloadLimits(nil, 0, c.SiteDownloadConcurrency, c.SourceDownloadConcurrency), c, paths)
+	return New(t.Context(), site.NewWithDownloadLimit(nil, 0, c.DownloadConcurrency), c, paths)
 }
 
 func key(code rune) tea.KeyPressMsg {
@@ -66,7 +66,7 @@ func TestCredentialFailurePausesJobInQueueWithoutTakingFocus(t *testing.T) {
 	task := download.Task{Track: site.Track{Source: site.Qobuz, ID: "1", Title: "曲目"}}
 	m.queue.items = []queueItem{{title: "曲目", output: m.cfg.OutputDir, tracks: []queueTrack{{task: task, state: downloading}}}}
 	m.queue.runID = 1
-	m.queue.runs = map[trackKey]downloadRun{{job: 0}: {id: 1, group: 1, grant: m.cfg.FDSP}}
+	m.queue.runs = map[trackKey]downloadRun{{job: 0}: {id: 1, grant: m.cfg.FDSP}}
 	m.handleWorker(workerEvent{id: 1, err: site.ErrCredential})
 	if m.displayPage() != query || m.queue.items[0].state() != needsGrant || !m.grantRejected {
 		t.Fatal("credential failure should pause the job in the queue and keep focus")
@@ -340,7 +340,7 @@ func TestEnglishLocaleUI(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.OutputDir = "./downloads"
 	paths := config.Paths{Config: filepath.Join(root, "config.yaml"), State: filepath.Join(root, "state")}
-	m := New(t.Context(), site.NewWithDownloadLimits(nil, 0, cfg.SiteDownloadConcurrency, cfg.SourceDownloadConcurrency), cfg, paths)
+	m := New(t.Context(), site.NewWithDownloadLimit(nil, 0, cfg.DownloadConcurrency), cfg, paths)
 
 	home := ansi.Strip(m.View().Content)
 	if strings.Contains(home, "fd_sp") {
@@ -361,7 +361,7 @@ func TestEnglishLocaleUI(t *testing.T) {
 
 	m.Update(key(tea.KeyTab))
 	queueView := ansi.Strip(m.View().Content)
-	for _, want := range []string{"Download Queue · Site 0/2 · Source 0/2", "No download jobs"} {
+	for _, want := range []string{"Download Queue · Active 0/2", "No download jobs"} {
 		if !strings.Contains(queueView, want) {
 			t.Errorf("English queue view missing %q:\n%s", want, queueView)
 		}
@@ -813,17 +813,15 @@ func TestTopChartsRegionAndSourceSwitching(t *testing.T) {
 
 func TestQualityModalOverlayAndQuickSelect(t *testing.T) {
 	cfg := config.Defaults()
-	cfg.SiteDownloadConcurrency = 1
-	cfg.SourceDownloadConcurrency = 1
+	cfg.DownloadConcurrency = 1
 	m := testModel(t, cfg)
-	// Keep both download slot groups occupied so quick-select enqueues cleanly without spawning a background transfer.
+	// Keep download slot occupied so quick-select enqueues cleanly without spawning a background transfer.
 	m.queue = downloadQueue{
 		runs: map[trackKey]downloadRun{
-			{job: 0, track: 0}: {id: 1, group: siteGroup, cancel: func() {}},
-			{job: 0, track: 1}: {id: 2, group: sourceGroup, cancel: func() {}},
+			{job: 0, track: 0}: {id: 1, cancel: func() {}},
 		},
-		runID: 2,
-		items: []queueItem{{title: "busy", tracks: []queueTrack{{state: downloading}, {state: downloading}}}},
+		runID: 1,
+		items: []queueItem{{title: "busy", tracks: []queueTrack{{state: downloading}}}},
 	}
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 28})
 	m.page = tracks
@@ -1112,13 +1110,11 @@ func TestStartupCheckBypassAndFDSP(t *testing.T) {
 func TestPreferPolicyHeaderAndQuickDownload(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.PreferPolicy = "mp3_320"
-	cfg.SiteDownloadConcurrency = 1
-	cfg.SourceDownloadConcurrency = 1
+	cfg.DownloadConcurrency = 1
 	m := testModel(t, cfg)
-	// Occupy download slots so enqueue does not spawn background file workers into TempDir.
+	// Occupy download slot so enqueue does not spawn background file workers into TempDir.
 	m.queue.runs = map[trackKey]downloadRun{
-		{job: 99, track: 0}: {id: 1, group: siteGroup, events: make(chan workerEvent)},
-		{job: 99, track: 1}: {id: 2, group: sourceGroup, events: make(chan workerEvent)},
+		{job: 99, track: 0}: {id: 1, events: make(chan workerEvent)},
 	}
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 28})
 
@@ -1203,12 +1199,10 @@ func TestConflictApplyAllScopedToCurrentJob(t *testing.T) {
 
 func TestQueueRetryAllShortcut(t *testing.T) {
 	cfg := config.Defaults()
-	cfg.SiteDownloadConcurrency = 1
-	cfg.SourceDownloadConcurrency = 1
+	cfg.DownloadConcurrency = 1
 	m := testModel(t, cfg)
 	m.queue.runs = map[trackKey]downloadRun{
-		{job: 99, track: 0}: {id: 1, group: siteGroup, events: make(chan workerEvent)},
-		{job: 99, track: 1}: {id: 2, group: sourceGroup, events: make(chan workerEvent)},
+		{job: 99, track: 0}: {id: 1, events: make(chan workerEvent)},
 	}
 	m.queue.open = true
 	m.queue.items = []queueItem{
@@ -1259,13 +1253,11 @@ func TestAlbumSearchQuickDownloadAndNarrowConflictModal(t *testing.T) {
 		})}, 0)
 		cfg := config.Defaults()
 		cfg.PreferPolicy = "flac_high"
-		cfg.SiteDownloadConcurrency = 1
-		cfg.SourceDownloadConcurrency = 1
+		cfg.DownloadConcurrency = 1
 		m := testModel(t, cfg)
 		m.client = client
 		m.queue.runs = map[trackKey]downloadRun{
-			{job: 99, track: 0}: {id: 1, group: siteGroup, events: make(chan workerEvent)},
-			{job: 99, track: 1}: {id: 2, group: sourceGroup, events: make(chan workerEvent)},
+			{job: 99, track: 0}: {id: 1, events: make(chan workerEvent)},
 		}
 		m.page = albums
 		m.source = site.Qobuz
@@ -1317,13 +1309,11 @@ func TestAlbumSearchQuickDownloadAndNarrowConflictModal(t *testing.T) {
 
 func TestQueueColumnsReverseOrderMarqueeAndPersistence(t *testing.T) {
 	cfg := config.Defaults()
-	cfg.SiteDownloadConcurrency = 1
-	cfg.SourceDownloadConcurrency = 1
+	cfg.DownloadConcurrency = 1
 	m := testModel(t, cfg)
-	// Occupy slots so enqueue does not spawn real network/file workers.
+	// Occupy slot so enqueue does not spawn real network/file workers.
 	m.queue.runs = map[trackKey]downloadRun{
-		{job: 999, track: 0}: {id: 1, group: siteGroup, events: make(chan workerEvent)},
-		{job: 999, track: 1}: {id: 2, group: sourceGroup, events: make(chan workerEvent)},
+		{job: 999, track: 0}: {id: 1, events: make(chan workerEvent)},
 	}
 	t1 := download.Task{
 		Track:  site.Track{ID: "1", Source: site.Qobuz, Title: "First Track", Artist: "Artist A"},

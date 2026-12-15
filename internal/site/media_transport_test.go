@@ -10,10 +10,10 @@ import (
 	"time"
 )
 
-func TestMediaDownloadLimitsAreIndependent(t *testing.T) {
-	client := NewWithDownloadLimits(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+func TestMediaDownloadLimitEnforcedAcrossHosts(t *testing.T) {
+	client := NewWithDownloadLimit(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("audio"))}, nil
-	})}, 0, 2, 2)
+	})}, 0, 2)
 
 	open := func(location string) *http.Response {
 		t.Helper()
@@ -35,14 +35,12 @@ func TestMediaDownloadLimitsAreIndependent(t *testing.T) {
 			_ = resp.Body.Close()
 		}
 		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("request did not wait for its group's slot: %v", err)
+			t.Fatalf("request did not wait for a download slot: %v", err)
 		}
 	}
 
 	siteBody := open("https://dl.flacdownloader.com/cdn")
-	open("https://files.flacdownloader.com/queue")
 	sourceBody := open("https://media.example.com/track")
-	open("https://audio.example.net/track")
 	expectWaiting("https://flacdownloader.com/third")
 	expectWaiting("https://other.example.com/third")
 
@@ -50,15 +48,15 @@ func TestMediaDownloadLimitsAreIndependent(t *testing.T) {
 		t.Fatalf("cover occupied an audio slot: %q, %v", data, err)
 	}
 	_ = siteBody.Body.Close()
-	open("https://dl.flacdownloader.com/replacement")
-	expectWaiting("https://other.example.com/still-waiting")
-	_ = sourceBody.Body.Close()
 	open("https://other.example.com/replacement")
+	expectWaiting("https://dl.flacdownloader.com/still-waiting")
+	_ = sourceBody.Body.Close()
+	open("https://dl.flacdownloader.com/replacement")
 }
 
-func TestMediaRedirectAcquiresDestinationGroup(t *testing.T) {
+func TestMediaRedirectReacquiresSlot(t *testing.T) {
 	redirect := make(chan struct{}, 1)
-	client := NewWithDownloadLimits(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	client := NewWithDownloadLimit(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path == "/redirect" {
 			redirect <- struct{}{}
 			return &http.Response{
@@ -67,7 +65,7 @@ func TestMediaRedirectAcquiresDestinationGroup(t *testing.T) {
 			}, nil
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("audio"))}, nil
-	})}, 0, 1, 1)
+	})}, 0, 2)
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
@@ -76,56 +74,31 @@ func TestMediaRedirectAcquiresDestinationGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = held.Body.Close() }()
-	done := make(chan error, 1)
-	go func() {
-		resp, err := client.Media(ctx, "https://upstream.example.com/redirect", nil)
-		if resp != nil {
-			if resp.Request.URL.Hostname() != "dl.flacdownloader.com" {
-				_ = resp.Body.Close()
-				done <- errors.New("unexpected redirect target")
-				return
-			}
-			_ = resp.Body.Close()
-		}
-		done <- err
-	}()
-	select {
-	case <-redirect:
-	case <-ctx.Done():
-		t.Fatal("redirect was not attempted")
-	}
-
-	// The upstream slot must be reusable while the redirected request waits on the site slot.
-	extra, err := client.Media(ctx, "https://other.example.com/audio", nil)
+	resp, err := client.Media(ctx, "https://upstream.example.com/redirect", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = extra.Body.Close() }()
-	select {
-	case err := <-done:
-		t.Fatalf("redirect completed before a site slot was free: %v", err)
-	default:
+	if resp.Request.URL.Hostname() != "dl.flacdownloader.com" {
+		_ = resp.Body.Close()
+		t.Fatalf("unexpected redirect target: %s", resp.Request.URL)
 	}
-	_ = held.Body.Close()
+	_ = resp.Body.Close()
 	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-ctx.Done():
-		t.Fatal("redirect did not continue when the site slot was released")
+	case <-redirect:
+	default:
+		t.Fatal("redirect was not attempted")
 	}
 }
 
 func TestMediaTransportErrorReleasesSlot(t *testing.T) {
 	calls := 0
-	client := NewWithDownloadLimits(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	client := NewWithDownloadLimit(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		calls++
 		if calls == 1 {
 			return nil, errors.New("network disconnected")
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("audio"))}, nil
-	})}, 0, 1, 1)
+	})}, 0, 1)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	if _, err := client.Media(ctx, "https://media.example.com/broken", nil); err == nil {
@@ -141,9 +114,9 @@ func TestMediaTransportErrorReleasesSlot(t *testing.T) {
 func TestMediaCooldownDoesNotBlockOtherHostSlots(t *testing.T) {
 	waitStarted := make(chan struct{}, 1)
 	unblockWait := make(chan struct{})
-	client := NewWithDownloadLimits(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	client := NewWithDownloadLimit(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok"))}, nil
-	})}, 0, 1, 1)
+	})}, 0, 1)
 	client.wait = func(ctx context.Context, d time.Duration) error {
 		select {
 		case waitStarted <- struct{}{}:
@@ -188,9 +161,9 @@ func TestMediaCooldownDoesNotBlockOtherHostSlots(t *testing.T) {
 }
 
 func TestZeroDownloadLimitsDoNotDeadlock(t *testing.T) {
-	client := NewWithDownloadLimits(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	client := NewWithDownloadLimit(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok"))}, nil
-	})}, 0, 0, 0)
+	})}, 0, 0)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	resp, err := client.Media(ctx, "https://media.example.com/ok", nil)
@@ -198,4 +171,68 @@ func TestZeroDownloadLimitsDoNotDeadlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = resp.Body.Close()
+}
+
+func TestRequestIntervalOnlyPacesSiteAPIs(t *testing.T) {
+	now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	var waits []time.Duration
+	client := NewWithDownloadLimit(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/api/maintenance" {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"enabled":false}`))}, nil
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("audio"))}, nil
+	})}, 300*time.Millisecond, 2)
+	client.now = func() time.Time { return now }
+	client.wait = func(_ context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		now = now.Add(d)
+		return nil
+	}
+
+	// Audio downloads (both dl.flacdownloader.com and third-party CDN) and covers must not wait on request_interval_ms.
+	for _, loc := range []string{
+		"https://dl.flacdownloader.com/track1",
+		"https://dl.flacdownloader.com/track2",
+		"https://cdn.example.com/track3",
+		"https://cdn.example.com/track4",
+	} {
+		resp, err := client.Media(t.Context(), loc, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+	}
+	if _, err := client.Cover(t.Context(), "https://art.example.com/1.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Cover(t.Context(), "https://art.example.com/2.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	if len(waits) != 0 {
+		t.Fatalf("media/cover requests should not be throttled by request_interval_ms, got waits=%v", waits)
+	}
+
+	// FlacDownloader site API requests are paced by request_interval_ms.
+	if _, err := client.Maintenance(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Maintenance(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(waits) != 1 || waits[0] != 300*time.Millisecond {
+		t.Fatalf("expected single 300ms site API pacing wait, got %v", waits)
+	}
+
+	// Setting interval=0 disables site API pacing cleanly.
+	waits = nil
+	client.interval = 0
+	if _, err := client.Maintenance(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Maintenance(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(waits) != 0 {
+		t.Fatalf("interval=0 should not wait, got %v", waits)
+	}
 }
