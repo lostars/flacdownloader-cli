@@ -513,6 +513,12 @@ func (m *Model) handleWorker(msg workerEvent) tea.Cmd {
 	}
 	jobIdx := q.findJobIndex(msg.key.job)
 	if jobIdx < 0 || msg.key.track < 0 || msg.key.track >= len(q.items[jobIdx].tracks) {
+		if msg.reply != nil {
+			msg.reply <- false
+		}
+		if run.cancel != nil {
+			run.cancel()
+		}
 		delete(q.runs, msg.key)
 		return nil
 	}
@@ -604,6 +610,9 @@ func (m *Model) handleWorker(msg workerEvent) tea.Cmd {
 	}
 	if m.quitting {
 		if len(q.runs) == 0 {
+			if extraCmd != nil {
+				return tea.Sequence(extraCmd, tea.Quit)
+			}
 			return tea.Quit
 		}
 		return extraCmd

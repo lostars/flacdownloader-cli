@@ -59,6 +59,33 @@ type tableCache struct {
 	grid    table
 }
 
+func (m *Model) syncCatalogTableCache() {
+	var rowCount int
+	switch m.page {
+	case tracks:
+		rowCount = len(m.tracks)
+	case albums:
+		rowCount = len(m.albums)
+	case albumTracks:
+		rowCount = len(m.album.Tracks)
+	default:
+		return
+	}
+	w := m.layout().leftWidth
+	c := &m.tableCache
+	lang := i18n.Current()
+	if c.valid && c.lang == lang && c.page == m.page && c.width == w && c.rev == m.catalogRev &&
+		c.topMode == m.topMode && c.filter == m.filterQuery && c.rows == rowCount {
+		return
+	}
+	grid := m.buildCatalogTable(w)
+	*c = tableCache{
+		valid: true, lang: lang, page: m.page, width: w,
+		rev: m.catalogRev, topMode: m.topMode, filter: m.filterQuery, rows: rowCount, grid: grid,
+	}
+}
+
+// catalogTable returns the cached table grid if valid, or builds one without mutating m.
 func (m *Model) catalogTable() table {
 	var rowCount int
 	switch m.page {
@@ -78,12 +105,7 @@ func (m *Model) catalogTable() table {
 		c.topMode == m.topMode && c.filter == m.filterQuery && c.rows == rowCount {
 		return c.grid
 	}
-	grid := m.buildCatalogTable(w)
-	*c = tableCache{
-		valid: true, lang: lang, page: m.page, width: w,
-		rev: m.catalogRev, topMode: m.topMode, filter: m.filterQuery, rows: rowCount, grid: grid,
-	}
-	return grid
+	return m.buildCatalogTable(w)
 }
 
 func (m *Model) buildCatalogTable(width int) table {
@@ -110,8 +132,14 @@ func (m *Model) buildCatalogTable(width int) table {
 				idx = indices[pos]
 			}
 			t := m.tracks[idx]
-			row := []string{t.Title, t.Artist, trackQuality(t)}
-			rowTones := []cellTone{toneDefault, toneDefault, toneDefault}
+			qLabel := trackQuality(t)
+			titleTone, artistTone, qTone := toneDefault, toneDefault, toneDefault
+			if !t.Available() {
+				qLabel = i18n.T("Unavailable", "地区不可用")
+				titleTone, artistTone, qTone = toneMuted, toneMuted, toneWarn
+			}
+			row := []string{t.Title, t.Artist, qLabel}
+			rowTones := []cellTone{titleTone, artistTone, qTone}
 			if m.topMode {
 				row = append(row, t.Source.String())
 				rowTones = append(rowTones, toneMuted)
@@ -167,12 +195,18 @@ func (m *Model) buildCatalogTable(width int) table {
 			}
 			t := m.album.Tracks[idx]
 			marker, markerTone := "·", toneMuted
-			if m.selected[idx] {
+			titleTone, artistTone, qTone := toneDefault, toneDefault, toneDefault
+			qLabel := trackQuality(t)
+			if !t.Available() {
+				marker, markerTone = "×", toneMuted
+				titleTone, artistTone, qTone = toneMuted, toneMuted, toneWarn
+				qLabel = i18n.T("Unavailable", "地区不可用")
+			} else if m.selected[idx] {
 				marker, markerTone = "✓", toneOK
 			}
 			rows = append(rows, []string{marker, fmt.Sprintf("%d-%02d", max(1, t.DiscNumber), t.TrackNumber),
-				t.Title, t.Artist, trackQuality(t)})
-			tones = append(tones, []cellTone{markerTone, toneMuted, toneDefault, toneDefault, toneDefault})
+				t.Title, t.Artist, qLabel})
+			tones = append(tones, []cellTone{markerTone, toneMuted, titleTone, artistTone, qTone})
 		}
 		return newTable(width, columns, rows, tones)
 	default:

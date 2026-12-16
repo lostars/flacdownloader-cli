@@ -221,12 +221,40 @@ func matchesFilter(q string, fields ...string) bool {
 	return false
 }
 
-func (m *Model) visibleIndices(p page) []int {
-	q := m.filterQuery
-	if q == "" {
-		return nil
+type filterCache struct {
+	valid   bool
+	page    page
+	query   string
+	rev     int
+	count   int
+	lang    i18n.Lang
+	indices []int
+}
+
+func (m *Model) pageRev(p page) int {
+	if p == queuePage {
+		return m.queue.rev
 	}
-	var out []int
+	return m.catalogRev
+}
+
+func (m *Model) rawCount(p page) int {
+	switch p {
+	case tracks:
+		return len(m.tracks)
+	case albums:
+		return len(m.albums)
+	case albumTracks:
+		return len(m.album.Tracks)
+	case queuePage:
+		return len(m.queue.items)
+	default:
+		return 0
+	}
+}
+
+func (m *Model) computeVisibleIndices(p page, q string) []int {
+	out := make([]int, 0)
 	switch p {
 	case tracks:
 		for i, t := range m.tracks {
@@ -256,22 +284,48 @@ func (m *Model) visibleIndices(p page) []int {
 	return out
 }
 
+func (m *Model) syncFilterCache() {
+	q := m.filterQuery
+	if q == "" {
+		m.filterCache = filterCache{}
+		return
+	}
+	p := m.displayPage()
+	rev := m.pageRev(p)
+	count := m.rawCount(p)
+	lang := i18n.Current()
+	c := &m.filterCache
+	if c.valid && c.page == p && c.query == q && c.rev == rev && c.count == count && c.lang == lang {
+		return
+	}
+	*c = filterCache{
+		valid:   true,
+		page:    p,
+		query:   q,
+		rev:     rev,
+		count:   count,
+		lang:    lang,
+		indices: m.computeVisibleIndices(p, q),
+	}
+}
+
+func (m *Model) visibleIndices(p page) []int {
+	q := m.filterQuery
+	if q == "" {
+		return nil
+	}
+	c := &m.filterCache
+	if c.valid && c.page == p && c.query == q && c.rev == m.pageRev(p) && c.count == m.rawCount(p) && c.lang == i18n.Current() {
+		return c.indices
+	}
+	return m.computeVisibleIndices(p, q)
+}
+
 func (m *Model) visibleCount(p page) int {
 	if indices := m.visibleIndices(p); indices != nil {
 		return len(indices)
 	}
-	switch p {
-	case tracks:
-		return len(m.tracks)
-	case albums:
-		return len(m.albums)
-	case albumTracks:
-		return len(m.album.Tracks)
-	case queuePage:
-		return len(m.queue.items)
-	default:
-		return 0
-	}
+	return m.rawCount(p)
 }
 
 func (m *Model) realIndex(p page, visIdx int) int {
@@ -313,13 +367,27 @@ func (m *Model) applyVisualRange() {
 		}
 	}
 	lo, hi := min(m.visualAnchor, m.cursor), max(m.visualAnchor, m.cursor)
+	indices := m.visibleIndices(albumTracks)
+	total := len(m.album.Tracks)
 	for pos := lo; pos <= hi; pos++ {
-		if real := m.realIndex(albumTracks, pos); real >= 0 {
-			if m.visualValue {
-				next[real] = true
-			} else {
-				delete(next, real)
+		if pos < 0 {
+			continue
+		}
+		real := pos
+		if indices != nil {
+			if pos >= len(indices) {
+				continue
 			}
+			real = indices[pos]
+		} else if pos >= total {
+			continue
+		}
+		if m.visualValue {
+			if m.album.Tracks[real].Available() {
+				next[real] = true
+			}
+		} else {
+			delete(next, real)
 		}
 	}
 	m.selected = next
@@ -529,13 +597,13 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 	case "enter":
 		if m.visualMode {
 			m.exitVisual(true)
-			return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", len(m.selected), len(m.album.Tracks)))
+			return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", m.selectedTrackCount(), m.availableTrackCount()))
 		}
 		return m.enter()
 	case "shift+enter", "d":
 		if m.visualMode {
 			m.exitVisual(true)
-			return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", len(m.selected), len(m.album.Tracks)))
+			return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", m.selectedTrackCount(), m.availableTrackCount()))
 		}
 		return m.quickDownload(k == "shift+enter")
 	case "/":
@@ -577,6 +645,12 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 				return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", len(m.selected), len(m.album.Tracks)))
 			}
 			if real := m.realIndex(albumTracks, m.cursor); real >= 0 {
+				if !m.album.Tracks[real].Available() {
+					if m.cursor+1 < count {
+						m.cursor++
+					}
+					return m.showToast(i18n.T("This track is unavailable in the current region", "此曲在当前地区不可用"))
+				}
 				if m.selected[real] {
 					delete(m.selected, real)
 				} else {
@@ -593,7 +667,7 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 		if m.page == albumTracks {
 			if m.visualMode {
 				m.exitVisual(true)
-				return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", len(m.selected), len(m.album.Tracks)))
+				return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", m.selectedTrackCount(), m.availableTrackCount()))
 			}
 			if real := m.realIndex(albumTracks, m.cursor); real >= 0 {
 				base := make(map[int]bool, len(m.selected))
@@ -616,21 +690,32 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 			if vis != nil {
 				total = len(vis)
 			}
-			allSelected := total > 0
+			availVisible := 0
+			allSelected := true
 			for pos := range total {
 				idx := pos
 				if vis != nil {
 					idx = vis[pos]
 				}
+				if !m.album.Tracks[idx].Available() {
+					continue
+				}
+				availVisible++
 				if !m.selected[idx] {
 					allSelected = false
-					break
 				}
+			}
+			if availVisible == 0 {
+				return m.showToast(i18n.T("No available tracks to select", "当前没有可选的可用曲目"))
 			}
 			for pos := range total {
 				idx := pos
 				if vis != nil {
 					idx = vis[pos]
+				}
+				if !m.album.Tracks[idx].Available() {
+					delete(m.selected, idx)
+					continue
 				}
 				if allSelected {
 					delete(m.selected, idx)
@@ -643,7 +728,7 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 			if allSelected {
 				return m.showToast(i18n.T("Cleared selection", "已取消全选"))
 			}
-			return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", len(m.selected), len(m.album.Tracks)))
+			return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", m.selectedTrackCount(), m.availableTrackCount()))
 		}
 	case "u":
 		if m.page == albumTracks && !m.visualMode {
@@ -721,9 +806,14 @@ func (m *Model) quickDownload(fallbackEnter bool) tea.Cmd {
 }
 
 func (m *Model) selectAlbumTracks(autoPrefer bool) tea.Cmd {
+	if m.availableTrackCount() == 0 {
+		m.candidates = nil
+		m.status = i18n.T("All tracks in this album are unavailable in the current region", "该专辑所有曲目在当前地区均不可用")
+		return nil
+	}
 	candidates := make([]site.Track, 0, len(m.selected))
 	for i, t := range m.album.Tracks {
-		if m.selected[i] {
+		if m.selected[i] && t.Available() {
 			candidates = append(candidates, t)
 		}
 	}

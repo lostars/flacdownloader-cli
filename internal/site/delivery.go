@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -71,6 +70,7 @@ type Job struct {
 	Quality    ID        `json:"quality"`
 	Error      string    `json:"error"`
 	ErrorType  string    `json:"error_type"`
+	Message    string    `json:"message"`
 	Metadata   Metadata  `json:"m"`
 	Progress   tagNumber `json:"progress"`
 	Mirror     *struct {
@@ -113,7 +113,7 @@ func assetParams(t Track, f Format, album bool) map[string]any {
 func protectedError(err error) error {
 	var h *HTTPError
 	if errors.As(err, &h) && h.Status == http.StatusUnauthorized && !h.Challenged && !errors.Is(err, ErrCredential) {
-		return fmt.Errorf("%w（%w）", ErrCredential, err)
+		return i18n.Errorf("%w (%w)", "%w（%w）", ErrCredential, err)
 	}
 	return err
 }
@@ -176,7 +176,7 @@ func (c *Client) Queue(ctx context.Context, permit Permit, track Track, format F
 		if errors.Is(err, ErrCredential) || (errors.As(err, &h) && (h.Challenged || h.Status >= 400 && h.Status < 500)) {
 			return "", err
 		}
-		return "", i18n.Errorf("%w; the site may have received the job", "%w，站点可能已收到任务", ErrUncertain)
+		return "", i18n.Errorf("%w (%w); the site may have received the job", "%w（%w），站点可能已收到任务", ErrUncertain, err)
 	}
 	if out.JobID != "" {
 		return out.JobID, nil
@@ -291,6 +291,7 @@ func (c *Client) PreviewCover(ctx context.Context, location string) ([]byte, err
 func readValidCoverBody(resp *http.Response) ([]byte, error) {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16384))
 		return nil, &HTTPError{Status: resp.StatusCode, Endpoint: "/cover"}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCover+1))

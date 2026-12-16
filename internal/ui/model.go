@@ -43,15 +43,15 @@ type Model struct {
 	paths  config.Paths
 	debug  bool
 
-	page            page
-	detailBack      page
-	formatOpen      bool
-	formatFromAlbum bool
-	formatCursor    int
-	formatScrollOff int
-	source          site.Source
-	albumMode       bool
-	topMode         bool
+	page                  page
+	detailBack            page
+	formatOpen            bool
+	formatFromAlbum       bool
+	formatCursor          int
+	formatScrollOff       int
+	source                site.Source
+	albumMode             bool
+	topMode               bool
 	cursor, width, height int
 	scrollOff             int
 	theme                 theme
@@ -75,6 +75,7 @@ type Model struct {
 	filterActive          bool
 	filterInput           textInput
 	filterQuery           string
+	filterCache           filterCache
 	visualMode            bool
 	visualAnchor          int
 	visualValue           bool
@@ -83,6 +84,8 @@ type Model struct {
 	catalogRev            int
 	tableCache            tableCache
 	bodyCache             []string
+	bodyCacheKey          bodyCacheKey
+	shortOutputDir        string
 
 	grantExpiry      time.Time
 	grantRejected    bool
@@ -99,22 +102,22 @@ type Model struct {
 	spinnerFrame   int
 	spinnerPending bool
 	cancel         context.CancelFunc
-	queryText     string
-	offset        int
-	more          bool
-	resultPageIdx int
-	trackPages    []resultPage[site.Track]
-	albumPages    []resultPage[site.Album]
-	topCharts     site.TopCharts
-	topTabs       []site.TopChartTab
-	topTabIdx     int
-	tracks        []site.Track
-	albums        []site.Album
-	album         site.Album
-	albumFormats  []site.Format
-	selected      map[int]bool
-	candidates    []site.Track
-	formats       []site.Format
+	queryText      string
+	offset         int
+	more           bool
+	resultPageIdx  int
+	trackPages     []resultPage[site.Track]
+	albumPages     []resultPage[site.Album]
+	topCharts      site.TopCharts
+	topTabs        []site.TopChartTab
+	topTabIdx      int
+	tracks         []site.Track
+	albums         []site.Album
+	album          site.Album
+	albumFormats   []site.Format
+	selected       map[int]bool
+	candidates     []site.Track
+	formats        []site.Format
 
 	covers   *download.CoverCache
 	cover    coverPreview
@@ -140,10 +143,11 @@ func New(ctx context.Context, client *site.Client, cfg config.Config, paths conf
 		ctx: ctx, client: client, cfg: cfg, paths: paths,
 		page: query, source: site.Qobuz, queryReturnPage: query,
 		width: 80, height: 24, theme: defaultTheme(), statusNow: now, grantExpiry: expiry,
-		searchHistory: history,
-		covers:        download.NewCoverCache(0, 0),
-		cover:         coverPreview{cache: newPreviewArtCache(64)},
-		queue:         downloadQueue{items: jobs, nextJobID: maxJobID},
+		shortOutputDir: shortPath(cfg.OutputDir),
+		searchHistory:  history,
+		covers:         download.NewCoverCache(0, 0),
+		cover:          coverPreview{cache: newPreviewArtCache(64)},
+		queue:          downloadQueue{items: jobs, nextJobID: maxJobID},
 	}
 }
 
@@ -201,15 +205,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.spinnerFrame = 0
 		return m, nil
 	case workerEvent:
+		cmd := m.handleWorker(msg)
 		if m.displayPage() == queuePage {
 			m.bodyCache = nil
+			m.syncViewState()
 		}
-		return m, tea.Batch(m.handleWorker(msg), m.statusClock())
+		return m, tea.Batch(cmd, m.statusClock())
 	case queueWake:
+		cmd := m.wakeQueue(msg)
 		if m.displayPage() == queuePage {
 			m.bodyCache = nil
+			m.syncViewState()
 		}
-		return m, tea.Batch(m.wakeQueue(msg), m.statusClock())
+		return m, tea.Batch(cmd, m.statusClock())
 	case configSaved:
 		m.savePending = false
 		if msg.err != nil {
@@ -286,12 +294,41 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmd = tea.Batch(m.syncCoverRender(), m.prefetchNeighborCovers())
 			}
 		}
+	case coverRendered:
+		switch msg.mode {
+		case coverKitty:
+			if m.cover.pendingEncodeURL == msg.url {
+				m.cover.pendingEncodeURL = ""
+			}
+			if m.activeCoverURL() == msg.url && m.cover.url == msg.url && m.cover.img != nil {
+				if msg.err != nil {
+					m.cover.errURL, m.cover.err = msg.url, msg.err.Error()
+				} else {
+					m.cover.pngData = msg.pngData
+					if m.cover.cache != nil {
+						m.cover.cache.put(msg.url, previewArt{img: m.cover.img, pngData: msg.pngData})
+					}
+					cmd = m.syncCoverRender()
+				}
+			}
+		case coverHalfBlock:
+			if m.cover.pendingHalfURL == msg.url && m.cover.pendingHalfCols == msg.cols && m.cover.pendingHalfRows == msg.rows {
+				m.cover.pendingHalfURL, m.cover.pendingHalfCols, m.cover.pendingHalfRows = "", 0, 0
+			}
+			if m.activeCoverURL() == msg.url && m.cover.url == msg.url && m.cover.img != nil {
+				m.cover.halfLines = msg.halfLines
+				m.cover.halfCols, m.cover.halfRows = msg.cols, msg.rows
+			}
+		}
 	case coverUploaded:
 		if m.activeCoverURL() == msg.url && m.cover.pendingKittyID == msg.id && m.cover.pendingKittyURL == msg.url && m.cover.img != nil {
 			m.cover.pendingKittyID, m.cover.pendingKittyURL, m.cover.pendingKittyCols, m.cover.pendingKittyRows = 0, "", 0, 0
 			m.cover.kittyID, m.cover.kittyURL, m.cover.kittyCols, m.cover.kittyRows = msg.id, msg.url, msg.cols, msg.rows
 		}
 	case tea.PasteMsg:
+		if m.quitting || m.quitConfirm || m.helpOpen || m.formatOpen {
+			break
+		}
 		prevCover := m.activeCoverURL()
 		if m.filterActive {
 			m.insertInto(&m.filterInput, msg.Content)
@@ -333,6 +370,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = tea.Batch(cmd, m.syncActiveCover(true))
 		}
 	}
+	m.syncViewState()
 	return m, tea.Batch(cmd, m.animateTable(), m.statusClock(), m.spinnerClock())
 }
 

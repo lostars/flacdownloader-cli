@@ -226,33 +226,35 @@ func Detect(r io.ReadSeeker) (string, error) {
 
 // TryWriteFLACInPlace updates FLAC metadata blocks directly at the beginning of f
 // when the existing metadata region (including PADDING blocks) can fit the new tags.
-// It returns (false, nil) if the file must be rewritten via Write.
-func TryWriteFLACInPlace(ctx context.Context, f io.ReadWriteSeeker, m site.Metadata, cover Cover) (bool, error) {
+// It returns (false, false, nil) if the file must be rewritten via Write.
+// If modified is true and err != nil, f has been partially or fully overwritten and
+// must NOT be published as original untouched audio.
+func TryWriteFLACInPlace(ctx context.Context, f io.ReadWriteSeeker, m site.Metadata, cover Cover) (written bool, modified bool, err error) {
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return false, err
+		return false, false, err
 	}
 	r := bufio.NewReader(f)
 	blocks, headerSize, err := readFLACWithSize(r)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	newBlocks, err := flacTags(blocks, fields(m), cover, true)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	needed := 4
 	for _, block := range newBlocks {
 		if len(block.data) >= 1<<24 {
-			return false, i18n.Error("FLAC metadata block exceeds format size limit", "FLAC 标签块超过格式大小限制")
+			return false, false, i18n.Error("FLAC metadata block exceeds format size limit", "FLAC 标签块超过格式大小限制")
 		}
 		needed += 4 + len(block.data)
 	}
 	slack := headerSize - needed
 	if slack < 0 || (slack > 0 && slack < 4) {
-		return false, nil
+		return false, false, nil
 	}
 	for slack >= 4 {
 		pad := min(slack-4, (1<<24)-1)
@@ -265,31 +267,31 @@ func TryWriteFLACInPlace(ctx context.Context, f io.ReadWriteSeeker, m site.Metad
 	var buf bytes.Buffer
 	buf.Grow(headerSize)
 	if err := writeFLAC(&buf, newBlocks); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if buf.Len() != headerSize {
-		return false, nil
+		return false, false, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if _, err := f.Write(buf.Bytes()); err != nil {
-		return false, err
+		return false, true, err
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return false, err
+		return false, true, err
 	}
 	actual, err := readFLAC(bufio.NewReader(f))
 	if err != nil {
-		return false, err
+		return false, true, err
 	}
 	if err := verifyFLACBlocks(actual, newBlocks); err != nil {
-		return false, err
+		return false, true, err
 	}
-	return true, nil
+	return true, true, nil
 }
 
 func verifyFLACBlocks(actual, expected []flacBlock) error {
@@ -358,7 +360,7 @@ func Write(ctx context.Context, src io.ReadSeeker, dst io.ReadWriteSeeker, ext s
 	default:
 		return ErrAudio
 	}
-	if _, err := io.CopyBuffer(bw, contextReader{ctx, r}, make([]byte, copyBufferSize)); err != nil {
+	if _, err := io.Copy(bw, contextReader{ctx, r}); err != nil {
 		return err
 	}
 	if err := bw.Flush(); err != nil {

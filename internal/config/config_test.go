@@ -303,3 +303,41 @@ func TestAppStateRoundTripAndCap(t *testing.T) {
 		t.Fatalf("unexpected history order: %v", loaded.SearchHistory[:3])
 	}
 }
+
+func TestConfigRejectsOversizedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "oversized.yaml")
+	big := "output_dir: ~/Music\n# " + strings.Repeat("x", configLimit) + "\n"
+	if err := os.WriteFile(path, []byte(big), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("Load should reject config larger than 1 MiB")
+	}
+	if err := Save(path, Defaults()); err == nil {
+		t.Fatal("Save should reject overwriting config larger than 1 MiB")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) != len(big) {
+		t.Fatalf("oversized config was unexpectedly modified: len=%d err=%v", len(data), err)
+	}
+}
+
+func TestEnsureDefaultExclusiveDoesNotOverwrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "config.yaml")
+	created, err := EnsureDefault(path)
+	if err != nil || !created {
+		t.Fatalf("first EnsureDefault = (%v, %v), want (true, nil)", created, err)
+	}
+	custom := "output_dir: ./custom\n"
+	if err := os.WriteFile(path, []byte(custom), 0600); err != nil {
+		t.Fatal(err)
+	}
+	created, err = EnsureDefault(path)
+	if err != nil || created {
+		t.Fatalf("second EnsureDefault = (%v, %v), want (false, nil)", created, err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != custom {
+		t.Fatalf("existing config overwritten: %q, err=%v", got, err)
+	}
+}

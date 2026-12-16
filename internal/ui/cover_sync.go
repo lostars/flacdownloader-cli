@@ -39,6 +39,10 @@ type coverPreview struct {
 	halfLines        []string
 	halfCols         int
 	halfRows         int
+	pendingHalfURL   string
+	pendingHalfCols  int
+	pendingHalfRows  int
+	pendingEncodeURL string
 }
 
 type coverDebounce struct {
@@ -51,6 +55,16 @@ type coverLoaded struct {
 	img     image.Image
 	pngData []byte
 	err     error
+}
+
+type coverRendered struct {
+	url       string
+	mode      coverMode
+	cols      int
+	rows      int
+	pngData   []byte
+	halfLines []string
+	err       error
 }
 
 type coverUploaded struct {
@@ -270,7 +284,11 @@ func (m *Model) neighborCoverURLs() []string {
 	if active != tracks && active != albums {
 		return nil
 	}
-	count := m.visibleCount(active)
+	indices := m.visibleIndices(active)
+	count := m.rawCount(active)
+	if indices != nil {
+		count = len(indices)
+	}
 	if count <= 1 {
 		return nil
 	}
@@ -282,9 +300,9 @@ func (m *Model) neighborCoverURLs() []string {
 		if pos < 0 || pos >= count {
 			continue
 		}
-		real := m.realIndex(active, pos)
-		if real < 0 {
-			continue
+		real := pos
+		if indices != nil {
+			real = indices[pos]
 		}
 		var u string
 		if active == tracks && real < len(m.tracks) {
@@ -360,12 +378,17 @@ func (m *Model) syncCoverRender() tea.Cmd {
 			return nil
 		}
 		if len(m.cover.pngData) == 0 {
-			data, err := encodeKittyPNG(m.cover.img)
-			if err != nil {
-				m.cover.errURL, m.cover.err = target, err.Error()
+			if m.cover.pendingEncodeURL == target {
 				return nil
 			}
-			m.cover.pngData = data
+			m.cover.pendingEncodeURL = target
+			img := m.cover.img
+			u := target
+			c, r := cols, rows
+			return func() tea.Msg {
+				data, err := encodeKittyPNG(img)
+				return coverRendered{url: u, mode: coverKitty, cols: c, rows: r, pngData: data, err: err}
+			}
 		}
 		id := m.cover.nextID
 		if id < 16 {
@@ -396,9 +419,17 @@ func (m *Model) syncCoverRender() tea.Cmd {
 	if len(m.cover.halfLines) == rows && m.cover.halfCols == cols && m.cover.halfRows == rows {
 		return nil
 	}
-	m.cover.halfLines = renderHalfBlock(m.cover.img, cols, rows)
-	m.cover.halfCols, m.cover.halfRows = cols, rows
-	return nil
+	if m.cover.pendingHalfURL == target && m.cover.pendingHalfCols == cols && m.cover.pendingHalfRows == rows {
+		return nil
+	}
+	m.cover.pendingHalfURL, m.cover.pendingHalfCols, m.cover.pendingHalfRows = target, cols, rows
+	img := m.cover.img
+	u := target
+	c, r := cols, rows
+	return func() tea.Msg {
+		lines := renderHalfBlock(img, c, r)
+		return coverRendered{url: u, mode: coverHalfBlock, cols: c, rows: r, halfLines: lines}
+	}
 }
 
 func (m *Model) clearKittyCover() tea.Cmd {

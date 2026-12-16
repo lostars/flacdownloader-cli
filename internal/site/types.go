@@ -120,6 +120,13 @@ type Track struct {
 	Hires        bool    `json:"hires"`
 	Explicit     bool    `json:"explicit"`
 	Lossless     *bool   `json:"lossless"`
+	Streamable   *bool   `json:"streamable,omitempty"`
+}
+
+// Available reports whether the track is streamable/downloadable in the server region.
+// A nil Streamable field defaults to true for sources/responses that omit the flag.
+func (t Track) Available() bool {
+	return t.Streamable == nil || *t.Streamable
 }
 
 type Album struct {
@@ -143,6 +150,17 @@ type Album struct {
 	Lossless     *bool   `json:"lossless,omitempty"`
 	SamplingRate float64 `json:"samplingRate"`
 	Tracks       []Track
+}
+
+// AvailableTracks returns only tracks that are streamable/downloadable in the current region.
+func (a Album) AvailableTracks() []Track {
+	out := make([]Track, 0, len(a.Tracks))
+	for _, t := range a.Tracks {
+		if t.Available() {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 type Format struct {

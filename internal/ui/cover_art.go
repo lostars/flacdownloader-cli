@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -171,61 +172,9 @@ func resizeBox(src image.Image, dstW, dstH int) *image.RGBA {
 		}
 		return dst
 	case *image.RGBA:
-		for y := range dstH {
-			sy0 := sb.Min.Y + (y*sh)/dstH
-			sy1 := min(sb.Max.Y, max(sy0+1, sb.Min.Y+((y+1)*sh)/dstH))
-			for x := range dstW {
-				sx0 := sb.Min.X + (x*sw)/dstW
-				sx1 := min(sb.Max.X, max(sx0+1, sb.Min.X+((x+1)*sw)/dstW))
-				var rSum, gSum, bSum, count uint64
-				for sy := sy0; sy < sy1; sy++ {
-					rowOff := img.PixOffset(sx0, sy)
-					for sx := sx0; sx < sx1; sx++ {
-						rSum += uint64(img.Pix[rowOff])
-						gSum += uint64(img.Pix[rowOff+1])
-						bSum += uint64(img.Pix[rowOff+2])
-						rowOff += 4
-						count++
-					}
-				}
-				if count > 0 {
-					off := dst.PixOffset(x, y)
-					dst.Pix[off] = uint8(rSum / count)
-					dst.Pix[off+1] = uint8(gSum / count)
-					dst.Pix[off+2] = uint8(bSum / count)
-					dst.Pix[off+3] = 255
-				}
-			}
-		}
-		return dst
+		return resizeRGBA4(img.Pix, img.Stride, sb, dstW, dstH)
 	case *image.NRGBA:
-		for y := range dstH {
-			sy0 := sb.Min.Y + (y*sh)/dstH
-			sy1 := min(sb.Max.Y, max(sy0+1, sb.Min.Y+((y+1)*sh)/dstH))
-			for x := range dstW {
-				sx0 := sb.Min.X + (x*sw)/dstW
-				sx1 := min(sb.Max.X, max(sx0+1, sb.Min.X+((x+1)*sw)/dstW))
-				var rSum, gSum, bSum, count uint64
-				for sy := sy0; sy < sy1; sy++ {
-					rowOff := img.PixOffset(sx0, sy)
-					for sx := sx0; sx < sx1; sx++ {
-						rSum += uint64(img.Pix[rowOff])
-						gSum += uint64(img.Pix[rowOff+1])
-						bSum += uint64(img.Pix[rowOff+2])
-						rowOff += 4
-						count++
-					}
-				}
-				if count > 0 {
-					off := dst.PixOffset(x, y)
-					dst.Pix[off] = uint8(rSum / count)
-					dst.Pix[off+1] = uint8(gSum / count)
-					dst.Pix[off+2] = uint8(bSum / count)
-					dst.Pix[off+3] = 255
-				}
-			}
-		}
-		return dst
+		return resizeRGBA4(img.Pix, img.Stride, sb, dstW, dstH)
 	}
 	for y := range dstH {
 		sy0 := sb.Min.Y + (y*sh)/dstH
@@ -255,6 +204,38 @@ func resizeBox(src image.Image, dstW, dstH int) *image.RGBA {
 	return dst
 }
 
+func resizeRGBA4(pix []byte, stride int, sb image.Rectangle, dstW, dstH int) *image.RGBA {
+	sw, sh := sb.Dx(), sb.Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	for y := range dstH {
+		sy0 := sb.Min.Y + (y*sh)/dstH
+		sy1 := min(sb.Max.Y, max(sy0+1, sb.Min.Y+((y+1)*sh)/dstH))
+		for x := range dstW {
+			sx0 := sb.Min.X + (x*sw)/dstW
+			sx1 := min(sb.Max.X, max(sx0+1, sb.Min.X+((x+1)*sw)/dstW))
+			var rSum, gSum, bSum, count uint64
+			for sy := sy0; sy < sy1; sy++ {
+				rowOff := (sy-sb.Min.Y)*stride + (sx0-sb.Min.X)*4
+				for sx := sx0; sx < sx1; sx++ {
+					rSum += uint64(pix[rowOff])
+					gSum += uint64(pix[rowOff+1])
+					bSum += uint64(pix[rowOff+2])
+					rowOff += 4
+					count++
+				}
+			}
+			if count > 0 {
+				off := dst.PixOffset(x, y)
+				dst.Pix[off] = uint8(rSum / count)
+				dst.Pix[off+1] = uint8(gSum / count)
+				dst.Pix[off+2] = uint8(bSum / count)
+				dst.Pix[off+3] = 255
+			}
+		}
+	}
+	return dst
+}
+
 // renderHalfBlock renders img into cols x rows terminal cells using Unicode
 // upper half-blocks (▀) with 24-bit TrueColor foreground/background pairs.
 func renderHalfBlock(img image.Image, cols, rows int) []string {
@@ -263,20 +244,30 @@ func renderHalfBlock(img image.Image, cols, rows int) []string {
 	}
 	scaled := resizeBox(img, cols, rows*2)
 	lines := make([]string, rows)
+	buf := make([]byte, 0, cols*32+len(ansiReset))
 	for row := range rows {
-		var b strings.Builder
-		b.Grow(cols * 28)
+		buf = buf[:0]
 		yTop := row * 2
 		yBot := yTop + 1
 		for col := range cols {
 			tOff := scaled.PixOffset(col, yTop)
 			bOff := scaled.PixOffset(col, yBot)
-			fmt.Fprintf(&b, "\x1b[38;2;%d;%d;%d;48;2;%d;%d;%dm▀",
-				scaled.Pix[tOff], scaled.Pix[tOff+1], scaled.Pix[tOff+2],
-				scaled.Pix[bOff], scaled.Pix[bOff+1], scaled.Pix[bOff+2])
+			buf = append(buf, "\x1b[38;2;"...)
+			buf = strconv.AppendInt(buf, int64(scaled.Pix[tOff]), 10)
+			buf = append(buf, ';')
+			buf = strconv.AppendInt(buf, int64(scaled.Pix[tOff+1]), 10)
+			buf = append(buf, ';')
+			buf = strconv.AppendInt(buf, int64(scaled.Pix[tOff+2]), 10)
+			buf = append(buf, ";48;2;"...)
+			buf = strconv.AppendInt(buf, int64(scaled.Pix[bOff]), 10)
+			buf = append(buf, ';')
+			buf = strconv.AppendInt(buf, int64(scaled.Pix[bOff+1]), 10)
+			buf = append(buf, ';')
+			buf = strconv.AppendInt(buf, int64(scaled.Pix[bOff+2]), 10)
+			buf = append(buf, "m▀"...)
 		}
-		b.WriteString(ansiReset)
-		lines[row] = b.String()
+		buf = append(buf, ansiReset...)
+		lines[row] = string(buf)
 	}
 	return lines
 }

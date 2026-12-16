@@ -499,6 +499,7 @@ type tidalTrackRaw struct {
 	Copyright       string             `json:"copyright"`
 	ISRC            string             `json:"isrc"`
 	Explicit        bool               `json:"explicit"`
+	AllowStreaming  *bool              `json:"allowStreaming"`
 	StreamStartDate string             `json:"streamStartDate"`
 	AudioQuality    string             `json:"audioQuality"`
 	MediaMetadata   tidalMediaMetadata `json:"mediaMetadata"`
@@ -602,6 +603,7 @@ func (r tidalTrackRaw) track(album Album, albumCopyright string) Track {
 		Hires:       hires,
 		Explicit:    r.Explicit,
 		Lossless:    lossless,
+		Streamable:  r.AllowStreaming,
 	}
 	t.setSource(Tidal)
 	return t
@@ -978,18 +980,25 @@ func (c *Client) Top(ctx context.Context) ([]Track, error) {
 	return charts.ByRegion["global"], nil
 }
 
+var sourceDomains = []struct {
+	source  Source
+	domains []string
+}{
+	{Qobuz, []string{"qobuz.com"}},
+	{Tidal, []string{"tidal.com", "tidal.link"}},
+	{Deezer, []string{"deezer.com", "deezer.page.link", "dzr.page.link"}},
+}
+
 func SourceForURL(raw string) Source {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return ""
 	}
-	host := strings.ToLower(u.Hostname())
-	for source, domains := range map[Source][]string{
-		Qobuz: {"qobuz.com"}, Tidal: {"tidal.com", "tidal.link"}, Deezer: {"deezer.com", "deezer.page.link", "dzr.page.link"},
-	} {
-		for _, domain := range domains {
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	for _, entry := range sourceDomains {
+		for _, domain := range entry.domains {
 			if host == domain || strings.HasSuffix(host, "."+domain) {
-				return source
+				return entry.source
 			}
 		}
 	}
@@ -997,14 +1006,15 @@ func SourceForURL(raw string) Source {
 }
 
 func AlbumID(input string) (ID, error) {
-	if !strings.Contains(input, "://") && input != "" && !strings.ContainsAny(input, "/?# \t") {
+	input = strings.TrimSpace(input)
+	if !strings.Contains(input, "://") && input != "" && !strings.ContainsAny(input, "/?# \t\r\n") {
 		return ID(input), nil
 	}
 	u, err := url.Parse(input)
 	if err == nil && SourceForURL(input) == Qobuz {
 		segments := strings.Split(strings.Trim(u.Path, "/"), "/")
 		for _, part := range segments[:len(segments)-1] {
-			if part == "album" {
+			if strings.EqualFold(part, "album") {
 				return ID(segments[len(segments)-1]), nil
 			}
 		}

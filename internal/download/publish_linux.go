@@ -17,7 +17,7 @@ func publishNew(root *os.Root, stage, target string) error {
 	fd := int(parent.Fd())
 	err = unix.Renameat2(fd, filepath.Base(stage), fd, filepath.Base(target), unix.RENAME_NOREPLACE)
 	if errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EINVAL) {
-		return root.Link(stage, target)
+		return publishNewFallback(root, stage, target)
 	}
 	return err
 }

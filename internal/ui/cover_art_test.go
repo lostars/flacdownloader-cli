@@ -205,7 +205,8 @@ func TestAlbumCoverPreviewKittyAndHalfBlockLifecycle(t *testing.T) {
 		}
 		m.selected = map[int]bool{0: true}
 
-		m.Update(coverLoaded{url: m.album.Cover, img: img})
+		_, renderCmd := m.Update(coverLoaded{url: m.album.Cover, img: img})
+		runCoverRenderCmds(m, renderCmd)
 		wide := m.View().Content
 		if !strings.Contains(wide, "▀") {
 			t.Fatalf("wide Termux album detail missing half-block cover")
@@ -432,7 +433,8 @@ func TestSSHTerminalVersionUpgradesHalfBlockToKitty(t *testing.T) {
 	if m.coverMode() != coverHalfBlock {
 		t.Fatalf("expected coverHalfBlock before XTVERSION, got %v", m.coverMode())
 	}
-	m.Update(coverLoaded{url: m.album.Cover, img: img})
+	_, renderCmd := m.Update(coverLoaded{url: m.album.Cover, img: img})
+	runCoverRenderCmds(m, renderCmd)
 	if !strings.Contains(m.View().Content, "▀") {
 		t.Fatalf("expected half-block cover before XTVERSION reply")
 	}
@@ -443,11 +445,12 @@ func TestSSHTerminalVersionUpgradesHalfBlockToKitty(t *testing.T) {
 		t.Fatalf("WezTerm should not trigger Kitty placeholder mode, got %v", m.coverMode())
 	}
 
-	// Ghostty XTVERSION reply over SSH upgrades immediately to Kitty mode and stages PNG upload.
+	// Ghostty XTVERSION reply over SSH upgrades immediately to Kitty mode, encodes PNG asynchronously, and stages upload.
 	_, cmd := m.Update(tea.TerminalVersionMsg{Name: "ghostty 1.4.0"})
-	if m.coverMode() != coverKitty || m.cover.pendingKittyID < 16 || cmd == nil {
-		t.Fatalf("Ghostty XTVERSION did not upgrade cover to Kitty: mode=%v pendingID=%d cmd=%v",
-			m.coverMode(), m.cover.pendingKittyID, cmd)
+	runCoverRenderCmds(m, cmd)
+	if m.coverMode() != coverKitty || m.cover.pendingKittyID < 16 {
+		t.Fatalf("Ghostty XTVERSION did not upgrade cover to Kitty: mode=%v pendingID=%d",
+			m.coverMode(), m.cover.pendingKittyID)
 	}
 	m.Update(coverUploaded{
 		url:  m.album.Cover,

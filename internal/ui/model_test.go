@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -1527,5 +1528,214 @@ func TestVisualPolishHeaderSpinnerProgressAndIcons(t *testing.T) {
 	narrowQueue := ansi.Strip(m.View().Content)
 	if !strings.Contains(narrowQueue, "█") || !strings.Contains(narrowQueue, "░") || !strings.Contains(narrowQueue, "50%") {
 		t.Fatalf("narrow queue details missing block progress bar:\n%s", narrowQueue)
+	}
+}
+
+func runCoverRenderCmds(m *Model, cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	msg := cmd()
+	switch msg := msg.(type) {
+	case tea.BatchMsg:
+		for _, sub := range msg {
+			runCoverRenderCmds(m, sub)
+		}
+	case coverRendered:
+		_, next := m.Update(msg)
+		runCoverRenderCmds(m, next)
+	default:
+		// Unwrap tea.Sequence's unexported []tea.Cmd slice if present.
+		rv := reflect.ValueOf(msg)
+		if rv.IsValid() && rv.Kind() == reflect.Slice && rv.Type().Elem() == reflect.TypeFor[tea.Cmd]() {
+			for i := range rv.Len() {
+				runCoverRenderCmds(m, rv.Index(i).Interface().(tea.Cmd))
+			}
+		}
+	}
+}
+
+func TestEmptyFilterShowsNoMatchesAndBlocksAccidentalActions(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.PreferPolicy = "flac_cd"
+	m := testModel(t, cfg)
+	m.page = tracks
+	m.tracks = []site.Track{
+		{ID: "1", Source: site.Deezer, Title: "Hello", Artist: "Adele"},
+	}
+	m.catalogRev++
+
+	// Filter with no matching term must return a non-nil empty slice.
+	m.Update(key('/'))
+	m.Update(tea.PasteMsg{Content: "nonexistent"})
+	m.Update(key(tea.KeyEnter))
+	if m.visibleCount(tracks) != 0 {
+		t.Fatalf("visibleCount = %d, want 0", m.visibleCount(tracks))
+	}
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "没有匹配的结果") || strings.Contains(view, "Hello") {
+		t.Fatalf("empty filter should show no-match message and hide unfiltered items:\n%s", view)
+	}
+	// Pressing Enter or d must NOT open format modal or enqueue hidden item.
+	m.Update(key(tea.KeyEnter))
+	m.Update(key('d'))
+	if m.formatOpen || len(m.queue.items) != 0 {
+		t.Fatalf("actions on empty filter operated on hidden items: formatOpen=%v jobs=%d", m.formatOpen, len(m.queue.items))
+	}
+
+	// Same check on queuePage: Backspace/x must NOT delete or cancel hidden jobs.
+	m.clearFilter()
+	m.queue.open = true
+	m.queue.items = []queueItem{{id: 1, name: "Visible Job", tracks: []queueTrack{{state: completed}}}}
+	m.queue.rev++
+	m.Update(key('/'))
+	m.Update(tea.PasteMsg{Content: "zzzz"})
+	m.Update(key(tea.KeyEnter))
+	qView := ansi.Strip(m.View().Content)
+	if !strings.Contains(qView, "没有匹配的任务") || strings.Contains(qView, "Visible Job") {
+		t.Fatalf("empty queue filter should hide unfiltered jobs:\n%s", qView)
+	}
+	m.Update(key(tea.KeyBackspace))
+	if m.queue.actionConfirm != queueActionNone {
+		t.Fatalf("Backspace on empty filtered queue should not open delete confirm: %v", m.queue.actionConfirm)
+	}
+}
+
+func TestCodeReviewSecurityAndLifecycleRegressions(t *testing.T) {
+	t.Run("H1 startupTasks snapshot avoids race with Update mutating cfg.FDSP", func(t *testing.T) {
+		cfg := config.Defaults()
+		cfg.FDSP = grant(time.Now().Add(time.Hour))
+		m := testModel(t, cfg)
+		cmds := m.runStartupTasks()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for _, cmd := range cmds {
+				if cmd != nil {
+					_ = cmd()
+				}
+			}
+		}()
+		m.applyGrant(grant(time.Now().Add(2*time.Hour)), time.Now().Add(2*time.Hour))
+		<-done
+	})
+
+	t.Run("L2 PasteMsg ignored while modal is open and L3 queueHeading handles nil client", func(t *testing.T) {
+		m := testModel(t, config.Defaults())
+		m.client = nil
+		if h := m.queueHeading(40); h == "" {
+			t.Fatal("queueHeading with nil client returned empty string")
+		}
+		m.helpOpen = true
+		m.Update(tea.PasteMsg{Content: "should-ignore"})
+		if string(m.input.value) != "" {
+			t.Fatalf("PasteMsg mutated input while help modal was open: %q", string(m.input.value))
+		}
+	})
+
+	t.Run("M2 out-of-bounds workerEvent cancels worker and replies false; quitting sequences delete cleanup", func(t *testing.T) {
+		m := testModel(t, config.Defaults())
+		canceledRun := false
+		reply := make(chan bool, 1)
+		key := trackKey{job: 999, track: 0}
+		m.queue.runs = map[trackKey]downloadRun{key: {id: 7, cancel: func() { canceledRun = true }}}
+		m.handleWorker(workerEvent{key: key, id: 7, reply: reply})
+		if !canceledRun || len(m.queue.runs) != 0 {
+			t.Fatalf("out-of-bounds workerEvent did not cancel/clean run: canceled=%v runs=%d", canceledRun, len(m.queue.runs))
+		}
+		if ans := <-reply; ans {
+			t.Fatal("out-of-bounds workerEvent reply should be false")
+		}
+
+		// Deleting active job while quitting must sequence cleanup before tea.Quit.
+		m.queue.items = []queueItem{{id: 1, deleting: true, tracks: []queueTrack{{state: canceling}}}}
+		m.queue.runs = map[trackKey]downloadRun{{job: 1, track: 0}: {id: 1}}
+		m.quitting = true
+		quitCmd := m.handleWorker(workerEvent{key: trackKey{job: 1, track: 0}, id: 1, err: context.Canceled})
+		if quitCmd == nil {
+			t.Fatal("expected sequenced cleanup + quit command")
+		}
+		if _, isBareQuit := quitCmd().(tea.QuitMsg); isBareQuit {
+			t.Fatal("quitting while deleting job dropped cleanup extraCmd")
+		}
+	})
+
+	t.Run("M13 queuePage reuses bodyCache across idle statusTick", func(t *testing.T) {
+		m := testModel(t, config.Defaults())
+		m.queue.open = true
+		m.queue.items = []queueItem{{id: 1, name: "Cached Job", tracks: []queueTrack{{state: completed}}}}
+		m.Update(tea.WindowSizeMsg{Width: 120, Height: 28})
+		if len(m.bodyCache) == 0 {
+			t.Fatal("expected queuePage bodyCache populated on Update")
+		}
+		ptr := &m.bodyCache[0]
+		m.Update(statusTick{now: m.statusNow.Add(time.Second)})
+		_ = m.View()
+		if len(m.bodyCache) == 0 || &m.bodyCache[0] != ptr {
+			t.Fatal("idle statusTick unexpectedly rebuilt queuePage bodyCache")
+		}
+	})
+}
+
+func TestUnavailableAlbumTracksHintedAndSkippedInQuickDownload(t *testing.T) {
+	streamTrue, streamFalse := true, false
+	cfg := config.Defaults()
+	cfg.PreferPolicy = "flac_cd"
+	cfg.DownloadConcurrency = 1
+	m := testModel(t, cfg)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
+	// Occupy download slot so enqueue does not spawn real workers.
+	m.queue.runs = map[trackKey]downloadRun{{job: 999, track: 0}: {id: 1, events: make(chan workerEvent)}}
+
+	alb := site.Album{
+		ID: "0825646284535", Source: site.Qobuz, Title: "x", Artist: "Ed Sheeran",
+		Tracks: []site.Track{
+			{ID: "1", Source: site.Qobuz, Title: "One", Artist: "Ed Sheeran", TrackNumber: 1, Streamable: &streamTrue},
+			{ID: "2", Source: site.Qobuz, Title: "Sing", Artist: "Ed Sheeran", TrackNumber: 2, Streamable: &streamTrue},
+			{ID: "3", Source: site.Qobuz, Title: "I See Fire", Artist: "Ed Sheeran", TrackNumber: 3, Streamable: &streamFalse},
+		},
+	}
+
+	// 1. Entering albumTracks pre-selects only available tracks (2/2), marks unavailable track with × & 地区不可用,
+	// shows count in status bar, and shows availability warning in preview card.
+	m.loading = true
+	m.Update(loaded{dest: albumTracks, album: alb, formats: []site.Format{{ID: "6", Label: "FLAC CD"}}})
+	if m.selectedTrackCount() != 2 || m.availableTrackCount() != 2 || m.selected[2] {
+		t.Fatalf("expected only available tracks preselected: sel=%v avail=%d", m.selected, m.availableTrackCount())
+	}
+	m.Update(key(tea.KeyDown))
+	m.Update(key(tea.KeyDown)) // move cursor to unavailable track "I See Fire"
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"已选 2/2", "1 首地区不可用", "×", "地区不可用", "当前地区不可用"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("album detail view missing %q:\n%s", want, view)
+		}
+	}
+
+	// 2. Space, a, and v cannot select unavailable tracks.
+	m.Update(key(tea.KeySpace))
+	if m.selected[2] {
+		t.Fatal("Space should not select unavailable track")
+	}
+	m.Update(key('a')) // deselect all available
+	if m.selectedTrackCount() != 0 {
+		t.Fatalf("first 'a' should deselect all available tracks, got %d", m.selectedTrackCount())
+	}
+	m.Update(key('a')) // select all available (excluding unavailable)
+	if m.selectedTrackCount() != 2 || m.selected[2] {
+		t.Fatalf("second 'a' should select only available tracks, sel=%v", m.selected)
+	}
+
+	// 3. Quick download from albums list (enqueueAlbum) automatically skips unavailable tracks,
+	// and queue job tracks count reflects the actual 2 downloadable tracks (0/2, not 0/3).
+	m.loading = true
+	m.Update(loaded{enqueueAlbum: true, album: alb, formats: []site.Format{{ID: "6", Label: "FLAC CD"}}})
+	if len(m.queue.items) != 1 || len(m.queue.items[0].tracks) != 2 {
+		t.Fatalf("expected 1 job with 2 actual downloadable tracks, got %+v", m.queue.items)
+	}
+	m.queue.open = true
+	qView := ansi.Strip(m.View().Content)
+	if !strings.Contains(qView, "0/2") || strings.Contains(qView, "0/3") {
+		t.Fatalf("queue Tracks column should show actual 0/2 count:\n%s", qView)
 	}
 }

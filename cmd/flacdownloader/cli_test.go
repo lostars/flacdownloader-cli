@@ -242,3 +242,84 @@ func TestFormatCLITTYFrameNeverWraps(t *testing.T) {
 		t.Fatalf("final frame should preserve full saved path without truncation: %q", payload2)
 	}
 }
+
+func TestParseCLIPreservesDoubleDashSeparator(t *testing.T) {
+	var stderr bytes.Buffer
+	opts, err := parseCLI([]string{"-q", "flac_cd", "--", "--help"}, &stderr)
+	if err != nil {
+		t.Fatalf("parseCLI with -- --help should treat --help as positional URL, got err: %v", err)
+	}
+	if opts.quality != "flac_cd" || opts.url != "--help" {
+		t.Fatalf("unexpected opts after --: %+v", opts)
+	}
+}
+
+func TestDirectDownload429WithExpiredRetryAtRequeues(t *testing.T) {
+	sample, err := os.ReadFile("../../internal/metadata/testdata/silence.flac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prepareCalls atomic.Int32
+	client := site.NewWithDownloadLimit(&http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/api/qobuz/track":
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":"1","url":"https://open.qobuz.com/track/1","title":"Song","artist":"Art"}`))}, nil
+		case "/api/qobuz/formats":
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"formats":[{"id":"6","label":"FLAC CD"}]}`))}, nil
+		case "/prepare":
+			if prepareCalls.Add(1) == 1 {
+				return &http.Response{
+					StatusCode: http.StatusTooManyRequests,
+					Header:     http.Header{"Retry-After": {"0"}},
+					Body:       io.NopCloser(strings.NewReader("")),
+				}, nil
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"t":"permit"}`))}, nil
+		case "/qobuz-asset":
+			body := fmt.Sprintf(`{"u":"https://media.example/1.flac","n":"Art - Song.flac","q":"FLAC CD","s":%d}`, len(sample))
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+		case "/1.flac":
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(sample)), ContentLength: int64(len(sample))}, nil
+		case "/qobuz-asset-done":
+			return &http.Response{StatusCode: 204, Body: io.NopCloser(strings.NewReader(""))}, nil
+		default:
+			t.Fatalf("unexpected request %s %s", r.Method, r.URL)
+			return nil, nil
+		}
+	})}, 0, 1)
+
+	root := t.TempDir()
+	cfg := config.Defaults()
+	cfg.OutputDir = filepath.Join(root, "out")
+	cfg.FDSP = base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%d:192.0.2.1:example", time.Now().Add(time.Hour).Unix()))) + ".sig"
+	paths := config.Paths{Config: filepath.Join(root, "config.yaml"), State: filepath.Join(root, "state")}
+
+	var out bytes.Buffer
+	if err := runDirectDownload(t.Context(), client, cfg, paths, cliOptions{url: "https://open.qobuz.com/track/1"}, &out); err != nil {
+		t.Fatalf("expected 429 with Retry-After: 0 to requeue and succeed, got %v", err)
+	}
+	if prepareCalls.Load() < 2 {
+		t.Fatalf("expected retry after 429, prepareCalls=%d", prepareCalls.Load())
+	}
+}
+
+func TestResolveDirectTasksSkipsUnavailableAlbumTracks(t *testing.T) {
+	client := site.NewWithDownloadLimit(&http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/api/qobuz/album/0825646284535" {
+			body := `{"album":{"id":"0825646284535","title":"x","artist":"Ed Sheeran"},"tracks":[` +
+				`{"id":1,"title":"One","artist":"Ed Sheeran","trackNumber":1,"streamable":true},` +
+				`{"id":2,"title":"I See Fire","artist":"Ed Sheeran","trackNumber":2,"streamable":false}]}`
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}
+		t.Fatalf("unexpected request %s %s", r.Method, r.URL)
+		return nil, nil
+	})}, 0, 1)
+
+	tasks, _, _, skipped, err := resolveDirectTasks(t.Context(), client, "https://open.qobuz.com/album/0825646284535", "flac_cd")
+	if err != nil {
+		t.Fatalf("resolveDirectTasks failed: %v", err)
+	}
+	if len(tasks) != 1 || tasks[0].Track.Title != "One" || skipped != 1 {
+		t.Fatalf("got tasks=%+v skipped=%d, want 1 task ('One') and skipped=1", tasks, skipped)
+	}
+}

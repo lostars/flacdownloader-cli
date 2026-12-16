@@ -190,7 +190,7 @@ func Load(path string) (Config, error) {
 		return cfg, err
 	}
 	defer func() { _ = file.Close() }()
-	doc, err := yamlDocument(io.LimitReader(file, configLimit))
+	doc, err := readLimitedYAML(file)
 	if err == nil {
 		err = doc.Decode(&cfg)
 	}
@@ -226,10 +226,46 @@ func EnsureDefault(path string) (bool, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	if err := writePrivate(path, func(w io.Writer) error {
-		_, err := io.WriteString(w, defaultConfigTemplate)
-		return err
-	}); err != nil {
+	return writePrivateExclusive(path, defaultConfigTemplate)
+}
+
+func writePrivateExclusive(path, content string) (bool, error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return false, err
+	}
+	tmp, err := os.CreateTemp(dir, ".flacdownloader-*.tmp")
+	if err != nil {
+		return false, err
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if _, err := io.WriteString(tmp, content); err != nil {
+		_ = tmp.Close()
+		return false, err
+	}
+	if err := errors.Join(tmp.Sync(), tmp.Close()); err != nil {
+		return false, err
+	}
+	if err := os.Link(tmpName, path); err == nil {
+		return true, nil
+	} else if errors.Is(err, os.ErrExist) {
+		return false, nil
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if errors.Is(err, os.ErrExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if _, err := io.WriteString(f, content); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return false, err
+	}
+	if err := errors.Join(f.Sync(), f.Close()); err != nil {
+		_ = os.Remove(path)
 		return false, err
 	}
 	return true, nil

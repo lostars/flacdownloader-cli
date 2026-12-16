@@ -514,3 +514,106 @@ func TestCheckBypass(t *testing.T) {
 		}
 	})
 }
+
+func TestRejectedGrantsDoNotResurrectStaleConfigFDSP(t *testing.T) {
+	mkGrant := func(tag string) string {
+		return base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("%d:192.0.2.1:%s", time.Now().Add(time.Hour).Unix(), tag))) + "." + tag
+	}
+	g1 := mkGrant("g1")
+	g2 := mkGrant("g2")
+	g3 := mkGrant("g3")
+	var turnstileCalls int
+	c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.String() {
+		case "https://bypass.example/turnstile":
+			turnstileCalls++
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"token":"tok","user_agent":"ua"}`))}, nil
+		case mainURL + "/prepare":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["renovar"] == true {
+				sp := g2
+				if turnstileCalls >= 2 {
+					sp = g3
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"sp":%q}`, sp)))}, nil
+			}
+			sp, _ := body["sp"].(string)
+			switch sp {
+			case g1:
+				return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_sp"}`))}, nil
+			case g2:
+				// G2 works once with remaining=0, so client invalidates G2 after this call.
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"t":"p2","quedan":0}`))}, nil
+			case g3:
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"t":"p3","quedan":5}`))}, nil
+			default:
+				t.Fatalf("unexpected sp %q", sp)
+			}
+		}
+		t.Fatalf("unexpected request %s", r.URL)
+		return nil, nil
+	})}, 0)
+
+	// Stale cfg still holds G1 across both calls.
+	cfg := config.Config{FDSP: g1, CFBypassForScrapingServer: "https://bypass.example"}
+	p1, err := c.PrepareWithByPassServer(t.Context(), cfg)
+	if err != nil || p1.Token != "p2" || p1.Grant != g2 {
+		t.Fatalf("first prepare = (%+v, %v), want token p2 with g2", p1, err)
+	}
+	// Second round: G2 was invalidated; G1 must stay rejected so client refreshes to G3 instead of resurrecting G1.
+	p2, err := c.PrepareWithByPassServer(t.Context(), cfg)
+	if err != nil || p2.Token != "p3" || p2.Grant != g3 {
+		t.Fatalf("second prepare = (%+v, %v), want token p3 with g3", p2, err)
+	}
+	if turnstileCalls != 2 {
+		t.Fatalf("turnstileCalls = %d, want 2", turnstileCalls)
+	}
+}
+
+func TestBypass401IsNotSiteCredentialErrorAndOmitsEmptyTokenHeader(t *testing.T) {
+	var sawHeader bool
+	c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if _, ok := r.Header["X-Auth-Token"]; ok {
+			sawHeader = true
+		}
+		return &http.Response{StatusCode: http.StatusUnauthorized, Body: io.NopCloser(strings.NewReader(`{"error":"unauthorized"}`))}, nil
+	})}, 0)
+	cfg := config.Config{CFBypassForScrapingServer: "https://bypass.example"}
+	_, err := c.PrepareWithByPassServer(t.Context(), cfg)
+	if err == nil {
+		t.Fatal("expected error on bypass 401")
+	}
+	if errors.Is(err, ErrCredential) {
+		t.Fatalf("bypass 401 must not masquerade as site ErrCredential: %v", err)
+	}
+	if sawHeader {
+		t.Fatal("empty bypass token should not send x-auth-token header")
+	}
+}
+
+func TestQueueAndJSONPreserveContextCanceledAndDrainBodies(t *testing.T) {
+	t.Run("Queue wraps both ErrUncertain and context.Canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return nil, context.Canceled
+		})}, 0)
+		_, err := c.Queue(ctx, Permit{Token: "t"}, Track{ID: "1", Source: Qobuz}, Format{ID: "6"})
+		if !errors.Is(err, ErrUncertain) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("Queue cancel err = %v, want ErrUncertain and context.Canceled", err)
+		}
+	})
+
+	t.Run("AlbumID trims whitespace and rejects CRLF", func(t *testing.T) {
+		if id, err := AlbumID("  abc123  "); err != nil || id != "abc123" {
+			t.Fatalf("AlbumID trim = (%q, %v)", id, err)
+		}
+		if id, err := AlbumID("https://open.qobuz.com./ALBUM/xyz999"); err != nil || id != "xyz999" {
+			t.Fatalf("AlbumID trailing dot & uppercase path = (%q, %v)", id, err)
+		}
+		if _, err := AlbumID("abc\r\n123"); err == nil {
+			t.Fatal("AlbumID should reject CRLF")
+		}
+	})
+}

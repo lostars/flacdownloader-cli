@@ -94,13 +94,28 @@ func (c *CoverCache) Get(ctx context.Context, location string, fetch func(contex
 		c.inflight[location] = call
 		c.mu.Unlock()
 
-		cover, err := fetch(ctx)
+		var cover metadata.Cover
+		var err error
+		done := false
+		defer func() {
+			if done {
+				return
+			}
+			// Ensure waiting goroutines are always unblocked if fetch panics.
+			c.mu.Lock()
+			call.err = errors.New("cover fetch panicked")
+			delete(c.inflight, location)
+			close(call.done)
+			c.mu.Unlock()
+		}()
+		cover, err = fetch(ctx)
 		c.mu.Lock()
 		call.cover, call.err = cover, err
 		delete(c.inflight, location)
 		if err == nil && len(cover.Data) > 0 && int64(len(cover.Data)) <= c.maxBytes {
 			c.putLocked(location, cover)
 		}
+		done = true
 		close(call.done)
 		c.mu.Unlock()
 		return cover, err
@@ -114,12 +129,20 @@ func (c *CoverCache) putLocked(location string, cover metadata.Cover) {
 	size := int64(len(cover.Data))
 	for len(c.order) > 0 && (len(c.order) >= c.maxEntries || c.totalBytes+size > c.maxBytes) {
 		oldest := c.order[0]
+		c.order[0] = coverEntry{}
 		c.order = c.order[1:]
 		c.totalBytes -= int64(len(oldest.cover.Data))
 		delete(c.index, oldest.url)
 		for k, v := range c.index {
 			c.index[k] = v - 1
 		}
+	}
+	if len(c.order) == 0 {
+		c.order = nil
+	} else if cap(c.order) > 2*c.maxEntries {
+		compacted := make([]coverEntry, len(c.order), c.maxEntries)
+		copy(compacted, c.order)
+		c.order = compacted
 	}
 	c.index[location] = len(c.order)
 	c.order = append(c.order, coverEntry{url: location, cover: cover})

@@ -242,7 +242,12 @@ func (m *Manager) transferOnce(ctx context.Context, location string, expected in
 	}
 	n, copyErr := io.Copy(io.MultiWriter(file, progress), io.LimitReader(resp.Body, limit+1))
 	progress.flush()
-	if err := file.Close(); err != nil {
+	completing := copyErr == nil && ctx.Err() == nil && n > 0 && n <= limit && (total < 0 || offset+n == total)
+	var syncErr error
+	if completing {
+		syncErr = file.Sync()
+	}
+	if err := errors.Join(syncErr, file.Close()); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {

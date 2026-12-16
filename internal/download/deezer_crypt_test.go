@@ -2,9 +2,11 @@ package download
 
 import (
 	"bytes"
-	"encoding/binary"
+	"crypto/cipher"
 	"encoding/hex"
 	"testing"
+
+	"golang.org/x/crypto/blowfish" //nolint:staticcheck // Deezer stream encryption protocol mandates Blowfish-CBC.
 )
 
 func encryptDeezerBytes(t *testing.T, plain []byte, keyHex string) []byte {
@@ -13,7 +15,7 @@ func encryptDeezerBytes(t *testing.T, plain []byte, keyHex string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cipher, err := newBlowfish(key)
+	block, err := blowfish.NewCipher(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,33 +26,9 @@ func encryptDeezerBytes(t *testing.T, plain []byte, keyHex string) []byte {
 		if chunk%3 != 0 || end-off != deezerChunkSize {
 			continue
 		}
-		prevL := binary.BigEndian.Uint32(deezerIV[0:4])
-		prevR := binary.BigEndian.Uint32(deezerIV[4:8])
-		for i := off; i+8 <= end; i += 8 {
-			ptL := binary.BigEndian.Uint32(out[i : i+4])
-			ptR := binary.BigEndian.Uint32(out[i+4 : i+8])
-			ctL, ctR := cipher.encryptBlock(ptL^prevL, ptR^prevR)
-			binary.BigEndian.PutUint32(out[i:i+4], ctL)
-			binary.BigEndian.PutUint32(out[i+4:i+8], ctR)
-			prevL, prevR = ctL, ctR
-		}
+		cipher.NewCBCEncrypter(block, deezerIV[:]).CryptBlocks(out[off:end], out[off:end])
 	}
 	return out
-}
-
-func TestBlowfishStandardVector(t *testing.T) {
-	cipher, err := newBlowfish([]byte("abcdefghijklmnopqrstuvwxyz"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctL, ctR := cipher.encryptBlock(0x424c4f57, 0x46495348)
-	if ctL != 0x324ed0fe || ctR != 0xf413a203 {
-		t.Fatalf("encrypt = %08x%08x, want 324ed0fef413a203", ctL, ctR)
-	}
-	ptL, ptR := cipher.decryptBlock(ctL, ctR)
-	if ptL != 0x424c4f57 || ptR != 0x46495348 {
-		t.Fatalf("decrypt = %08x%08x, want 424c4f5746495348", ptL, ptR)
-	}
 }
 
 func TestDecryptDeezerStreamChunks(t *testing.T) {

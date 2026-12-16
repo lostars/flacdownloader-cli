@@ -115,6 +115,148 @@ func (m *Model) renderPageBody(target page, l uiLayout, bodyHeight int) []string
 	return out
 }
 
+type bodyCacheKey struct {
+	active       page
+	width        int
+	height       int
+	bodyHeight   int
+	lang         i18n.Lang
+	rev          int
+	rawCount     int
+	cursor       int
+	scrollOff    int
+	filter       string
+	topMode      bool
+	topTabIdx    int
+	queryPick    bool
+	queryPickCur int
+	inputVal     string
+	inputAt      int
+	historyLen   int
+	maintenance  bool
+	tableFrame   int
+	coverURL     string
+	coverHalfLen int
+	coverKittyID uint8
+	themeDark    bool
+	themeNoColor bool
+	selectedCnt  int
+}
+
+func (m *Model) currentBodyCacheKey(active page, l uiLayout, bodyHeight int) bodyCacheKey {
+	cur := m.cursor
+	scrollOff := m.scrollOff
+	if active == queuePage {
+		cur = m.queue.cursor
+		scrollOff = m.queue.scrollOff
+	}
+	var inputVal string
+	if active == query {
+		inputVal = string(m.input.value)
+	}
+	return bodyCacheKey{
+		active:       active,
+		width:        l.width,
+		height:       l.height,
+		bodyHeight:   bodyHeight,
+		lang:         i18n.Current(),
+		rev:          m.pageRev(active),
+		rawCount:     m.rawCount(active),
+		cursor:       cur,
+		scrollOff:    scrollOff,
+		filter:       m.filterQuery,
+		topMode:      m.topMode,
+		topTabIdx:    m.topTabIdx,
+		queryPick:    m.queryPick,
+		queryPickCur: m.queryPickCursor,
+		inputVal:     inputVal,
+		inputAt:      m.input.at,
+		historyLen:   len(m.searchHistory),
+		maintenance:  m.maintenance,
+		tableFrame:   m.tableScroll.frame,
+		coverURL:     m.cover.url,
+		coverHalfLen: len(m.cover.halfLines),
+		coverKittyID: m.cover.kittyID,
+		themeDark:    m.theme.dark,
+		themeNoColor: m.theme.noColor,
+		selectedCnt:  m.selectedTrackCount(),
+	}
+}
+
+func (m *Model) renderBodyForPage(active page, l uiLayout, bodyHeight int) []string {
+	if active == query {
+		padStr := strings.Repeat(" ", l.padX)
+		centered := m.queryPageView(l.innerWidth, bodyHeight)
+		out := make([]string, len(centered))
+		for i, line := range centered {
+			out[i] = padStr + ansi.Truncate(line, l.innerWidth, "…")
+		}
+		return out
+	}
+	return m.renderPageBody(active, l, bodyHeight)
+}
+
+func (m *Model) bodyHeightFor(active page, l uiLayout) int {
+	header := m.headerLines(active, l)
+	footer := m.footerLines(active, l)
+	topGap, botGap := 0, 0
+	if !l.compact {
+		topGap, botGap = 1, 1
+	}
+	return max(1, l.height-len(header)-len(footer)-topGap-botGap)
+}
+
+// syncViewState updates scroll offsets, table caches, and bodyCache inside Update()
+// so View() remains completely side-effect free.
+func (m *Model) syncViewState() {
+	m.syncFilterCache()
+	l := m.layout()
+	active := m.displayPage()
+	bodyHeight := m.bodyHeightFor(active, l)
+
+	switch active {
+	case queuePage:
+		indices := m.visibleIndices(queuePage)
+		m.queue.syncTableCache(l.leftWidth, indices, m.filterQuery)
+		m.queue.syncScroll(l.leftWidth, bodyHeight, l.split, indices, m.filterQuery, m.theme)
+	case tracks, albums, albumTracks:
+		m.syncCatalogTableCache()
+		headerLines := 0
+		if m.maintenance {
+			headerLines++
+		}
+		if active == tracks && m.topMode {
+			headerLines += len(m.topChartBar(l.leftWidth))
+		} else if active == albumTracks && !l.split && formatSummary(m.albumOptions()) != "" {
+			headerLines++
+		}
+		space := max(1, bodyHeight-headerLines)
+		rowsSpace := max(1, space-1)
+		rowCount := m.visibleCount(active)
+		if rowCount > 0 {
+			m.scrollOff = scrollWindow(m.cursor, rowCount, rowsSpace, m.scrollOff)
+		} else {
+			m.scrollOff = 0
+		}
+	}
+
+	if m.formatOpen && active != queuePage && len(m.formats) > 0 {
+		chrome := 4
+		if bodyHeight >= 6 {
+			chrome++
+		}
+		listSpace := max(1, bodyHeight-chrome)
+		cur := min(max(0, m.formatCursor), len(m.formats)-1)
+		m.formatScrollOff = scrollWindow(cur, len(m.formats), listSpace, m.formatScrollOff)
+	}
+
+	key := m.currentBodyCacheKey(active, l, bodyHeight)
+	if m.bodyCache == nil || m.bodyCacheKey != key {
+		m.bodyCache = m.renderBodyForPage(active, l, bodyHeight)
+		m.bodyCacheKey = key
+	}
+}
+
 func (m *Model) View() tea.View {
 	l := m.layout()
 	active := m.displayPage()
@@ -128,25 +270,11 @@ func (m *Model) View() tea.View {
 	bodyHeight := max(1, l.height-len(header)-len(footer)-topGap-botGap)
 
 	var body []string
-	switch active {
-	case queuePage:
-		body = m.renderPageBody(queuePage, l, bodyHeight)
-	case query:
-		if m.bodyCache == nil {
-			padStr := strings.Repeat(" ", l.padX)
-			centered := m.queryPageView(l.innerWidth, bodyHeight)
-			cached := make([]string, len(centered))
-			for i, line := range centered {
-				cached[i] = padStr + ansi.Truncate(line, l.innerWidth, "…")
-			}
-			m.bodyCache = cached
-		}
+	key := m.currentBodyCacheKey(active, l, bodyHeight)
+	if m.bodyCache != nil && m.bodyCacheKey == key {
 		body = m.bodyCache
-	default:
-		if m.bodyCache == nil {
-			m.bodyCache = m.renderPageBody(active, l, bodyHeight)
-		}
-		body = m.bodyCache
+	} else {
+		body = m.renderBodyForPage(active, l, bodyHeight)
 	}
 
 	if m.formatOpen && active != queuePage {
@@ -234,7 +362,11 @@ func (m *Model) headerLines(active page, l uiLayout) []string {
 	w := l.innerWidth
 
 	brand := "Flac Downloader"
-	output := i18n.T("Output ", "下载目录 ") + shortPath(m.cfg.OutputDir)
+	outPath := m.shortOutputDir
+	if outPath == "" {
+		outPath = shortPath(m.cfg.OutputDir)
+	}
+	output := i18n.T("Output ", "下载目录 ") + outPath
 	rightPlain := output
 	if m.debug {
 		grant := safe(m.grantStatus())
@@ -342,7 +474,8 @@ func (m *Model) statusLine(active page, l uiLayout) string {
 
 	if active == albumTracks && len(m.album.Tracks) > 0 {
 		selectedCount := m.selectedTrackCount()
-		selText := i18n.Tf("Selected %d/%d", "已选 %d/%d", selectedCount, len(m.album.Tracks))
+		availCount := m.availableTrackCount()
+		selText := i18n.Tf("Selected %d/%d", "已选 %d/%d", selectedCount, availCount)
 		selTone := toneOK
 		if selectedCount == 0 {
 			selTone = toneWarn
@@ -350,6 +483,12 @@ func (m *Model) statusLine(active page, l uiLayout) string {
 		leftBuf.WriteString(th.statusFill(2))
 		leftBuf.WriteString(th.statusText(selTone, selText))
 		leftW += 2 + ansi.StringWidth(selText)
+		if unavail := len(m.album.Tracks) - availCount; unavail > 0 {
+			uText := i18n.Tf("%d unavailable", "%d 首地区不可用", unavail)
+			leftBuf.WriteString(th.statusFill(2))
+			leftBuf.WriteString(th.statusText(toneWarn, uText))
+			leftW += 2 + ansi.StringWidth(uText)
+		}
 	}
 
 	if m.filterQuery != "" {
@@ -619,8 +758,7 @@ func (m *Model) leftBodyView(active page, width, height int, split bool) []strin
 	if active == tracks || active == albums || active == albumTracks {
 		if len(grid.rows) > 0 {
 			rowsSpace := max(1, space-1)
-			rendered, off := grid.render(m.cursor, rowsSpace, width, m.scrollOff, m.tableScroll, th)
-			m.scrollOff = off
+			rendered, _ := grid.render(m.cursor, rowsSpace, width, m.scrollOff, m.tableScroll, th)
 			lines = append(lines, rendered...)
 		} else if m.filterQuery != "" {
 			lines = append(lines, th.mutedText(i18n.T("No matching results", "没有匹配的结果")))
@@ -796,8 +934,18 @@ func renderShortcuts(items []shortcut, width int, th theme) string {
 
 func (m *Model) selectedTrackCount() int {
 	n := 0
-	for i := range m.album.Tracks {
-		if m.selected[i] {
+	for i, t := range m.album.Tracks {
+		if m.selected[i] && t.Available() {
+			n++
+		}
+	}
+	return n
+}
+
+func (m *Model) availableTrackCount() int {
+	n := 0
+	for _, t := range m.album.Tracks {
+		if t.Available() {
 			n++
 		}
 	}

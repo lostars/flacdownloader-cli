@@ -218,24 +218,33 @@ func trackPreviewCard(t site.Track) previewCard {
 	if t.Explicit {
 		explicit = "Explicit"
 	}
+	fields := make([]previewField, 0, 12)
+	if !t.Available() {
+		fields = append(fields, previewField{
+			label: i18n.T("Availability", "可用性"),
+			value: i18n.T("Unavailable in current region", "当前地区不可用"),
+			tone:  toneWarn,
+		})
+	}
+	fields = append(fields,
+		previewField{label: i18n.T("Artist", "艺人"), value: t.Artist},
+		previewField{label: i18n.T("Album", "专辑"), value: t.Album},
+		previewField{label: i18n.T("Quality", "音质"), value: trackQuality(t)},
+		previewField{label: i18n.T("Duration", "时长"), value: formatDuration(t.DurationMS)},
+		previewField{label: i18n.T("Date", "日期"), value: date},
+		previewField{label: i18n.T("Track", "曲序"), value: discTrack},
+		previewField{label: i18n.T("Genre", "流派"), value: t.Genre},
+		previewField{label: i18n.T("Label", "厂牌"), value: t.Label},
+		previewField{label: i18n.T("Composer", "作曲"), value: t.Composer},
+		previewField{label: i18n.T("Source", "来源"), value: t.Source.String()},
+		previewField{label: "ISRC", value: t.ISRC},
+		previewField{label: i18n.T("Advisory", "标识"), value: explicit, tone: toneWarn},
+		previewField{label: i18n.T("Copyright", "版权"), value: t.Copyright, tone: toneMuted},
+	)
 	return previewCard{
 		title:    t.Title,
 		subtitle: t.Version,
-		fields: []previewField{
-			{label: i18n.T("Artist", "艺人"), value: t.Artist},
-			{label: i18n.T("Album", "专辑"), value: t.Album},
-			{label: i18n.T("Quality", "音质"), value: trackQuality(t)},
-			{label: i18n.T("Duration", "时长"), value: formatDuration(t.DurationMS)},
-			{label: i18n.T("Date", "日期"), value: date},
-			{label: i18n.T("Track", "曲序"), value: discTrack},
-			{label: i18n.T("Genre", "流派"), value: t.Genre},
-			{label: i18n.T("Label", "厂牌"), value: t.Label},
-			{label: i18n.T("Composer", "作曲"), value: t.Composer},
-			{label: i18n.T("Source", "来源"), value: t.Source.String()},
-			{label: "ISRC", value: t.ISRC},
-			{label: i18n.T("Advisory", "标识"), value: explicit, tone: toneWarn},
-			{label: i18n.T("Copyright", "版权"), value: t.Copyright, tone: toneMuted},
-		},
+		fields:   fields,
 	}
 }
 
@@ -437,7 +446,6 @@ func (m *Model) formatModalBox(maxW, maxH int) ([]string, int) {
 	} else {
 		cur := min(max(0, m.formatCursor), len(m.formats)-1)
 		start := scrollWindow(cur, len(m.formats), listSpace, m.formatScrollOff)
-		m.formatScrollOff = start
 		end := min(len(m.formats), start+listSpace)
 		for i := start; i < end; i++ {
 			lbl := safe(m.formats[i].Label)

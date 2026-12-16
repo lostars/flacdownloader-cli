@@ -22,7 +22,7 @@ flacdownloader/
 │   │   ├── startup.go           # 启动异步任务抽象（维护状态、配置检查、陈旧断点清理、状态持久化）
 │   │   ├── keys.go              # 按键路由、文本编辑、搜索历史、筛选/框选、快速下载
 │   │   ├── catalog.go           # 搜索、翻页缓存、榜单切换、专辑/曲目加载状态机
-│   │   ├── worker.go            # 后台下载队列调度器（双组并发、间隔控制、429 冷却、冲突策略）
+│   │   ├── worker.go            # 后台下载队列调度器（单一并发槽位、429 冷却、冲突策略与退出清理）
 │   │   ├── view.go              # 顶栏/底栏/状态栏/主视图组装与浮层叠加
 │   │   ├── query_view.go        # 首页与全局搜索框渲染、来源选择器、搜索历史展示
 │   │   ├── queue_view.go        # 下载队列按键、表格与详情渲染
@@ -39,14 +39,14 @@ flacdownloader/
 │   │   ├── transfer.go          # Range 断点续传、ETag/If-Range 校验、checkpoint 持久化
 │   │   ├── names.go             # 模板变量替换（%artist/%title/%track/%album/%year）与跨平台文件名清洗
 │   │   ├── publish.go           # 同名冲突确认、TOCTOU 二次校验与原子发布流程
-│   │   ├── publish_{darwin,linux,windows}.go  # OS 级防覆盖原子重命名（RENAME_EXCL / RENAME_NOREPLACE / NtSetInformationFile）
+│   │   ├── publish_{darwin,linux,windows,other,unix}.go  # OS 级防覆盖原子重命名与跨文件系统回退
 │   │   ├── lock_{unix,windows}.go             # 跨进程非阻塞文件锁，防止多实例写同一任务
 │   │   ├── cover_cache.go       # 进程内并发去重封面缓存（singleflight 语义 + TIDAL 分辨率升级）
 │   │   ├── deezer_crypt.go      # Deezer 音频流分块 Blowfish 解密实现
 │   │   └── cleanup.go           # 超过 30 天且未加锁的陈旧断点文件清理
 │   ├── site/                    # FlacDownloader 站点与多流媒体源协议客户端
 │   │   ├── client.go            # HTTP 客户端、主机级限流预算、/prepare 凭证管理、Bypass 刷新与可达性探针
-│   │   ├── media_transport.go   # 自定义 RoundTripper：站点/源站独立并发槽位与 429 冷却调度
+│   │   ├── media_transport.go   # 自定义 RoundTripper：统一 download_concurrency 并发槽位与 429 冷却调度
 │   │   ├── catalog.go           # Qobuz / TIDAL / Deezer 搜索、直链解析、专辑详情、音质列表、站点榜单
 │   │   ├── delivery.go          # 直链资源申请、队列提交与轮询、CDN 封面直连与站点代理回退
 │   │   └── types.go             # 领域模型（Source/Track/Album/Format）、跨平台音质档位匹配 SelectFormat
@@ -58,7 +58,7 @@ flacdownloader/
 │   │   ├── config.go            # XDG 路径定位、配置校验、~ 路径展开、fd_sp 过期解析、默认模板自动生成
 │   │   ├── config.example.yaml  # 默认配置单一真相源（由 config.go 通过 //go:embed 私有嵌入）
 │   │   ├── yaml.go              # 基于 yaml.Node AST 的保注释局部更新写回
-│   │   └── state.go             # 版本化 JSON 状态文件（state.json，当前持久化最近 20 条搜索历史）
+│   │   └── state.go             # 版本化 JSON 状态文件（state.json，持久化最近 20 条搜索历史与下载队列任务）
 │   ├── netenv/                  # 静态二进制网络环境兼容（Android / Termux）
 │   │   ├── init_linux.go        # Linux/Android 启动探测 dnsproxyd 与系统/Termux CA 证书
 │   │   ├── init_other.go        # 非 Linux 平台空实现
@@ -70,8 +70,7 @@ flacdownloader/
 │   └── i18n/                    # 零依赖中英双语国际化
 │       └── i18n.go              # 环境变量语言探测（LC_ALL > LC_MESSAGES > LANG > LANGUAGE）与本地化错误
 ├── Makefile                     # 构建、测试、交叉编译与发布打包规则
-├── README.md / README.zh-CN.md  # 中英文使用文档
-└── opt.md                       # 迭代需求清单
+└── README.md / README.zh-CN.md  # 中英文使用文档
 ```
 
 ### 1.2 包依赖关系
@@ -264,7 +263,7 @@ sequenceDiagram
    - [`internal/config/config.example.yaml`](internal/config/config.example.yaml) 通过 Go `//go:embed` 私有嵌入到 `internal/config`，同时承担示例文档与首次启动自动生成模板，消除代码硬编码重复。
    - 自动刷新 `fd_sp` 回写配置时，[`yaml.go`](internal/config/yaml.go) 基于 `yaml.Node` AST 原位更新标量节点，完整保留用户手写的 YAML 注释与字段顺序。
 6. **版本化可扩展状态存储（`AppState`）**
-   - 搜索历史独立于配置文件，以 `{"version": 1, "search_history": [...]}` 格式写入 `$XDG_STATE_HOME/flacdownloader/state.json`，后续扩展持久化字段（如最近选择源、窗口偏好等）可直接增加顶层键，向后兼容。
+   - 独立于配置文件，以 `{"version": 1, "search_history": [...], "queue_jobs": [...]}` 格式原子写入 `$XDG_STATE_HOME/flacdownloader/state.json`，持久化最近 20 条搜索历史与下载队列任务（含未完成任务状态恢复、清空已完成与删除任务临时文件清理），后续扩展字段可直接增加顶层键保持向后兼容。
 
 ### 3.3 核心设计理念
 

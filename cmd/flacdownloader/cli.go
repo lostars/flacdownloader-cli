@@ -40,9 +40,11 @@ func reorderArgs(args []string) []string {
 		"-o": true, "--o": true, "-output": true, "--output": true,
 	}
 	var flags, positional []string
+	sawDoubleDash := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
+			sawDoubleDash = true
 			positional = append(positional, args[i+1:]...)
 			break
 		}
@@ -55,6 +57,9 @@ func reorderArgs(args []string) []string {
 			continue
 		}
 		positional = append(positional, a)
+	}
+	if sawDoubleDash {
+		return append(append(flags, "--"), positional...)
 	}
 	return append(flags, positional...)
 }
@@ -104,10 +109,10 @@ func parseCLI(args []string, stderr io.Writer) (cliOptions, error) {
 	return opts, nil
 }
 
-func resolveDirectTasks(ctx context.Context, client *site.Client, rawURL, policy string) ([]download.Task, site.Format, string, error) {
+func resolveDirectTasks(ctx context.Context, client *site.Client, rawURL, policy string) ([]download.Task, site.Format, string, int, error) {
 	source := site.SourceForURL(rawURL)
 	if source == "" {
-		return nil, site.Format{}, "", i18n.Error(
+		return nil, site.Format{}, "", 0, i18n.Error(
 			"unsupported URL: please provide a Qobuz, TIDAL, or Deezer track or album URL",
 			"不支持的链接：请提供 Qobuz、TIDAL 或 Deezer 的单曲或专辑链接",
 		)
@@ -118,14 +123,18 @@ func resolveDirectTasks(ctx context.Context, client *site.Client, rawURL, policy
 		if id, err := site.AlbumID(rawURL); err == nil {
 			album, err := client.Album(ctx, id)
 			if err != nil {
-				return nil, site.Format{}, "", err
+				return nil, site.Format{}, "", 0, err
+			}
+			available := album.AvailableTracks()
+			if len(available) == 0 {
+				return nil, site.Format{}, "", 0, i18n.Error("all tracks in this album are unavailable in the current region", "该专辑所有曲目在当前地区均不可用")
 			}
 			format, ok := site.SelectFormat(album.Formats(), policy)
 			if !ok {
-				return nil, site.Format{}, "", i18n.Error("no downloadable format available for this album", "此专辑没有可下载的音质格式")
+				return nil, site.Format{}, "", 0, i18n.Error("no downloadable format available for this album", "此专辑没有可下载的音质格式")
 			}
-			tasks := make([]download.Task, 0, len(album.Tracks))
-			for _, t := range album.Tracks {
+			tasks := make([]download.Task, 0, len(available))
+			for _, t := range available {
 				alb := album
 				tasks = append(tasks, download.Task{Track: t, Format: format, Album: &alb})
 			}
@@ -133,19 +142,27 @@ func resolveDirectTasks(ctx context.Context, client *site.Client, rawURL, policy
 			if album.Artist != "" {
 				label = album.Artist + " - " + label
 			}
-			return tasks, format, label, nil
+			return tasks, format, label, len(album.Tracks) - len(available), nil
 		}
 	}
 	if source == site.Tidal {
 		if id, err := site.TidalAlbumID(rawURL); err == nil {
 			album, err := client.TidalAlbum(ctx, id)
 			if err != nil {
-				return nil, site.Format{}, "", err
+				return nil, site.Format{}, "", 0, err
+			}
+			available := album.AvailableTracks()
+			if len(available) == 0 {
+				return nil, site.Format{}, "", 0, i18n.Error("all tracks in this album are unavailable in the current region", "该专辑所有曲目在当前地区均不可用")
 			}
 			var opts []site.Format
-			for _, t := range album.Tracks {
+			for _, t := range available {
 				if t.Lossless == nil || *t.Lossless {
-					if fetched, err := client.Formats(ctx, t); err == nil {
+					fetched, fmtErr := client.Formats(ctx, t)
+					if fmtErr != nil && ctx.Err() != nil {
+						return nil, site.Format{}, "", 0, ctx.Err()
+					}
+					if fmtErr == nil {
 						opts = fetched
 					}
 					break
@@ -156,10 +173,10 @@ func resolveDirectTasks(ctx context.Context, client *site.Client, rawURL, policy
 			}
 			format, ok := site.SelectFormat(opts, policy)
 			if !ok {
-				return nil, site.Format{}, "", i18n.Error("no downloadable format available for this album", "此专辑没有可下载的音质格式")
+				return nil, site.Format{}, "", 0, i18n.Error("no downloadable format available for this album", "此专辑没有可下载的音质格式")
 			}
-			tasks := make([]download.Task, 0, len(album.Tracks))
-			for _, t := range album.Tracks {
+			tasks := make([]download.Task, 0, len(available))
+			for _, t := range available {
 				alb := album
 				tasks = append(tasks, download.Task{Track: t, Format: format, Album: &alb})
 			}
@@ -167,27 +184,30 @@ func resolveDirectTasks(ctx context.Context, client *site.Client, rawURL, policy
 			if album.Artist != "" {
 				label = album.Artist + " - " + label
 			}
-			return tasks, format, label, nil
+			return tasks, format, label, len(album.Tracks) - len(available), nil
 		}
 	}
 
 	track, err := client.Resolve(ctx, source, rawURL)
 	if err != nil {
-		return nil, site.Format{}, "", err
+		return nil, site.Format{}, "", 0, err
+	}
+	if !track.Available() {
+		return nil, site.Format{}, "", 0, i18n.Error("this track is unavailable in the current region", "此曲在当前地区不可用")
 	}
 	opts, err := client.Formats(ctx, track)
 	if err != nil {
-		return nil, site.Format{}, "", err
+		return nil, site.Format{}, "", 0, err
 	}
 	format, ok := site.SelectFormat(opts, policy)
 	if !ok {
-		return nil, site.Format{}, "", i18n.Error("no downloadable format available for this track", "此曲目没有可下载的音质格式")
+		return nil, site.Format{}, "", 0, i18n.Error("no downloadable format available for this track", "此曲目没有可下载的音质格式")
 	}
 	label := track.Title
 	if track.Artist != "" {
 		label = track.Artist + " - " + label
 	}
-	return []download.Task{{Track: track, Format: format}}, format, label, nil
+	return []download.Task{{Track: track, Format: format}}, format, label, 0, nil
 }
 
 type cliTrackState uint8
@@ -249,8 +269,10 @@ func ttyWidth(w io.Writer) int {
 	return 80
 }
 
+var cliLineSanitizer = strings.NewReplacer("\r", " ", "\n", " ")
+
 func cliSingleLine(s string, maxW int) string {
-	s = strings.NewReplacer("\r", " ", "\n", " ").Replace(s)
+	s = cliLineSanitizer.Replace(s)
 	if maxW > 0 {
 		s = ansi.Truncate(s, maxW, "…")
 	}
@@ -339,7 +361,7 @@ func runDirectDownload(ctx context.Context, client *site.Client, cfg config.Conf
 		policy = "max"
 	}
 
-	tasks, format, label, err := resolveDirectTasks(ctx, client, opts.url, policy)
+	tasks, format, label, skippedUnavail, err := resolveDirectTasks(ctx, client, opts.url, policy)
 	if err != nil {
 		return err
 	}
@@ -357,6 +379,13 @@ func runDirectDownload(ctx context.Context, client *site.Client, cfg config.Conf
 			label, len(tasks), format.Label, outputDir,
 		))
 	}
+	if skippedUnavail > 0 {
+		_, _ = fmt.Fprintln(out, i18n.Tf(
+			"Skipped %d track(s) unavailable in current region",
+			"已自动跳过 %d 首当前地区不可用的曲目",
+			skippedUnavail,
+		))
+	}
 
 	slots := make([]cliTrackSlot, len(tasks))
 	for i, t := range tasks {
@@ -368,6 +397,7 @@ func runDirectDownload(ctx context.Context, client *site.Client, cfg config.Conf
 	msgCh := make(chan cliWorkerMsg, 64)
 	running := make(map[int]struct{})
 	var savedPath string
+	var saveWarn string
 	var receivedSinceSample int64
 	var speed float64
 	lastSample := time.Now()
@@ -437,6 +467,9 @@ func runDirectDownload(ctx context.Context, client *site.Client, cfg config.Conf
 		if final {
 			if savedPath != "" {
 				finalLines = append(finalLines, i18n.Tf("Saved Path: %s", "保存路径：%s", savedPath))
+			}
+			if saveWarn != "" {
+				finalLines = append(finalLines, saveWarn)
 			}
 			for i, s := range slots {
 				if s.state == cliFailed && s.err != nil {
@@ -569,7 +602,12 @@ func runDirectDownload(ctx context.Context, client *site.Client, cfg config.Conf
 						cfg.FDSP = ev.Grant
 						client.SetGrant(ev.Grant)
 						if paths.Config != "" {
-							_ = config.Save(paths.Config, cfg)
+							if saveErr := config.Save(paths.Config, cfg); saveErr != nil {
+								saveWarn = i18n.Tf("Warning: failed to save refreshed credential: %v", "提示：保存刷新后的凭证失败：%v", saveErr)
+								if !tty {
+									_, _ = fmt.Fprintln(out, saveWarn)
+								}
+							}
 						}
 					}
 				}
@@ -604,9 +642,14 @@ func runDirectDownload(ctx context.Context, client *site.Client, cfg config.Conf
 				}
 			} else {
 				var response *site.HTTPError
-				if ctx.Err() == nil && errors.As(msg.err, &response) && response.Status == http.StatusTooManyRequests && response.RetryAt.After(time.Now()) {
-					slot.state = cliRateLimited
-					slot.retryAt = response.RetryAt
+				if ctx.Err() == nil && errors.As(msg.err, &response) && response.Status == http.StatusTooManyRequests && !response.RetryAt.IsZero() {
+					if response.RetryAt.After(time.Now()) {
+						slot.state = cliRateLimited
+						slot.retryAt = response.RetryAt
+					} else {
+						slot.state = cliQueued
+						slot.err = nil
+					}
 				} else {
 					slot.state = cliFailed
 					slot.err = msg.err

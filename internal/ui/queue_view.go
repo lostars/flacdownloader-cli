@@ -196,6 +196,17 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
+func (q *downloadQueue) syncTableCache(width int, indices []int, filter string) {
+	viewWidth := max(1, width)
+	c := &q.tableCache
+	lang := i18n.Current()
+	if c.valid && c.lang == lang && c.width == viewWidth && c.rev == q.rev && c.filter == filter && c.count == len(q.items) {
+		return
+	}
+	grid := q.buildTable(viewWidth, indices)
+	*c = queueTableCache{valid: true, lang: lang, width: viewWidth, rev: q.rev, filter: filter, count: len(q.items), grid: grid}
+}
+
 func (q *downloadQueue) table(width int, indices []int, filter string) table {
 	viewWidth := max(1, width)
 	c := &q.tableCache
@@ -203,6 +214,10 @@ func (q *downloadQueue) table(width int, indices []int, filter string) table {
 	if c.valid && c.lang == lang && c.width == viewWidth && c.rev == q.rev && c.filter == filter && c.count == len(q.items) {
 		return c.grid
 	}
+	return q.buildTable(viewWidth, indices)
+}
+
+func (q *downloadQueue) buildTable(viewWidth int, indices []int) table {
 	artistCap := max(12, (viewWidth*22)/100)
 	qualityCap := max(10, (viewWidth*18)/100)
 	columns := []column{
@@ -235,12 +250,13 @@ func (q *downloadQueue) table(width int, indices []int, filter string) table {
 		})
 		tones = append(tones, []cellTone{toneDefault, toneDefault, toneMuted, toneDefault, job.tone(), toneMuted})
 	}
-	grid := newTable(viewWidth, columns, rows, tones)
-	*c = queueTableCache{valid: true, lang: lang, width: viewWidth, rev: q.rev, filter: filter, count: len(q.items), grid: grid}
-	return grid
+	return newTable(viewWidth, columns, rows, tones)
 }
 
 func (m *Model) queueHeading(width int) string {
+	if m.client == nil {
+		return i18n.T("Download Queue", "下载队列")
+	}
 	slots := m.client.DownloadActivity()
 	counts := i18n.Tf("Active %d/%d", "并发 %d/%d", slots.Active, slots.Limit)
 	heading := i18n.T("Download Queue · ", "下载队列 · ") + counts
@@ -270,8 +286,7 @@ func (q *downloadQueue) body(width, height int, split bool, indices []int, filte
 
 	if split {
 		space := max(1, height-1)
-		lines, off := grid.render(visCursor, space, width, q.scrollOff, scroll, th)
-		q.scrollOff = off
+		lines, _ := grid.render(visCursor, space, width, q.scrollOff, scroll, th)
 		return lines
 	}
 
@@ -286,9 +301,45 @@ func (q *downloadQueue) body(width, height int, split bool, indices []int, filte
 		details = append([]string{""}, details...)
 	}
 	space := max(1, height-len(details)-1)
-	lines, off := grid.render(visCursor, space, width, q.scrollOff, scroll, th)
-	q.scrollOff = off
+	lines, _ := grid.render(visCursor, space, width, q.scrollOff, scroll, th)
 	return append(lines, details...)
+}
+
+func (q *downloadQueue) syncScroll(width, height int, split bool, indices []int, filter string, th theme) {
+	if len(q.items) == 0 {
+		q.scrollOff = 0
+		return
+	}
+	rowCount := len(q.items)
+	if indices != nil {
+		rowCount = len(indices)
+	}
+	if rowCount == 0 {
+		q.scrollOff = 0
+		return
+	}
+	visCursor := min(max(0, q.cursor), rowCount-1)
+	if split {
+		space := max(1, height-1)
+		q.scrollOff = scrollWindow(visCursor, rowCount, space, q.scrollOff)
+		return
+	}
+	real := visCursor
+	if indices != nil {
+		real = indices[visCursor]
+	}
+	minRows := min(rowCount, max(2, height/2))
+	detailBudget := max(0, height-1-minRows-1)
+	if detailBudget == 0 && height >= 6 {
+		detailBudget = 2
+	}
+	details := q.items[real].details(width, detailBudget, th)
+	detailLines := len(details)
+	if detailLines != 0 {
+		detailLines++
+	}
+	space := max(1, height-detailLines-1)
+	q.scrollOff = scrollWindow(visCursor, rowCount, space, q.scrollOff)
 }
 
 func (j queueItem) pathForDisplay(path string) string {

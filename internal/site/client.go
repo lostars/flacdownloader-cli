@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"math/rand/v2"
 	"net"
@@ -101,21 +100,21 @@ type budget struct {
 }
 
 type Client struct {
-	http          *http.Client
-	audio         *http.Client
-	transfers     *mediaTransport
-	interval      time.Duration
-	now           func() time.Time
-	wait          func(context.Context, time.Duration) error
-	mu            sync.Mutex
-	budgets       map[string]budget
-	formatCache   map[string][]Format
-	prepareGate   chan struct{}
-	grant         string
-	rejectedGrant string
-	tidalToken    string
-	tidalCountry  string
-	tidalExpiry   time.Time
+	http           *http.Client
+	audio          *http.Client
+	transfers      *mediaTransport
+	interval       time.Duration
+	now            func() time.Time
+	wait           func(context.Context, time.Duration) error
+	mu             sync.Mutex
+	budgets        map[string]budget
+	formatCache    map[string][]Format
+	prepareGate    chan struct{}
+	grant          string
+	rejectedGrants map[string]struct{}
+	tidalToken     string
+	tidalCountry   string
+	tidalExpiry    time.Time
 }
 
 func New(httpClient *http.Client, interval time.Duration) *Client {
@@ -148,7 +147,8 @@ func NewWithDownloadLimit(httpClient *http.Client, interval time.Duration, downl
 		return nil
 	}
 	c := &Client{http: &client, interval: interval, now: time.Now, wait: sleep,
-		budgets: make(map[string]budget), formatCache: make(map[string][]Format), prepareGate: make(chan struct{}, 1)}
+		budgets: make(map[string]budget), formatCache: make(map[string][]Format),
+		prepareGate: make(chan struct{}, 1), rejectedGrants: make(map[string]struct{})}
 	audio := client
 	base := client.Transport
 	if base == nil {
@@ -393,7 +393,8 @@ func (c *Client) jsonOnce(ctx context.Context, timeout time.Duration, base, meth
 			Asked     string
 			Available string
 		}
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 16384)).Decode(&body)
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16384))
+		_ = json.Unmarshal(raw, &body)
 		return resp.StatusCode >= 500, &HTTPError{
 			Status:    resp.StatusCode,
 			Code:      body.Error,
@@ -408,9 +409,20 @@ func (c *Client) jsonOnce(ctx context.Context, timeout time.Duration, base, meth
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16384))
 		return false, nil
 	}
+	const maxJSONBody = 8 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONBody+1))
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		return method == http.MethodGet, i18n.Errorf("failed to read response from site endpoint %s: %w", "读取站点接口 %s 响应失败: %w", endpoint, err)
+	}
+	if len(raw) > maxJSONBody {
+		return false, i18n.Errorf("site endpoint %s returned an oversized response", "站点接口 %s 返回响应过大", endpoint)
+	}
 	var body json.RawMessage
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&body); err != nil {
-		return false, i18n.Errorf("site endpoint %s returned invalid data", "站点接口 %s 返回无效数据", endpoint)
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return false, i18n.Errorf("site endpoint %s returned invalid data: %w", "站点接口 %s 返回无效数据: %w", endpoint, err)
 	}
 	var status struct{ Error string }
 	_ = json.Unmarshal(body, &status)
@@ -418,7 +430,7 @@ func (c *Client) jsonOnce(ctx context.Context, timeout time.Duration, base, meth
 		return false, &HTTPError{Status: resp.StatusCode, Code: status.Error, Endpoint: endpoint}
 	}
 	if err := json.Unmarshal(body, output); err != nil {
-		return false, i18n.Errorf("site endpoint %s returned an unrecognized payload: %v", "站点接口 %s 返回未识别的数据结构: %v", endpoint, err)
+		return false, i18n.Errorf("site endpoint %s returned an unrecognized payload: %w", "站点接口 %s 返回未识别的数据结构: %w", endpoint, err)
 	}
 	return false, nil
 }
@@ -454,7 +466,7 @@ func prepareError(err error) error {
 	}
 	var h *HTTPError
 	if errors.As(err, &h) && h.Status == http.StatusForbidden && !h.Challenged && h.Code != "" {
-		return fmt.Errorf("%w（%w）", ErrCredential, err)
+		return i18n.Errorf("%w (%w)", "%w（%w）", ErrCredential, err)
 	}
 	return err
 }
@@ -463,9 +475,7 @@ func (c *Client) SetGrant(grant string) {
 	trimmed := strings.TrimSpace(grant)
 	c.mu.Lock()
 	c.grant = grant
-	if strings.TrimSpace(c.rejectedGrant) == trimmed {
-		c.rejectedGrant = ""
-	}
+	delete(c.rejectedGrants, trimmed)
 	c.mu.Unlock()
 }
 
@@ -478,7 +488,19 @@ func (c *Client) invalidateGrant(grant string) {
 	if strings.TrimSpace(c.grant) == trimmed {
 		c.grant = ""
 	}
-	c.rejectedGrant = trimmed
+	if c.rejectedGrants == nil {
+		c.rejectedGrants = make(map[string]struct{})
+	}
+	now := c.now()
+	for old := range c.rejectedGrants {
+		if exp, err := config.Expiry(old); err != nil || !exp.After(now) {
+			delete(c.rejectedGrants, old)
+		}
+	}
+	if len(c.rejectedGrants) >= 64 {
+		clear(c.rejectedGrants)
+	}
+	c.rejectedGrants[trimmed] = struct{}{}
 	c.mu.Unlock()
 }
 
@@ -486,14 +508,18 @@ func (c *Client) selectGrant(fallback string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	if trimmed := strings.TrimSpace(c.grant); trimmed != "" && trimmed != c.rejectedGrant {
-		if exp, err := config.Expiry(c.grant); err == nil && exp.After(now) {
-			return c.grant
+	if trimmed := strings.TrimSpace(c.grant); trimmed != "" {
+		if _, rejected := c.rejectedGrants[trimmed]; !rejected {
+			if exp, err := config.Expiry(c.grant); err == nil && exp.After(now) {
+				return c.grant
+			}
 		}
 	}
-	if trimmed := strings.TrimSpace(fallback); trimmed != "" && trimmed != c.rejectedGrant {
-		if exp, err := config.Expiry(fallback); err == nil && exp.After(now) {
-			return fallback
+	if trimmed := strings.TrimSpace(fallback); trimmed != "" {
+		if _, rejected := c.rejectedGrants[trimmed]; !rejected {
+			if exp, err := config.Expiry(fallback); err == nil && exp.After(now) {
+				return fallback
+			}
 		}
 	}
 	return ""
@@ -522,10 +548,18 @@ func (c *Client) refreshGrant(ctx context.Context, cfg config.Config) (string, e
 		SP string `json:"sp"`
 	}
 	server := strings.TrimRight(strings.TrimSpace(cfg.CFBypassForScrapingServer), "/")
+	var bypassHeaders map[string]string
+	if tok := strings.TrimSpace(cfg.CFBypassForScrapingServerToken); tok != "" {
+		bypassHeaders = map[string]string{"x-auth-token": tok}
+	}
 	err := c.jsonWithTimeout(ctx, bypassJSONTimeout, server, http.MethodPost, "/turnstile", "/turnstile", nil, "",
-		q, &tokenOut, map[string]string{"x-auth-token": cfg.CFBypassForScrapingServerToken})
+		q, &tokenOut, bypassHeaders)
 	if err != nil {
-		return "", protectedError(err)
+		var h *HTTPError
+		if errors.As(err, &h) && h.Status == http.StatusUnauthorized {
+			return "", i18n.Error("bypass server authentication failed (HTTP 401); check token", "bypass 服务鉴权失败（HTTP 401），请检查 token")
+		}
+		return "", err
 	}
 	if tokenOut.Token == "" {
 		return "", i18n.Error("CF Bypass server did not return a valid token", "CF Bypass 服务未返回有效 token")
@@ -539,11 +573,10 @@ func (c *Client) refreshGrant(ctx context.Context, cfg config.Config) (string, e
 	if out.SP == "" {
 		return "", i18n.Error("site did not return a new credential", "站点未返回新的凭证")
 	}
+	trimmedSP := strings.TrimSpace(out.SP)
 	c.mu.Lock()
 	c.grant = out.SP
-	if c.rejectedGrant == out.SP {
-		c.rejectedGrant = ""
-	}
+	delete(c.rejectedGrants, trimmedSP)
 	c.mu.Unlock()
 	return out.SP, nil
 }

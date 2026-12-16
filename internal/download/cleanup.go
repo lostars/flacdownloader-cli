@@ -10,9 +10,28 @@ import (
 	"time"
 
 	"flacdownloader/internal/config"
+	"flacdownloader/internal/i18n"
 )
 
 const DefaultStaleCheckpointAge = 30 * 24 * time.Hour
+
+func acquireTaskLock(lockPath string) (*os.File, error) {
+	for range 4 {
+		lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			return nil, err
+		}
+		if err := lock(lf); err != nil {
+			_ = lf.Close()
+			return nil, err
+		}
+		if verifyLockInode(lf, lockPath) {
+			return lf, nil
+		}
+		_ = lf.Close()
+	}
+	return nil, i18n.Error("this download task is already running in another process", "这个下载任务正在另一个进程中处理")
+}
 
 func taskKeyHash(output, dir string, task Task) string {
 	albumID := ""
@@ -71,21 +90,20 @@ func CleanupTasksTempFiles(stateDir, outputDir string, cfg config.Config, tasks 
 		if dlStateDir != "" {
 			lockPath := filepath.Join(dlStateDir, key+".lock")
 			statePath := filepath.Join(dlStateDir, key+".json")
-			if lf, err := os.OpenFile(lockPath, os.O_RDWR, 0600); err == nil {
-				if err := lock(lf); err != nil {
-					// Another process holds the lock; skip touching its files.
-					_ = lf.Close()
-					continue
-				}
-				_ = os.Remove(statePath)
-				if root != nil {
-					_ = root.Remove(filepath.Join(dir, ".flacdownloader-"+key+".part"))
-				}
-				_ = lf.Close()
-				_ = os.Remove(lockPath)
+			if err := os.MkdirAll(dlStateDir, 0700); err != nil {
+				continue
+			}
+			lf, err := acquireTaskLock(lockPath)
+			if err != nil {
+				// Another process holds the lock (or lock dir inaccessible); skip touching its files.
 				continue
 			}
 			_ = os.Remove(statePath)
+			if root != nil {
+				_ = root.Remove(filepath.Join(dir, ".flacdownloader-"+key+".part"))
+			}
+			removeLockedFile(lf, lockPath)
+			continue
 		}
 		if root != nil {
 			_ = root.Remove(filepath.Join(dir, ".flacdownloader-"+key+".part"))
@@ -138,12 +156,8 @@ func CleanStaleCheckpoints(stateDir string, maxAge time.Duration) (int, error) {
 			continue
 		}
 		lockPath := filepath.Join(dir, key+".lock")
-		lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+		lf, err := acquireTaskLock(lockPath)
 		if err != nil {
-			continue
-		}
-		if err := lock(lf); err != nil {
-			_ = lf.Close()
 			continue
 		}
 		if isJSON {
@@ -153,8 +167,7 @@ func CleanStaleCheckpoints(stateDir string, maxAge time.Duration) (int, error) {
 		} else {
 			removed++
 		}
-		_ = lf.Close()
-		_ = os.Remove(lockPath)
+		removeLockedFile(lf, lockPath)
 	}
 	return removed, nil
 }

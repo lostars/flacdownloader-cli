@@ -32,27 +32,40 @@ type startupTask struct {
 }
 
 func (m *Model) startupTasks() []startupTask {
+	// Snapshot all Model fields synchronously on the main goroutine before
+	// handing closures to Bubble Tea's background workers (avoids data races
+	// with Update() mutating m.cfg.FDSP, etc.).
+	client := m.client
+	baseCtx := m.ctx
+	cfg := m.cfg
+	stateDir := m.paths.State
+
 	return []startupTask{
 		{
 			name:    "maintenance",
 			timeout: 8 * time.Second,
 			run: func(ctx context.Context) tea.Msg {
-				if m.client == nil {
+				if client == nil {
 					return maintenanceStatus(false)
 				}
-				enabled, err := m.client.Maintenance(ctx)
+				enabled, err := client.Maintenance(ctx)
 				return maintenanceStatus(enabled && err == nil)
 			},
 		},
 		{
 			name:    "config-check",
 			timeout: 8 * time.Second,
-			run:     m.runStartupConfigCheck,
+			run: func(ctx context.Context) tea.Msg {
+				return checkStartupConfig(ctx, baseCtx, client, cfg)
+			},
 		},
 		{
 			name:    "stale-checkpoints",
 			timeout: 15 * time.Second,
-			run:     m.runStaleCheckpointCleanup,
+			run: func(_ context.Context) tea.Msg {
+				_, _ = download.CleanStaleCheckpoints(stateDir, download.DefaultStaleCheckpointAge)
+				return nil
+			},
 		},
 	}
 }
@@ -77,18 +90,18 @@ func (m *Model) runStartupTasks() []tea.Cmd {
 }
 
 func (m *Model) startupCheck() tea.Cmd {
-	cfg := m.cfg
-	client := m.client
-	ctxBase := m.ctx
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(ctxBase, 8*time.Second)
-		defer cancel()
-		return checkStartupConfig(ctx, ctxBase, client, cfg)
+	for _, task := range m.startupTasks() {
+		if task.name == "config-check" {
+			t := task
+			baseCtx := m.ctx
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(baseCtx, t.timeout)
+				defer cancel()
+				return t.run(ctx)
+			}
+		}
 	}
-}
-
-func (m *Model) runStartupConfigCheck(ctx context.Context) tea.Msg {
-	return checkStartupConfig(ctx, m.ctx, m.client, m.cfg)
+	return nil
 }
 
 func checkStartupConfig(ctx, baseCtx context.Context, client interface {
@@ -118,11 +131,6 @@ func checkStartupConfig(ctx, baseCtx context.Context, client interface {
 	if !exp.After(time.Now()) {
 		return startupCheckWarning(i18n.T("fd_sp has expired; please renew it", "fd_sp 已过期，请更新配置"))
 	}
-	return nil
-}
-
-func (m *Model) runStaleCheckpointCleanup(_ context.Context) tea.Msg {
-	_, _ = download.CleanStaleCheckpoints(m.paths.State, download.DefaultStaleCheckpointAge)
 	return nil
 }
 

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
@@ -9,6 +10,17 @@ import (
 
 	"flacdownloader/internal/i18n"
 )
+
+func readLimitedYAML(reader io.Reader) (*yaml.Node, error) {
+	data, err := io.ReadAll(io.LimitReader(reader, configLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > configLimit {
+		return nil, i18n.Error("config file exceeds 1 MiB size limit", "配置文件大小超过 1 MiB 上限")
+	}
+	return yamlDocument(bytes.NewReader(data))
+}
 
 func yamlDocument(reader io.Reader) (*yaml.Node, error) {
 	decoder := yaml.NewDecoder(reader)
@@ -36,7 +48,7 @@ func saveYAML(path string, cfg Config) error {
 	doc := emptyYAML()
 	file, err := os.Open(path)
 	if err == nil {
-		doc, err = yamlDocument(io.LimitReader(file, configLimit))
+		doc, err = readLimitedYAML(file)
 		_ = file.Close()
 		if err == nil {
 			err = doc.Decode(new(Config))

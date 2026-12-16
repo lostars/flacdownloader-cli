@@ -24,16 +24,16 @@ type loaded struct {
 	autoPrefer   bool
 	enqueueAlbum bool
 	fromAlbum    bool
-	err         error
-	appendPage  bool
-	tracks      []site.Track
-	topCharts   *site.TopCharts
-	albums      []site.Album
-	album       site.Album
-	formats     []site.Format
-	resolved    *site.Track
-	more        bool
-	advance     int
+	err          error
+	appendPage   bool
+	tracks       []site.Track
+	topCharts    *site.TopCharts
+	albums       []site.Album
+	album        site.Album
+	formats      []site.Format
+	resolved     *site.Track
+	more         bool
+	advance      int
 }
 
 func (m *Model) cancelLoad() {
@@ -142,6 +142,9 @@ func (m *Model) fetchAlbum(ctx context.Context, source site.Source, id site.ID) 
 		}
 		var opts []site.Format
 		for _, t := range album.Tracks {
+			if !t.Available() {
+				continue
+			}
 			if t.Lossless == nil || *t.Lossless {
 				if fetched, err := m.client.Formats(ctx, t); err == nil {
 					opts = fetched
@@ -297,6 +300,10 @@ func (m *Model) search(appendPage bool) tea.Cmd {
 }
 
 func (m *Model) selectTrack(t site.Track, resolve, autoPrefer bool) tea.Cmd {
+	if !t.Available() {
+		m.status = i18n.T("This track is unavailable in the current region", "此曲在当前地区不可用")
+		return nil
+	}
 	// Deezer uses fixed formats and its download endpoints only need url/title/artist,
 	// so both search results and Top Charts can open/apply formats immediately.
 	if t.Source == site.Deezer {
@@ -356,17 +363,26 @@ func (m *Model) finishLoad(msg loaded) tea.Cmd {
 			m.status = i18n.T("Album has no downloadable tracks", "该专辑没有可下载的曲目")
 			return nil
 		}
+		available := msg.album.AvailableTracks()
+		if len(available) == 0 {
+			m.status = i18n.T("All tracks in this album are unavailable in the current region", "该专辑所有曲目在当前地区均不可用")
+			return nil
+		}
 		format, ok := site.SelectFormat(msg.formats, m.cfg.PreferPolicy)
 		if !ok {
 			m.status = i18n.T("No downloadable format available", "没有可下载的音质格式")
 			return nil
 		}
 		alb := msg.album
-		tasks := make([]download.Task, 0, len(alb.Tracks))
-		for _, track := range alb.Tracks {
+		tasks := make([]download.Task, 0, len(available))
+		for _, track := range available {
 			tasks = append(tasks, download.Task{Track: track, Format: format, Album: &alb})
 		}
-		return m.enqueue(tasks, albumTitle(alb))
+		cmd := m.enqueue(tasks, albumTitle(alb))
+		if skipped := len(msg.album.Tracks) - len(available); skipped > 0 {
+			m.showToast(i18n.Tf("Skipped %d unavailable track(s)", "已自动跳过 %d 首地区不可用曲目", skipped))
+		}
+		return cmd
 	}
 	if msg.openFormats {
 		if msg.autoPrefer && strings.TrimSpace(m.cfg.PreferPolicy) != "" {
@@ -467,8 +483,10 @@ func (m *Model) finishLoad(msg loaded) tea.Cmd {
 		m.album = msg.album
 		m.albumFormats = msg.formats
 		m.selected = make(map[int]bool, len(m.album.Tracks))
-		for i := range m.album.Tracks {
-			m.selected[i] = true
+		for i, t := range m.album.Tracks {
+			if t.Available() {
+				m.selected[i] = true
+			}
 		}
 		m.catalogRev++
 		return m.syncActiveCover(false)

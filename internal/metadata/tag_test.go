@@ -187,9 +187,9 @@ func TestTryWriteFLACInPlace(t *testing.T) {
 
 	cover := imageFixture(t)
 	tags := site.Metadata{Title: "原地写入", Artist: "艺人", Album: "专辑"}
-	ok, err := TryWriteFLACInPlace(t.Context(), f, tags, cover)
-	if err != nil || !ok {
-		t.Fatalf("in-place write = (%v, %v), want (true, nil)", ok, err)
+	ok, modified, err := TryWriteFLACInPlace(t.Context(), f, tags, cover)
+	if err != nil || !ok || !modified {
+		t.Fatalf("in-place write = (%v, %v, %v), want (true, true, nil)", ok, modified, err)
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		t.Fatal(err)
@@ -226,8 +226,80 @@ func TestTryWriteFLACInPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tightFile.Close() }()
-	ok, err = TryWriteFLACInPlace(t.Context(), tightFile, tags, Cover{Data: make([]byte, 8192), MIME: "image/png", Width: 2, Height: 2, Depth: 24})
-	if err != nil || ok {
-		t.Fatalf("oversized in-place write = (%v, %v), want (false, nil)", ok, err)
+	ok, modified, err = TryWriteFLACInPlace(t.Context(), tightFile, tags, Cover{Data: make([]byte, 8192), MIME: "image/png", Width: 2, Height: 2, Depth: 24})
+	if err != nil || ok || modified {
+		t.Fatalf("oversized in-place write = (%v, %v, %v), want (false, false, nil)", ok, modified, err)
+	}
+}
+
+type corruptOnVerifyRWS struct {
+	data    []byte
+	pos     int64
+	written bool
+}
+
+func (c *corruptOnVerifyRWS) Read(p []byte) (int, error) {
+	if c.pos >= int64(len(c.data)) {
+		return 0, io.EOF
+	}
+	n := copy(p, c.data[c.pos:])
+	c.pos += int64(n)
+	return n, nil
+}
+
+func (c *corruptOnVerifyRWS) Write(p []byte) (int, error) {
+	c.written = true
+	// Corrupt the header during write to simulate read-back verification failure after modification.
+	end := c.pos + int64(len(p))
+	if end > int64(len(c.data)) {
+		c.data = append(c.data, make([]byte, end-int64(len(c.data)))...)
+	}
+	copy(c.data[c.pos:], p)
+	if len(c.data) >= 4 {
+		c.data[0] = 'X'
+	}
+	c.pos = end
+	return len(p), nil
+}
+
+func (c *corruptOnVerifyRWS) Seek(offset int64, whence int) (int64, error) {
+	var next int64
+	switch whence {
+	case io.SeekStart:
+		next = offset
+	case io.SeekCurrent:
+		next = c.pos + offset
+	case io.SeekEnd:
+		next = int64(len(c.data)) + offset
+	}
+	c.pos = next
+	return next, nil
+}
+
+func TestTryWriteFLACInPlaceReportsModifiedOnVerifyFailure(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("testdata", "silence.flac"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := bufio.NewReader(bytes.NewReader(src))
+	origBlocks, err := readFLAC(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origAudio, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var padded bytes.Buffer
+	paddedBlocks := append(slices.Clone(origBlocks), flacBlock{kind: 1, data: make([]byte, 4096)})
+	if err := writeFLAC(&padded, paddedBlocks); err != nil {
+		t.Fatal(err)
+	}
+	padded.Write(origAudio)
+
+	rws := &corruptOnVerifyRWS{data: padded.Bytes()}
+	ok, modified, err := TryWriteFLACInPlace(t.Context(), rws, site.Metadata{Title: "bad"}, Cover{})
+	if err == nil || ok || !modified {
+		t.Fatalf("corrupted in-place write = (%v, %v, %v), want (false, true, non-nil)", ok, modified, err)
 	}
 }

@@ -126,14 +126,14 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 	key := taskKeyHash(output, dir, task)
 	statePath := filepath.Join(stateDir, key+".json")
 	part := filepath.Join(dir, ".flacdownloader-"+key+".part")
-	lockfile, err := os.OpenFile(filepath.Join(stateDir, key+".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	lockfile, err := acquireTaskLock(filepath.Join(stateDir, key+".lock"))
 	if err != nil {
+		if isLockContention(err) {
+			return Result{}, i18n.Error("this download task is already running in another process", "这个下载任务正在另一个进程中处理")
+		}
 		return Result{}, err
 	}
 	defer func() { _ = lockfile.Close() }()
-	if err := lock(lockfile); err != nil {
-		return Result{}, i18n.Error("this download task is already running in another process", "这个下载任务正在另一个进程中处理")
-	}
 	state, err := readCheckpoint(statePath)
 	if err != nil {
 		return Result{}, err
@@ -295,6 +295,11 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 		return Result{}, err
 	}
 	if err := ensureTarget(d.name, ext); err != nil {
+		if errors.Is(err, errSkip) {
+			_ = raw.Close()
+			_ = root.Remove(part)
+			_ = os.Remove(statePath)
+		}
 		return skipped(output, target, err)
 	}
 
@@ -323,8 +328,13 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 	stage := sourcePath
 	inPlace := false
 	if ext == ".flac" {
-		ok, tagErr := metadata.TryWriteFLACInPlace(ctx, raw, tags, cover)
+		ok, modified, tagErr := metadata.TryWriteFLACInPlace(ctx, raw, tags, cover)
 		if tagErr != nil {
+			if modified {
+				_ = raw.Close()
+				_ = resetPart(root, part, statePath, &state)
+				return Result{}, tagErr
+			}
 			if ctx.Err() != nil {
 				return Result{}, ctx.Err()
 			}
@@ -377,6 +387,10 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 		}
 	}
 	if err := publish(ctx, observer, root, output, stage, target, prior); err != nil {
+		if errors.Is(err, errSkip) {
+			_ = root.Remove(part)
+			_ = os.Remove(statePath)
+		}
 		return skipped(output, target, err)
 	}
 	if task.Album != nil && len(cover.Data) > 0 {
@@ -409,7 +423,7 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 		receipt.From = "album"
 	}
 	if task.Track.Source != site.Qobuz || state.Job == "" {
-		ackCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		ackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		_ = m.Site.Done(ackCtx, task.Track.Source, state.Job, receipt)
 		cancel()
 	}
@@ -538,8 +552,11 @@ func (m *Manager) queue(ctx context.Context, task Task, statePath string, state 
 			if err := writeCheckpoint(statePath, *state, false); err != nil {
 				return delivery{}, err
 			}
-			if job.ErrorType == "structural" || job.Error == "no_disponible" {
+			if isRegionUnavailableJob(job) {
 				return delivery{}, i18n.Error("this track is unavailable in the server region", "此曲在当前服务区域不可用")
+			}
+			if detail := queueJobFailureDetail(job); detail != "" {
+				return delivery{}, i18n.Errorf("site queue job failed (%s)", "站点队列任务失败（%s）", detail)
 			}
 			return delivery{}, i18n.Error("site queue job failed", "站点队列任务失败")
 		case "mirror":
@@ -553,6 +570,51 @@ func (m *Manager) queue(ctx context.Context, task Task, statePath string, state 
 			}
 		}
 	}
+}
+
+func isRegionUnavailableJob(job site.Job) bool {
+	if job.ErrorType == "structural" || job.Error == "no_disponible" {
+		return true
+	}
+	text := strings.ToLower(strings.TrimSpace(job.Error + " " + job.Message))
+	if text == "" {
+		return false
+	}
+	return strings.Contains(text, "no está en el catálogo") ||
+		strings.Contains(text, "no esta en el catalogo") ||
+		strings.Contains(text, "no disponible en") ||
+		strings.Contains(text, "not available in") ||
+		strings.Contains(text, "not in the catalog")
+}
+
+func queueJobFailureDetail(job site.Job) string {
+	clean := func(s string) string {
+		s = strings.Join(strings.Fields(s), " ")
+		if runes := []rune(s); len(runes) > 160 {
+			return string(runes[:160]) + "…"
+		}
+		return s
+	}
+	var parts []string
+	if status := clean(job.Status); status != "" && status != "error" && status != "failed" {
+		parts = append(parts, status)
+	}
+	if errType := clean(job.ErrorType); errType != "" {
+		parts = append(parts, errType)
+	}
+	errMsg := clean(job.Error)
+	if errMsg != "" {
+		parts = append(parts, errMsg)
+	}
+	if msg := clean(job.Message); msg != "" && msg != errMsg {
+		parts = append(parts, msg)
+	}
+	if len(parts) == 0 {
+		if status := clean(job.Status); status != "" {
+			parts = append(parts, status)
+		}
+	}
+	return strings.Join(parts, ": ")
 }
 
 func wait(ctx context.Context, duration time.Duration) error {
@@ -578,7 +640,7 @@ func readCheckpoint(path string) (checkpoint, error) {
 	defer func() { _ = f.Close() }()
 	err = json.NewDecoder(io.LimitReader(f, 16<<10)).Decode(&state)
 	if err != nil {
-		return state, i18n.Error("failed to read download recovery checkpoint", "下载恢复记录无法读取")
+		return state, i18n.Errorf("failed to read download recovery checkpoint %s: %w", "下载恢复记录 %s 无法读取: %w", path, err)
 	}
 	return state, nil
 }
@@ -730,6 +792,23 @@ func pruneStaleLocks(stateDir, activeName string) {
 		if _, err := os.Stat(stateFile); err == nil {
 			continue
 		}
-		_ = os.Remove(filepath.Join(stateDir, name))
+		lockPath := filepath.Join(stateDir, name)
+		lf, err := os.OpenFile(lockPath, os.O_RDWR, 0600)
+		if err != nil {
+			continue
+		}
+		if err := lock(lf); err != nil {
+			_ = lf.Close()
+			continue
+		}
+		if !verifyLockInode(lf, lockPath) {
+			_ = lf.Close()
+			continue
+		}
+		if _, err := os.Stat(stateFile); err == nil {
+			_ = lf.Close()
+			continue
+		}
+		removeLockedFile(lf, lockPath)
 	}
 }

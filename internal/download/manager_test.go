@@ -679,3 +679,95 @@ func TestCleanupTasksTempFilesPreservesUserAudio(t *testing.T) {
 		t.Fatalf("already downloaded user audio must NOT be removed: %v", err)
 	}
 }
+
+func TestCoverCacheFetchPanicDoesNotDeadlockWaiters(t *testing.T) {
+	cache := NewCoverCache(4, 1<<20)
+	const coverURL = "https://example.test/cover.jpg"
+	started := make(chan struct{})
+	release := make(chan struct{})
+	panicked := make(chan any, 1)
+	go func() {
+		defer func() { panicked <- recover() }()
+		_, _ = cache.Get(t.Context(), coverURL, func(context.Context) (metadata.Cover, error) {
+			close(started)
+			<-release
+			panic("boom")
+		})
+	}()
+	<-started
+	cache.mu.Lock()
+	call := cache.inflight[coverURL]
+	cache.mu.Unlock()
+	if call == nil {
+		t.Fatal("expected inflight call entry")
+	}
+	close(release)
+	if r := <-panicked; r != "boom" {
+		t.Fatalf("expected panic boom, got %v", r)
+	}
+	select {
+	case <-call.done:
+		if call.err == nil {
+			t.Fatal("inflight call should record error after fetch panic")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiter channel deadlocked after fetch panic")
+	}
+	// Subsequent fetch for the same URL must succeed cleanly.
+	got, err := cache.Get(t.Context(), coverURL, func(context.Context) (metadata.Cover, error) {
+		return metadata.Cover{Data: []byte("ok"), MIME: "image/jpeg"}, nil
+	})
+	if err != nil || string(got.Data) != "ok" {
+		t.Fatalf("subsequent Get = (%+v, %v)", got, err)
+	}
+}
+
+func TestPruneStaleLocksSkipsLockedFile(t *testing.T) {
+	dir := t.TempDir()
+	lockedPath := filepath.Join(dir, "active.lock")
+	stalePath := filepath.Join(dir, "stale.lock")
+	for _, p := range []string{lockedPath, stalePath} {
+		if err := os.WriteFile(p, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		old := time.Now().Add(-48 * time.Hour)
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lf, err := acquireTaskLock(lockedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lf.Close() }()
+
+	lastLockPrune.Store(0)
+	pruneStaleLocks(dir, "other.lock")
+	if _, err := os.Stat(lockedPath); err != nil {
+		t.Fatalf("active locked file should not be pruned: %v", err)
+	}
+	if _, err := os.Stat(stalePath); !os.IsNotExist(err) {
+		t.Fatalf("unlocked stale lock file should be pruned, err=%v", err)
+	}
+}
+
+func TestQueueJobFailureDetail(t *testing.T) {
+	cases := []struct {
+		job  site.Job
+		want string
+	}{
+		{site.Job{Status: "error", Error: "download_timeout"}, "download_timeout"},
+		{site.Job{Status: "failed", ErrorType: "upstream", Error: "token expired"}, "upstream: token expired"},
+		{site.Job{Status: "expired"}, "expired"},
+		{site.Job{Status: "cancelled", Message: "queue timeout"}, "cancelled: queue timeout"},
+		{site.Job{Status: "error"}, "error"},
+	}
+	for _, tc := range cases {
+		if got := queueJobFailureDetail(tc.job); got != tc.want {
+			t.Fatalf("queueJobFailureDetail(%+v) = %q, want %q", tc.job, got, tc.want)
+		}
+	}
+	if !isRegionUnavailableJob(site.Job{Status: "error", Error: "La pista no está en el catálogo de Qobuz para esta región"}) {
+		t.Fatal("Spanish Qobuz catalog region error should be recognized as region unavailable")
+	}
+}
