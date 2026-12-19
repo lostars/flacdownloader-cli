@@ -13,7 +13,22 @@ import (
 	"flacdownloader/internal/site"
 )
 
-const coverDebounceDelay = 60 * time.Millisecond
+const (
+	coverDebounceDelay = 60 * time.Millisecond
+	rawCoverPaintDelay = 25 * time.Millisecond
+)
+
+type rawCoverRect struct {
+	row, col, cols, rows int
+}
+
+type coverViewportInfo struct {
+	originRow int
+	originCol int
+	width     int
+	height    int
+	dedicated bool
+}
 
 type coverPreview struct {
 	url              string
@@ -26,6 +41,8 @@ type coverPreview struct {
 	pngData          []byte
 	cache            *previewArtCache
 	kittyDetected    bool
+	iterm2Detected   bool
+	sixelDetected    bool
 	trueColorApplied bool
 	nextID           uint8
 	kittyID          uint8
@@ -36,12 +53,16 @@ type coverPreview struct {
 	pendingKittyURL  string
 	pendingKittyCols int
 	pendingKittyRows int
-	halfLines        []string
-	halfCols         int
-	halfRows         int
-	pendingHalfURL   string
-	pendingHalfCols  int
-	pendingHalfRows  int
+	rawURL           string
+	rawMode          coverMode
+	rawRect          rawCoverRect
+	rawPayload       string
+	rawPainted       bool
+	rawPaintSeq      int
+	pendingRawURL    string
+	pendingRawMode   coverMode
+	pendingRawCols   int
+	pendingRawRows   int
 	pendingEncodeURL string
 }
 
@@ -58,13 +79,13 @@ type coverLoaded struct {
 }
 
 type coverRendered struct {
-	url       string
-	mode      coverMode
-	cols      int
-	rows      int
-	pngData   []byte
-	halfLines []string
-	err       error
+	url        string
+	mode       coverMode
+	cols       int
+	rows       int
+	pngData    []byte
+	rawPayload string
+	err        error
 }
 
 type coverUploaded struct {
@@ -72,6 +93,14 @@ type coverUploaded struct {
 	id   uint8
 	cols int
 	rows int
+}
+
+type coverRawPaintDue struct {
+	seq int
+}
+
+func needsEncodedPNG(mode coverMode) bool {
+	return mode == coverKitty || mode == coverITerm2
 }
 
 func (m *Model) activeCoverURL() string {
@@ -94,16 +123,39 @@ func (m *Model) activeCoverURL() string {
 	return ""
 }
 
-func (m *Model) coverViewport() (width, height int, ok bool) {
+func (m *Model) hasCoverOverlay() bool {
+	return m.helpOpen || m.formatOpen || m.quitConfirm || m.queue.open
+}
+
+func (m *Model) coverViewport() (coverViewportInfo, bool) {
+	active := m.displayPage()
 	l := m.layout()
-	rightH := max(1, l.height-5)
+	header := m.headerLines(active, l)
+	topGap := 0
+	if !l.compact {
+		topGap = 1
+	}
+	bodyH := m.bodyHeightFor(active, l)
+	originRow := len(header) + topGap + 1
 	if l.split {
-		return l.rightWidth, rightH, true
+		return coverViewportInfo{
+			originRow: originRow,
+			originCol: l.padX + l.leftWidth + paneDividerWidth + 1,
+			width:     l.rightWidth,
+			height:    bodyH,
+			dedicated: false,
+		}, true
 	}
-	if m.displayPage() == detailPage {
-		return l.innerWidth, rightH, true
+	if active == detailPage {
+		return coverViewportInfo{
+			originRow: originRow,
+			originCol: l.padX + 1,
+			width:     l.innerWidth,
+			height:    bodyH,
+			dedicated: true,
+		}, true
 	}
-	return 0, 0, false
+	return coverViewportInfo{}, false
 }
 
 func (m *Model) hasCachedPreviewCover(coverURL string) bool {
@@ -134,53 +186,59 @@ func (m *Model) syncActiveCover(debounce bool) tea.Cmd {
 	if target == "" {
 		m.cover.debounceSeq++
 		m.cancelCoverFetch()
-		if !m.queue.open && !m.helpOpen && !m.formatOpen && !m.quitConfirm {
-			return m.clearKittyCover()
+		clearRaw := m.resetRawCover()
+		if !m.hasCoverOverlay() {
+			return tea.Batch(clearRaw, m.clearKittyCover())
 		}
-		return nil
+		return clearRaw
 	}
 	mode := m.coverMode()
-	if mode == coverNone {
+	if !mode.supportsImage() {
 		m.cancelCoverFetch()
-		return m.clearKittyCover()
+		return tea.Batch(m.resetRawCover(), m.clearKittyCover())
 	}
-	if _, _, ok := m.coverViewport(); !ok {
+	if _, ok := m.coverViewport(); !ok {
 		m.cancelCoverFetch()
-		return m.clearKittyCover()
+		return tea.Batch(m.resetRawCover(), m.clearKittyCover())
+	}
+	if m.hasCoverOverlay() && mode.isRawOverlay() {
+		return m.clearRawCover()
 	}
 	if m.cover.url == target && m.cover.img != nil {
 		m.cover.debounceSeq++
 		return tea.Batch(m.syncCoverRender(), m.prefetchNeighborCovers())
 	}
+	var clearCmd tea.Cmd
+	if m.cover.rawURL != "" && m.cover.rawURL != target {
+		clearCmd = m.resetRawCover()
+	}
 	if m.cover.cache != nil {
-		if art, ok := m.cover.cache.get(target); ok && art.img != nil && (mode != coverKitty || len(art.pngData) > 0) {
+		if art, ok := m.cover.cache.get(target); ok && art.img != nil && (!needsEncodedPNG(mode) || len(art.pngData) > 0) {
 			m.cancelCoverFetch()
 			m.cover.debounceSeq++
 			m.cover.errURL, m.cover.err = "", ""
 			m.cover.url = target
 			m.cover.img = art.img
 			m.cover.pngData = art.pngData
-			m.cover.halfLines = nil
-			m.cover.halfCols, m.cover.halfRows = 0, 0
-			return tea.Batch(m.syncCoverRender(), m.prefetchNeighborCovers())
+			return tea.Batch(clearCmd, m.syncCoverRender(), m.prefetchNeighborCovers())
 		}
 	}
 	if m.client == nil || m.covers == nil {
-		return nil
+		return clearCmd
 	}
 	if m.cover.loadingURL == target {
-		return nil
+		return clearCmd
 	}
 	m.cancelCoverFetch()
 	if debounce && m.displayPage() != albumTracks && !m.hasCachedPreviewCover(target) {
 		m.cover.debounceSeq++
 		seq := m.cover.debounceSeq
-		return tea.Tick(coverDebounceDelay, func(time.Time) tea.Msg {
+		return tea.Batch(clearCmd, tea.Tick(coverDebounceDelay, func(time.Time) tea.Msg {
 			return coverDebounce{seq: seq, url: target}
-		})
+		}))
 	}
 	m.cover.debounceSeq++
-	return tea.Batch(m.fetchCover(target), m.prefetchNeighborCovers())
+	return tea.Batch(clearCmd, m.fetchCover(target), m.prefetchNeighborCovers())
 }
 
 func loadPreviewArt(
@@ -193,7 +251,7 @@ func loadPreviewArt(
 ) (previewArt, error) {
 	if artCache != nil {
 		if art, ok := artCache.get(coverURL); ok && art.img != nil {
-			if mode != coverKitty || len(art.pngData) > 0 {
+			if !needsEncodedPNG(mode) || len(art.pngData) > 0 {
 				return art, nil
 			}
 			pngData, err := encodeKittyPNG(art.img)
@@ -234,7 +292,7 @@ func loadPreviewArt(
 		return previewArt{}, err
 	}
 	var pngData []byte
-	if mode == coverKitty {
+	if needsEncodedPNG(mode) {
 		pngData, err = encodeKittyPNG(img)
 		if err != nil {
 			return previewArt{}, err
@@ -252,7 +310,7 @@ func (m *Model) fetchCover(coverURL string) tea.Cmd {
 		return nil
 	}
 	mode := m.coverMode()
-	if _, _, ok := m.coverViewport(); mode == coverNone || !ok {
+	if _, ok := m.coverViewport(); !mode.supportsImage() || !ok {
 		return nil
 	}
 	if m.cover.url == coverURL && m.cover.img != nil {
@@ -323,7 +381,7 @@ func (m *Model) prefetchNeighborCovers() tea.Cmd {
 		return nil
 	}
 	mode := m.coverMode()
-	if _, _, ok := m.coverViewport(); mode == coverNone || !ok {
+	if _, ok := m.coverViewport(); !mode.supportsImage() || !ok {
 		return nil
 	}
 	urls := m.neighborCoverURLs()
@@ -360,35 +418,44 @@ func (m *Model) syncCoverRender() tea.Cmd {
 		return nil
 	}
 	mode := m.coverMode()
-	if mode == coverNone {
-		return m.clearKittyCover()
+	if !mode.supportsImage() {
+		return tea.Batch(m.resetRawCover(), m.clearKittyCover())
 	}
-	viewW, viewH, ok := m.coverViewport()
+	vp, ok := m.coverViewport()
 	if !ok {
-		return nil
+		return tea.Batch(m.resetRawCover(), m.clearKittyCover())
 	}
 	b := m.cover.img.Bounds()
-	cols, rows := coverBox(viewW, viewH, b.Dx(), b.Dy(), terminalCellAspect())
+	cols, rows := coverBoxFor(vp.width, vp.height, b.Dx(), b.Dy(), terminalCellAspect(), vp.dedicated)
 	if cols == 0 || rows == 0 {
-		return nil
+		return tea.Batch(m.resetRawCover(), m.clearKittyCover())
 	}
+
+	var cleanupCmd tea.Cmd
+	if mode != coverKitty && (m.cover.kittyID != 0 || m.cover.pendingKittyID != 0) {
+		cleanupCmd = m.clearKittyCover()
+	}
+	if !mode.isRawOverlay() && (m.cover.rawPainted || m.cover.rawURL != "") {
+		cleanupCmd = tea.Batch(cleanupCmd, m.resetRawCover())
+	}
+
 	if mode == coverKitty {
 		if (m.cover.kittyID != 0 && m.cover.kittyURL == target && m.cover.kittyCols == cols && m.cover.kittyRows == rows) ||
 			(m.cover.pendingKittyID != 0 && m.cover.pendingKittyURL == target && m.cover.pendingKittyCols == cols && m.cover.pendingKittyRows == rows) {
-			return nil
+			return cleanupCmd
 		}
 		if len(m.cover.pngData) == 0 {
 			if m.cover.pendingEncodeURL == target {
-				return nil
+				return cleanupCmd
 			}
 			m.cover.pendingEncodeURL = target
 			img := m.cover.img
 			u := target
 			c, r := cols, rows
-			return func() tea.Msg {
+			return tea.Batch(cleanupCmd, func() tea.Msg {
 				data, err := encodeKittyPNG(img)
 				return coverRendered{url: u, mode: coverKitty, cols: c, rows: r, pngData: data, err: err}
-			}
+			})
 		}
 		id := m.cover.nextID
 		if id < 16 {
@@ -409,27 +476,116 @@ func (m *Model) syncCoverRender() tea.Cmd {
 		seq.WriteString(kittyTransmitPNG(id, cols, rows, m.cover.pngData))
 		m.cover.kittyID, m.cover.kittyURL, m.cover.kittyCols, m.cover.kittyRows = 0, "", 0, 0
 		m.cover.pendingKittyID, m.cover.pendingKittyURL, m.cover.pendingKittyCols, m.cover.pendingKittyRows = id, target, cols, rows
-		return tea.Sequence(
+		return tea.Batch(cleanupCmd, tea.Sequence(
 			tea.Raw(seq.String()),
 			func() tea.Msg {
 				return coverUploaded{url: target, id: id, cols: cols, rows: rows}
 			},
-		)
+		))
 	}
-	if len(m.cover.halfLines) == rows && m.cover.halfCols == cols && m.cover.halfRows == rows {
+
+	if mode.isRawOverlay() {
+		if m.hasCoverOverlay() {
+			return tea.Batch(cleanupCmd, m.clearRawCover())
+		}
+		rect := rawCoverRect{row: vp.originRow, col: vp.originCol, cols: cols, rows: rows}
+		if mode == coverITerm2 {
+			if len(m.cover.pngData) == 0 {
+				if m.cover.pendingEncodeURL == target {
+					return cleanupCmd
+				}
+				m.cover.pendingEncodeURL = target
+				img := m.cover.img
+				u := target
+				c, r := cols, rows
+				return tea.Batch(cleanupCmd, func() tea.Msg {
+					data, err := encodeKittyPNG(img)
+					return coverRendered{url: u, mode: coverITerm2, cols: c, rows: r, pngData: data, err: err}
+				})
+			}
+			if m.cover.rawURL == target && m.cover.rawMode == coverITerm2 && m.cover.rawRect.cols == cols && m.cover.rawRect.rows == rows && m.cover.rawPayload != "" {
+				if m.cover.rawPainted && m.cover.rawRect == rect {
+					return cleanupCmd
+				}
+				clearOld := m.clearRawCover()
+				m.cover.rawRect = rect
+				return tea.Batch(cleanupCmd, clearOld, m.scheduleRawCoverPaint())
+			}
+			payload := iterm2EncodeSeq(cols, rows, m.cover.pngData)
+			if payload == "" {
+				return cleanupCmd
+			}
+			clearOld := m.clearRawCover()
+			m.cover.rawURL = target
+			m.cover.rawMode = coverITerm2
+			m.cover.rawRect = rect
+			m.cover.rawPayload = payload
+			return tea.Batch(cleanupCmd, clearOld, m.scheduleRawCoverPaint())
+		}
+
+		// coverSixel
+		cellW, cellH, okPx := cellPixelsFunc()
+		if okPx {
+			if m.cover.rawURL == target && m.cover.rawMode == coverSixel && m.cover.rawRect.cols == cols && m.cover.rawRect.rows == rows && m.cover.rawPayload != "" {
+				if m.cover.rawPainted && m.cover.rawRect == rect {
+					return cleanupCmd
+				}
+				clearOld := m.clearRawCover()
+				m.cover.rawRect = rect
+				return tea.Batch(cleanupCmd, clearOld, m.scheduleRawCoverPaint())
+			}
+			if m.cover.pendingRawURL == target && m.cover.pendingRawMode == coverSixel && m.cover.pendingRawCols == cols && m.cover.pendingRawRows == rows {
+				return cleanupCmd
+			}
+			clearOld := m.clearRawCover()
+			m.cover.pendingRawURL, m.cover.pendingRawMode = target, coverSixel
+			m.cover.pendingRawCols, m.cover.pendingRawRows = cols, rows
+			img := m.cover.img
+			u := target
+			c, r := cols, rows
+			return tea.Batch(cleanupCmd, clearOld, func() tea.Msg {
+				payload := encodeSixelSeq(img, c, r, cellW, cellH)
+				return coverRendered{url: u, mode: coverSixel, cols: c, rows: r, rawPayload: payload}
+			})
+		}
+	}
+
+	return cleanupCmd
+}
+
+func (m *Model) scheduleRawCoverPaint() tea.Cmd {
+	m.cover.rawPaintSeq++
+	seq := m.cover.rawPaintSeq
+	return tea.Tick(rawCoverPaintDelay, func(time.Time) tea.Msg {
+		return coverRawPaintDue{seq: seq}
+	})
+}
+
+func (m *Model) clearRawCover() tea.Cmd {
+	m.cover.rawPaintSeq++
+	if !m.cover.rawPainted {
 		return nil
 	}
-	if m.cover.pendingHalfURL == target && m.cover.pendingHalfCols == cols && m.cover.pendingHalfRows == rows {
+	rect := m.cover.rawRect
+	m.cover.rawPainted = false
+	seq := rawOverlayClearSeq(rect.row, rect.col, rect.cols, rect.rows)
+	if seq == "" {
 		return nil
 	}
-	m.cover.pendingHalfURL, m.cover.pendingHalfCols, m.cover.pendingHalfRows = target, cols, rows
-	img := m.cover.img
-	u := target
-	c, r := cols, rows
-	return func() tea.Msg {
-		lines := renderHalfBlock(img, c, r)
-		return coverRendered{url: u, mode: coverHalfBlock, cols: c, rows: r, halfLines: lines}
-	}
+	return tea.Raw(seq)
+}
+
+func (m *Model) resetRawCover() tea.Cmd {
+	cmd := m.clearRawCover()
+	m.cover.rawURL = ""
+	m.cover.rawMode = coverNone
+	m.cover.rawRect = rawCoverRect{}
+	m.cover.rawPayload = ""
+	m.cover.pendingRawURL = ""
+	m.cover.pendingRawMode = coverNone
+	m.cover.pendingRawCols = 0
+	m.cover.pendingRawRows = 0
+	return cmd
 }
 
 func (m *Model) clearKittyCover() tea.Cmd {

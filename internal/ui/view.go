@@ -136,8 +136,11 @@ type bodyCacheKey struct {
 	maintenance  bool
 	tableFrame   int
 	coverURL     string
-	coverHalfLen int
+	coverMode    coverMode
 	coverKittyID uint8
+	coverRawMode coverMode
+	coverRawCols int
+	coverRawRows int
 	themeDark    bool
 	themeNoColor bool
 	selectedCnt  int
@@ -175,8 +178,11 @@ func (m *Model) currentBodyCacheKey(active page, l uiLayout, bodyHeight int) bod
 		maintenance:  m.maintenance,
 		tableFrame:   m.tableScroll.frame,
 		coverURL:     m.cover.url,
-		coverHalfLen: len(m.cover.halfLines),
+		coverMode:    m.coverMode(),
 		coverKittyID: m.cover.kittyID,
+		coverRawMode: m.cover.rawMode,
+		coverRawCols: m.cover.rawRect.cols,
+		coverRawRows: m.cover.rawRect.rows,
 		themeDark:    m.theme.dark,
 		themeNoColor: m.theme.noColor,
 		selectedCnt:  m.selectedTrackCount(),

@@ -7,6 +7,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 
 	"flacdownloader/internal/config"
 	"flacdownloader/internal/download"
@@ -177,6 +179,9 @@ func (m *Model) showAdded() {
 func (m *Model) Init() tea.Cmd {
 	cmds := m.runStartupTasks()
 	cmds = append(cmds, tea.RequestBackgroundColor, tea.RequestTerminalVersion, m.statusClock())
+	if !m.theme.noColor && os.Getenv("TMUX") == "" && detectCoverMode(m.theme) != coverKitty {
+		cmds = append(cmds, tea.Raw(ansi.RequestPrimaryDeviceAttributes))
+	}
 	return tea.Batch(cmds...)
 }
 
@@ -236,25 +241,49 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.persistState()
 		}
 		return m, nil
+	case coverRawPaintDue:
+		if msg.seq == m.cover.rawPaintSeq &&
+			!m.quitting &&
+			!m.hasCoverOverlay() &&
+			m.coverMode() == m.cover.rawMode &&
+			m.cover.rawMode.isRawOverlay() &&
+			m.activeCoverURL() == m.cover.rawURL &&
+			m.cover.rawPayload != "" {
+			if vp, ok := m.coverViewport(); ok && vp.originRow == m.cover.rawRect.row && vp.originCol == m.cover.rawRect.col {
+				m.cover.rawPainted = true
+				return m, tea.Raw(rawOverlayPaintSeq(m.cover.rawRect.row, m.cover.rawRect.col, m.cover.rawPayload))
+			}
+		}
+		return m, nil
 	}
 
 	m.bodyCache = nil
 	var cmd tea.Cmd
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
+		clearRaw := m.clearRawCover()
 		m.width, m.height = msg.Width, msg.Height
 		if m.page == detailPage && m.layout().split {
 			m.page = m.detailBack
 			m.detailBack = query
 		}
-		cmd = m.syncActiveCover(false)
+		cmd = tea.Batch(clearRaw, m.syncActiveCover(false))
 	case tea.BackgroundColorMsg:
+		clearRaw := m.clearRawCover()
 		m.theme = newTheme(msg.IsDark())
-		cmd = m.syncActiveCover(false)
+		cmd = tea.Batch(clearRaw, m.syncActiveCover(false))
+	case uv.PrimaryDeviceAttributesEvent:
+		if hasSixelAttribute(msg) && os.Getenv("TMUX") == "" && !m.cover.sixelDetected {
+			m.cover.sixelDetected = true
+			cmd = m.syncActiveCover(false)
+		}
 	case tea.TerminalVersionMsg:
 		var seq []tea.Cmd
 		if !m.theme.noColor && !m.cover.trueColorApplied && isTrueColorTerminalVersion(msg.Name) {
 			m.cover.trueColorApplied = true
+			if clearRaw := m.clearRawCover(); clearRaw != nil {
+				seq = append(seq, clearRaw)
+			}
 			seq = append(seq,
 				func() tea.Msg { return tea.ColorProfileMsg{Profile: colorprofile.TrueColor} },
 				tea.ClearScreen,
@@ -262,6 +291,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if isKittyTerminalVersion(msg.Name) && os.Getenv("TMUX") == "" && !m.cover.kittyDetected {
 			m.cover.kittyDetected = true
+			if clearRaw := m.resetRawCover(); clearRaw != nil {
+				seq = append(seq, clearRaw)
+			}
+			if syncCmd := m.syncActiveCover(false); syncCmd != nil {
+				seq = append(seq, syncCmd)
+			}
+		} else if isITerm2TerminalVersion(msg.Name) && os.Getenv("TMUX") == "" && !m.cover.iterm2Detected {
+			m.cover.iterm2Detected = true
 			if syncCmd := m.syncActiveCover(false); syncCmd != nil {
 				seq = append(seq, syncCmd)
 			}
@@ -289,14 +326,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.cover.url = msg.url
 				m.cover.img = msg.img
 				m.cover.pngData = msg.pngData
-				m.cover.halfLines = nil
-				m.cover.halfCols, m.cover.halfRows = 0, 0
 				cmd = tea.Batch(m.syncCoverRender(), m.prefetchNeighborCovers())
 			}
 		}
 	case coverRendered:
 		switch msg.mode {
-		case coverKitty:
+		case coverKitty, coverITerm2:
 			if m.cover.pendingEncodeURL == msg.url {
 				m.cover.pendingEncodeURL = ""
 			}
@@ -311,13 +346,27 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					cmd = m.syncCoverRender()
 				}
 			}
-		case coverHalfBlock:
-			if m.cover.pendingHalfURL == msg.url && m.cover.pendingHalfCols == msg.cols && m.cover.pendingHalfRows == msg.rows {
-				m.cover.pendingHalfURL, m.cover.pendingHalfCols, m.cover.pendingHalfRows = "", 0, 0
+		case coverSixel:
+			if m.cover.pendingRawURL == msg.url && m.cover.pendingRawMode == coverSixel && m.cover.pendingRawCols == msg.cols && m.cover.pendingRawRows == msg.rows {
+				m.cover.pendingRawURL, m.cover.pendingRawMode, m.cover.pendingRawCols, m.cover.pendingRawRows = "", coverNone, 0, 0
 			}
 			if m.activeCoverURL() == msg.url && m.cover.url == msg.url && m.cover.img != nil {
-				m.cover.halfLines = msg.halfLines
-				m.cover.halfCols, m.cover.halfRows = msg.cols, msg.rows
+				if msg.err != nil {
+					m.cover.errURL, m.cover.err = msg.url, msg.err.Error()
+				} else if msg.rawPayload != "" && m.coverMode() == coverSixel {
+					if vp, ok := m.coverViewport(); ok {
+						clearOld := m.clearRawCover()
+						m.cover.rawURL = msg.url
+						m.cover.rawMode = coverSixel
+						m.cover.rawRect = rawCoverRect{row: vp.originRow, col: vp.originCol, cols: msg.cols, rows: msg.rows}
+						m.cover.rawPayload = msg.rawPayload
+						if !m.hasCoverOverlay() {
+							cmd = tea.Batch(clearOld, m.scheduleRawCoverPaint())
+						} else {
+							cmd = clearOld
+						}
+					}
+				}
 			}
 		}
 	case coverUploaded:
@@ -341,7 +390,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmd = m.syncActiveCover(true)
 		}
 	case loaded:
+		prevOverlay := m.hasCoverOverlay()
 		cmd = m.finishLoad(msg)
+		if m.hasCoverOverlay() != prevOverlay {
+			if m.hasCoverOverlay() {
+				cmd = tea.Batch(cmd, m.clearRawCover())
+			} else {
+				cmd = tea.Batch(cmd, m.syncActiveCover(false))
+			}
+		}
 	case maintenanceStatus:
 		m.maintenance = bool(msg)
 	case startupCheckWarning:
@@ -365,8 +422,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.tableScroll.frame++
 	case tea.KeyPressMsg:
 		prevCover := m.activeCoverURL()
+		prevOverlay := m.hasCoverOverlay()
 		cmd = m.key(msg)
-		if m.activeCoverURL() != prevCover {
+		switch {
+		case m.hasCoverOverlay() && !prevOverlay:
+			cmd = tea.Batch(cmd, m.clearRawCover())
+		case !m.hasCoverOverlay() && prevOverlay:
+			cmd = tea.Batch(cmd, m.syncActiveCover(false))
+		case m.activeCoverURL() != prevCover:
 			cmd = tea.Batch(cmd, m.syncActiveCover(true))
 		}
 	}

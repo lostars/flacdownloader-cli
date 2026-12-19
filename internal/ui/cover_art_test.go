@@ -13,9 +13,11 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 
 	"flacdownloader/internal/config"
+	"flacdownloader/internal/i18n"
 	"flacdownloader/internal/metadata"
 	"flacdownloader/internal/site"
 )
@@ -61,8 +63,12 @@ func TestDetectCoverMode(t *testing.T) {
 		{"Ghostty resources dir", map[string]string{"GHOSTTY_RESOURCES_DIR": "/Applications/Ghostty.app"}, coverKitty},
 		{"Ghostty TERM", map[string]string{"TERM": "xterm-ghostty"}, coverKitty},
 		{"Kitty window id", map[string]string{"KITTY_WINDOW_ID": "1"}, coverKitty},
-		{"Ghostty inside tmux falls back to half-block", map[string]string{"TERM_PROGRAM": "ghostty", "TMUX": "/tmp/tmux-1000/default,1,0"}, coverHalfBlock},
-		{"Termux uses half-block", map[string]string{"TERM": "xterm-256color", "PREFIX": "/data/data/com.termux/files/usr"}, coverHalfBlock},
+		{"iTerm2 TERM_PROGRAM", map[string]string{"TERM_PROGRAM": "iTerm.app"}, coverITerm2},
+		{"iTerm2 session id", map[string]string{"ITERM_SESSION_ID": "w0t0p0:123"}, coverITerm2},
+		{"WezTerm TERM_PROGRAM", map[string]string{"TERM_PROGRAM": "WezTerm"}, coverITerm2},
+		{"iTerm2 inside tmux falls back to unsupported", map[string]string{"TERM_PROGRAM": "iTerm.app", "TMUX": "/tmp/tmux-1000/default,1,0"}, coverUnsupported},
+		{"Ghostty inside tmux falls back to unsupported", map[string]string{"TERM_PROGRAM": "ghostty", "TMUX": "/tmp/tmux-1000/default,1,0"}, coverUnsupported},
+		{"Termux uses unsupported notice before DA1", map[string]string{"TERM": "xterm-256color", "PREFIX": "/data/data/com.termux/files/usr"}, coverUnsupported},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -86,19 +92,6 @@ func TestCoverBoxAndRenderers(t *testing.T) {
 	}
 
 	img := sampleCoverImage(64, 64)
-	half := renderHalfBlock(img, 16, 8)
-	if len(half) != 8 {
-		t.Fatalf("half-block rows = %d, want 8", len(half))
-	}
-	for i, line := range half {
-		if w := ansi.StringWidth(line); w != 16 {
-			t.Fatalf("half-block row %d width = %d, want 16", i, w)
-		}
-		if !strings.Contains(line, "▀") || !strings.Contains(line, "\x1b[38;2;") || !strings.Contains(line, ";48;2;") {
-			t.Fatalf("half-block row %d missing truecolor half-block: %q", i, line)
-		}
-	}
-
 	pngBytes, err := encodeKittyPNG(img)
 	if err != nil || len(pngBytes) == 0 {
 		t.Fatalf("encodeKittyPNG failed: %v", err)
@@ -138,7 +131,7 @@ func TestCoverBoxAndRenderers(t *testing.T) {
 	}
 }
 
-func TestAlbumCoverPreviewKittyAndHalfBlockLifecycle(t *testing.T) {
+func TestAlbumCoverPreviewKittyAndUnsupportedNoticeLifecycle(t *testing.T) {
 	pngData := sampleCoverPNG(t, 64, 64)
 	img, err := decodeCoverImage(pngData)
 	if err != nil {
@@ -190,10 +183,14 @@ func TestAlbumCoverPreviewKittyAndHalfBlockLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("Termux half-block renders on wide and hides on narrow", func(t *testing.T) {
+	t.Run("Unsupported terminal shows i18n notice without half-block mosaic", func(t *testing.T) {
 		t.Setenv("TERM_PROGRAM", "")
 		t.Setenv("GHOSTTY_RESOURCES_DIR", "")
 		t.Setenv("KITTY_WINDOW_ID", "")
+		t.Setenv("ITERM_SESSION_ID", "")
+		t.Setenv("WEZTERM_EXECUTABLE", "")
+		t.Setenv("TERMUX_VERSION", "")
+		t.Setenv("PREFIX", "")
 		t.Setenv("TERM", "xterm-256color")
 		m := testModel(t, config.Defaults())
 		m.theme = theme{dark: true, accent: "\x1b[38;5;39m", muted: "\x1b[38;5;244m", selectBg: "\x1b[48;5;236m", statusBg: "\x1b[48;5;235m"}
@@ -205,17 +202,30 @@ func TestAlbumCoverPreviewKittyAndHalfBlockLifecycle(t *testing.T) {
 		}
 		m.selected = map[int]bool{0: true}
 
-		_, renderCmd := m.Update(coverLoaded{url: m.album.Cover, img: img})
-		runCoverRenderCmds(m, renderCmd)
-		wide := m.View().Content
-		if !strings.Contains(wide, "▀") {
-			t.Fatalf("wide Termux album detail missing half-block cover")
+		// Sync does not fetch covers on unsupported terminals.
+		m.syncActiveCover(false)
+		if m.cover.loadingURL != "" {
+			t.Fatalf("unsupported terminal should not fetch cover, loadingURL=%q", m.cover.loadingURL)
 		}
-		// Narrow screen collapses split pane and hides cover cleanly.
-		m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-		narrow := m.View().Content
-		if strings.Contains(narrow, "▀") {
-			t.Fatalf("narrow album detail should hide cover")
+		wantNotice := i18n.T("Cover preview is not supported in this terminal", "当前终端不支持封面图片预览")
+		wide := ansi.Strip(m.View().Content)
+		if strings.Contains(wide, "▀") {
+			t.Fatalf("unsupported terminal should not render half-block mosaic")
+		}
+		if !strings.Contains(wide, wantNotice) {
+			t.Fatalf("wide unsupported album detail missing notice %q:\n%s", wantNotice, wide)
+		}
+		// Narrow list hides preview pane (and notice), while detailPage shows the notice.
+		m.Update(tea.WindowSizeMsg{Width: 56, Height: 26})
+		narrow := ansi.Strip(m.View().Content)
+		if strings.Contains(narrow, wantNotice) {
+			t.Fatalf("narrow album list should not show preview notice")
+		}
+		m.page = detailPage
+		m.detailBack = albumTracks
+		detail := ansi.Strip(m.View().Content)
+		if !strings.Contains(detail, wantNotice) {
+			t.Fatalf("narrow detailPage missing unsupported notice %q:\n%s", wantNotice, detail)
 		}
 	})
 }
@@ -404,11 +414,15 @@ func TestSearchListCoverPreviewDebounceAndReuse(t *testing.T) {
 	}
 }
 
-func TestSSHTerminalVersionUpgradesHalfBlockToKitty(t *testing.T) {
+func TestSSHTerminalVersionUpgradesUnsupportedToKitty(t *testing.T) {
 	// Simulate SSH session to remote server (e.g., Synology NAS) where Ghostty env vars are stripped.
 	t.Setenv("TERM_PROGRAM", "")
 	t.Setenv("GHOSTTY_RESOURCES_DIR", "")
 	t.Setenv("KITTY_WINDOW_ID", "")
+	t.Setenv("ITERM_SESSION_ID", "")
+	t.Setenv("WEZTERM_EXECUTABLE", "")
+	t.Setenv("TERMUX_VERSION", "")
+	t.Setenv("PREFIX", "")
 	t.Setenv("TMUX", "")
 	t.Setenv("NO_COLOR", "")
 	t.Setenv("TERM", "xterm-256color")
@@ -429,28 +443,36 @@ func TestSSHTerminalVersionUpgradesHalfBlockToKitty(t *testing.T) {
 	}
 	m.selected = map[int]bool{0: true}
 
-	// Before XTVERSION reply arrives, SSH env falls back to half-block.
-	if m.coverMode() != coverHalfBlock {
-		t.Fatalf("expected coverHalfBlock before XTVERSION, got %v", m.coverMode())
+	// Before XTVERSION reply arrives, SSH env starts in coverUnsupported and shows the notice.
+	if m.coverMode() != coverUnsupported {
+		t.Fatalf("expected coverUnsupported before XTVERSION, got %v", m.coverMode())
 	}
 	_, renderCmd := m.Update(coverLoaded{url: m.album.Cover, img: img})
 	runCoverRenderCmds(m, renderCmd)
-	if !strings.Contains(m.View().Content, "▀") {
-		t.Fatalf("expected half-block cover before XTVERSION reply")
+	wantNotice := i18n.T("Cover preview is not supported in this terminal", "当前终端不支持封面图片预览")
+	if !strings.Contains(ansi.Strip(m.View().Content), wantNotice) {
+		t.Fatalf("expected unsupported notice before XTVERSION reply")
 	}
 
-	// Non-Kitty XTVERSION (e.g. WezTerm) stays in half-block mode.
-	m.Update(tea.TerminalVersionMsg{Name: "WezTerm 20240203"})
-	if m.coverMode() != coverHalfBlock {
-		t.Fatalf("WezTerm should not trigger Kitty placeholder mode, got %v", m.coverMode())
+	// Non-graphics XTVERSION (e.g. Alacritty) stays in unsupported mode.
+	m.Update(tea.TerminalVersionMsg{Name: "alacritty 0.13.0"})
+	if m.coverMode() != coverUnsupported {
+		t.Fatalf("Alacritty should stay in unsupported mode, got %v", m.coverMode())
 	}
 
-	// Ghostty XTVERSION reply over SSH upgrades immediately to Kitty mode, encodes PNG asynchronously, and stages upload.
+	// WezTerm XTVERSION upgrades to iTerm2 inline protocol (not Kitty Unicode placeholders).
+	_, wezCmd := m.Update(tea.TerminalVersionMsg{Name: "WezTerm 20240203"})
+	runCoverRenderCmds(m, wezCmd)
+	if m.coverMode() != coverITerm2 || m.cover.rawMode != coverITerm2 {
+		t.Fatalf("WezTerm should upgrade to iTerm2 mode, got mode=%v rawMode=%v", m.coverMode(), m.cover.rawMode)
+	}
+
+	// Ghostty XTVERSION reply over SSH upgrades immediately to Kitty mode, clears raw state, and stages upload.
 	_, cmd := m.Update(tea.TerminalVersionMsg{Name: "ghostty 1.4.0"})
 	runCoverRenderCmds(m, cmd)
-	if m.coverMode() != coverKitty || m.cover.pendingKittyID < 16 {
-		t.Fatalf("Ghostty XTVERSION did not upgrade cover to Kitty: mode=%v pendingID=%d",
-			m.coverMode(), m.cover.pendingKittyID)
+	if m.coverMode() != coverKitty || m.cover.pendingKittyID < 16 || m.cover.rawURL != "" {
+		t.Fatalf("Ghostty XTVERSION did not upgrade cover to Kitty cleanly: mode=%v pendingID=%d rawURL=%q",
+			m.coverMode(), m.cover.pendingKittyID, m.cover.rawURL)
 	}
 	m.Update(coverUploaded{
 		url:  m.album.Cover,
@@ -469,6 +491,10 @@ func TestSSHAnsiColorProfileUpgradesToTrueColorForKitty(t *testing.T) {
 	t.Setenv("TERM_PROGRAM", "")
 	t.Setenv("GHOSTTY_RESOURCES_DIR", "")
 	t.Setenv("KITTY_WINDOW_ID", "")
+	t.Setenv("ITERM_SESSION_ID", "")
+	t.Setenv("WEZTERM_EXECUTABLE", "")
+	t.Setenv("TERMUX_VERSION", "")
+	t.Setenv("PREFIX", "")
 	t.Setenv("COLORTERM", "")
 	t.Setenv("TMUX", "")
 	t.Setenv("NO_COLOR", "")
@@ -594,5 +620,195 @@ func TestPreviewArtCacheInstantHitAndStaleFetchCancel(t *testing.T) {
 	if m.cover.loadingURL != "" || m.cover.url != "https://covers.example/1.jpg" || m.cover.pendingKittyID < 16 {
 		t.Fatalf("expected instant previewArtCache hit: loadingURL=%q url=%q pendingID=%d",
 			m.cover.loadingURL, m.cover.url, m.cover.pendingKittyID)
+	}
+}
+
+func collectRawOutput(cmd tea.Cmd) []string {
+	if cmd == nil {
+		return nil
+	}
+	msg := cmd()
+	switch msg := msg.(type) {
+	case tea.RawMsg:
+		return []string{msg.Msg.(string)}
+	case tea.BatchMsg:
+		var out []string
+		for _, sub := range msg {
+			out = append(out, collectRawOutput(sub)...)
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func TestDetailPageCoverBoxSizing(t *testing.T) {
+	// Termux portrait 56x26 -> innerWidth=54, bodyHeight=20, cell aspect 46/21 ~= 2.19.
+	aspect := 46.0 / 21.0
+	splitCols, splitRows := coverBoxFor(54, 20, 600, 600, aspect, false)
+	detailCols, detailRows := coverBoxFor(54, 20, 600, 600, aspect, true)
+	if splitCols != 15 || splitRows != 7 {
+		t.Fatalf("split coverBox = (%d, %d), want (15, 7)", splitCols, splitRows)
+	}
+	if detailCols != 24 || detailRows != 11 {
+		t.Fatalf("detailPage coverBox = (%d, %d), want (24, 11)", detailCols, detailRows)
+	}
+	if c, r := coverBoxFor(54, 11, 600, 600, aspect, true); c != 0 || r != 0 {
+		t.Fatalf("short detailPage should disable cover, got (%d, %d)", c, r)
+	}
+}
+
+func TestTermuxDA1UpgradesToITerm2AndModalClearRepaint(t *testing.T) {
+	t.Setenv("TERM_PROGRAM", "")
+	t.Setenv("GHOSTTY_RESOURCES_DIR", "")
+	t.Setenv("KITTY_WINDOW_ID", "")
+	t.Setenv("ITERM_SESSION_ID", "")
+	t.Setenv("WEZTERM_EXECUTABLE", "")
+	t.Setenv("TMUX", "")
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("TERMUX_VERSION", "0.119.0")
+	t.Setenv("PREFIX", "/data/data/com.termux/files/usr")
+
+	origPixels := cellPixelsFunc
+	cellPixelsFunc = func() (float64, float64, bool) { return 21, 46, true }
+	t.Cleanup(func() { cellPixelsFunc = origPixels })
+
+	pngData := sampleCoverPNG(t, 64, 64)
+	img, err := decodeCoverImage(pngData)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := testModel(t, config.Defaults())
+	m.theme = theme{dark: true, accent: "\x1b[38;5;39m", muted: "\x1b[38;5;244m", selectBg: "\x1b[48;5;236m", statusBg: "\x1b[48;5;235m"}
+	m.Update(tea.WindowSizeMsg{Width: 56, Height: 26})
+	m.page = detailPage
+	m.detailBack = tracks
+	m.tracks = []site.Track{{ID: "1", Title: "INCREIBLE", Artist: "Rey Quinto", Source: site.Deezer, Cover: "https://covers.example/termux.jpg"}}
+
+	// Stock Termux (e.g. 0.118.3) without DA1 attr 4 shows the localized unsupported notice.
+	m.Update(uv.PrimaryDeviceAttributesEvent{64, 1, 2, 6})
+	if m.coverMode() != coverUnsupported {
+		t.Fatalf("Termux without DA1 attr 4 should be coverUnsupported, got %v", m.coverMode())
+	}
+	wantNotice := i18n.T("Cover preview is not supported in this terminal", "当前终端不支持封面图片预览")
+	if !strings.Contains(ansi.Strip(m.View().Content), wantNotice) {
+		t.Fatalf("expected unsupported notice on Termux without DA1 attr 4")
+	}
+	m.Update(coverLoaded{url: m.tracks[0].Cover, img: img})
+
+	// Graphics-capable Termux replies with DA1 attr 4 -> upgrades to iTerm2 OSC 1337 and replaces notice.
+	_, daCmd := m.Update(uv.PrimaryDeviceAttributesEvent{64, 1, 2, 4, 6})
+	runCoverRenderCmds(m, daCmd)
+	if m.coverMode() != coverITerm2 {
+		t.Fatalf("Termux with DA1 attr 4 should upgrade to coverITerm2, got %v", m.coverMode())
+	}
+	if m.cover.rawMode != coverITerm2 || m.cover.rawRect.cols != 24 || m.cover.rawRect.rows != 11 {
+		t.Fatalf("unexpected raw cover state: mode=%v rect=%+v", m.cover.rawMode, m.cover.rawRect)
+	}
+	if strings.Contains(ansi.Strip(m.View().Content), wantNotice) {
+		t.Fatalf("View should replace unsupported notice with blank reservation once iTerm2 cover is ready")
+	}
+
+	// Firing coverRawPaintDue emits cursor-positioned OSC 1337 sequence.
+	_, paintCmd := m.Update(coverRawPaintDue{seq: m.cover.rawPaintSeq})
+	raws := collectRawOutput(paintCmd)
+	if len(raws) != 1 || !strings.Contains(raws[0], "\x1b]1337;File=") || !strings.Contains(raws[0], "width=24;height=11;inline=1:") {
+		t.Fatalf("expected OSC 1337 paint sequence, got %q", raws)
+	}
+	if !strings.HasPrefix(raws[0], ansi.SaveCursor+ansi.CursorPosition(m.cover.rawRect.col, m.cover.rawRect.row)) || !strings.HasSuffix(raws[0], ansi.RestoreCursor) {
+		t.Fatalf("paint sequence missing cursor save/position/restore: %q", raws[0][:min(len(raws[0]), 64)])
+	}
+	if !m.cover.rawPainted {
+		t.Fatalf("expected rawPainted=true after paint")
+	}
+
+	// Opening '?' help modal clears the raw overlay rectangle immediately.
+	_, helpCmd := m.Update(key('?'))
+	clearRaws := collectRawOutput(helpCmd)
+	if len(clearRaws) == 0 || !strings.Contains(clearRaws[0], ansi.CursorPosition(m.cover.rawRect.col, m.cover.rawRect.row)+strings.Repeat(" ", 24)) {
+		t.Fatalf("expected clear sequence on help modal open, got %q", clearRaws)
+	}
+	if m.cover.rawPainted {
+		t.Fatalf("expected rawPainted=false while help modal is open")
+	}
+
+	// Closing '?' schedules repaint without re-encoding, and coverRawPaintDue repaints cleanly.
+	seqBefore := m.cover.rawPaintSeq
+	_, closeCmd := m.Update(key(tea.KeyEsc))
+	if closeCmd == nil || m.cover.rawPaintSeq <= seqBefore {
+		t.Fatalf("closing help modal should reschedule raw cover repaint")
+	}
+	_, repaintCmd := m.Update(coverRawPaintDue{seq: m.cover.rawPaintSeq})
+	if len(collectRawOutput(repaintCmd)) != 1 || !m.cover.rawPainted {
+		t.Fatalf("expected raw cover to repaint after modal close")
+	}
+
+	// Leaving detailPage clears and resets raw cover state.
+	_, leaveCmd := m.Update(key(tea.KeyEsc))
+	if m.page != tracks || m.cover.rawPainted || m.cover.rawURL != "" || len(collectRawOutput(leaveCmd)) == 0 {
+		t.Fatalf("leaving detailPage did not clear raw cover: page=%v painted=%v url=%q", m.page, m.cover.rawPainted, m.cover.rawURL)
+	}
+}
+
+func TestSixelDA1UpgradeAndEncoder(t *testing.T) {
+	t.Setenv("TERM_PROGRAM", "")
+	t.Setenv("GHOSTTY_RESOURCES_DIR", "")
+	t.Setenv("KITTY_WINDOW_ID", "")
+	t.Setenv("ITERM_SESSION_ID", "")
+	t.Setenv("WEZTERM_EXECUTABLE", "")
+	t.Setenv("TERMUX_VERSION", "")
+	t.Setenv("PREFIX", "")
+	t.Setenv("TMUX", "")
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+
+	origPixels := cellPixelsFunc
+	t.Cleanup(func() { cellPixelsFunc = origPixels })
+
+	// Without TIOCGWINSZ pixel dimensions, DA1 attr 4 safely falls back to unsupported notice.
+	cellPixelsFunc = func() (float64, float64, bool) { return 0, 0, false }
+	m := testModel(t, config.Defaults())
+	m.theme = theme{dark: true, accent: "\x1b[38;5;39m", muted: "\x1b[38;5;244m", selectBg: "\x1b[48;5;236m", statusBg: "\x1b[48;5;235m"}
+	m.Update(uv.PrimaryDeviceAttributesEvent{62, 4})
+	if m.coverMode() != coverUnsupported {
+		t.Fatalf("Sixel without cell pixel size should fall back to unsupported, got %v", m.coverMode())
+	}
+
+	// With valid cell pixel dimensions, non-Termux terminal uses coverSixel.
+	cellPixelsFunc = func() (float64, float64, bool) { return 9, 18, true }
+	if m.coverMode() != coverSixel {
+		t.Fatalf("expected coverSixel with DA1 attr 4 and cell pixels, got %v", m.coverMode())
+	}
+
+	m.Update(tea.WindowSizeMsg{Width: 150, Height: 30})
+	m.page = albumTracks
+	m.album = site.Album{
+		ID: "a1", Title: "Discovery", Cover: "https://covers.example/sixel.png",
+		Tracks: []site.Track{{ID: "1", Title: "One More Time", Artist: "Daft Punk"}},
+	}
+	img := sampleCoverImage(64, 64)
+	_, loadCmd := m.Update(coverLoaded{url: m.album.Cover, img: img})
+	runCoverRenderCmds(m, loadCmd)
+	if m.cover.rawMode != coverSixel || !strings.HasPrefix(m.cover.rawPayload, "\x1bP0;1q\"1;1;") || !strings.HasSuffix(m.cover.rawPayload, "\x1b\\") {
+		t.Fatalf("unexpected sixel payload: mode=%v len=%d", m.cover.rawMode, len(m.cover.rawPayload))
+	}
+	_, paintCmd := m.Update(coverRawPaintDue{seq: m.cover.rawPaintSeq})
+	raws := collectRawOutput(paintCmd)
+	if len(raws) != 1 || !strings.Contains(raws[0], "\x1bP0;1q") {
+		t.Fatalf("expected sixel paint sequence, got %q", raws)
+	}
+
+	// Verify encoder edge cases: solid color + height not divisible by 6.
+	solid := image.NewRGBA(image.Rect(0, 0, 10, 7))
+	for y := range 7 {
+		for x := range 10 {
+			solid.SetRGBA(x, y, color.RGBA{R: 120, G: 200, B: 60, A: 255})
+		}
+	}
+	seq := encodeRGBAAsSixel(solid)
+	if !strings.HasPrefix(seq, "\x1bP0;1q\"1;1;10;7#0;2;") || !strings.HasSuffix(seq, "\x1b\\") {
+		t.Fatalf("unexpected solid sixel output: %q", seq)
 	}
 }

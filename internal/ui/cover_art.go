@@ -11,18 +11,32 @@ import (
 	"math"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/ansi/iterm2"
+
+	"flacdownloader/internal/i18n"
 )
 
 type coverMode uint8
 
 const (
 	coverNone coverMode = iota
-	coverHalfBlock
+	coverUnsupported
+	coverSixel
+	coverITerm2
 	coverKitty
 )
+
+func (m coverMode) supportsImage() bool {
+	return m == coverKitty || m == coverITerm2 || m == coverSixel
+}
+
+func (m coverMode) isRawOverlay() bool {
+	return m == coverITerm2 || m == coverSixel
+}
 
 // First 64 official Kitty Unicode placeholder row/column diacritics
 // (from kitty's gen/rowcolumn-diacritics.txt).
@@ -51,6 +65,30 @@ func isKittyTerminalVersion(name string) bool {
 	return strings.Contains(lower, "ghostty") || strings.Contains(lower, "kitty")
 }
 
+func isITerm2TerminalVersion(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return strings.Contains(lower, "iterm2") || strings.Contains(lower, "wezterm")
+}
+
+func isTermuxEnv(lookup func(string) (string, bool)) bool {
+	if v, ok := lookup("TERMUX_VERSION"); ok && v != "" {
+		return true
+	}
+	if v, ok := lookup("PREFIX"); ok && strings.Contains(strings.ToLower(v), "com.termux") {
+		return true
+	}
+	return false
+}
+
+func hasSixelAttribute(attrs []int) bool {
+	for _, attr := range attrs {
+		if attr == 4 {
+			return true
+		}
+	}
+	return false
+}
+
 func isTrueColorTerminalVersion(name string) bool {
 	if isKittyTerminalVersion(name) {
 		return true
@@ -68,13 +106,27 @@ func (m *Model) coverMode() coverMode {
 	if m.theme.noColor {
 		return coverNone
 	}
-	if mode := detectCoverMode(m.theme); mode != coverHalfBlock {
-		return mode
+	envMode := detectCoverMode(m.theme)
+	if envMode == coverNone || envMode == coverKitty {
+		return envMode
 	}
-	if m.cover.kittyDetected && os.Getenv("TMUX") == "" {
-		return coverKitty
+	if os.Getenv("TMUX") == "" {
+		if m.cover.kittyDetected {
+			return coverKitty
+		}
+		if envMode == coverITerm2 || m.cover.iterm2Detected {
+			return coverITerm2
+		}
+		if m.cover.sixelDetected {
+			if isTermuxEnv(os.LookupEnv) {
+				return coverITerm2
+			}
+			if _, _, ok := cellPixelsFunc(); ok {
+				return coverSixel
+			}
+		}
 	}
-	return coverHalfBlock
+	return coverUnsupported
 }
 
 func detectCoverModeEnv(lookup func(string) (string, bool)) coverMode {
@@ -85,7 +137,7 @@ func detectCoverModeEnv(lookup func(string) (string, bool)) coverMode {
 		v, _ := lookup(k)
 		return v
 	}
-	// Inside tmux, APC passthrough is off by default; fall back to half-block so covers always render.
+	// Inside tmux, graphics passthrough is off by default; treat as unsupported unless bypassed.
 	if get("TMUX") == "" {
 		termProg := strings.ToLower(get("TERM_PROGRAM"))
 		term := strings.ToLower(get("TERM"))
@@ -96,14 +148,30 @@ func detectCoverModeEnv(lookup func(string) (string, bool)) coverMode {
 			strings.Contains(term, "kitty") {
 			return coverKitty
 		}
+		if get("ITERM_SESSION_ID") != "" ||
+			strings.Contains(termProg, "iterm") ||
+			get("WEZTERM_EXECUTABLE") != "" ||
+			strings.Contains(termProg, "wezterm") {
+			return coverITerm2
+		}
 	}
-	return coverHalfBlock
+	return coverUnsupported
 }
 
 // coverBox computes aspect-correct (cols, rows) inside the right preview pane.
 // Returns (0, 0) when the pane is too small to display cover art comfortably.
 func coverBox(rightW, rightH, imgW, imgH int, aspect float64) (int, int) {
-	if rightW < 18 || rightH < 14 || imgW <= 0 || imgH <= 0 {
+	return coverBoxFor(rightW, rightH, imgW, imgH, aspect, false)
+}
+
+// coverBoxFor computes aspect-correct (cols, rows) for either the split right
+// preview pane (dedicated == false) or the full-screen detailPage (dedicated == true).
+func coverBoxFor(rightW, rightH, imgW, imgH int, aspect float64, dedicated bool) (int, int) {
+	minH := 14
+	if dedicated {
+		minH = 12
+	}
+	if rightW < 18 || rightH < minH || imgW <= 0 || imgH <= 0 {
 		return 0, 0
 	}
 	if aspect <= 0 {
@@ -111,6 +179,10 @@ func coverBox(rightW, rightH, imgW, imgH int, aspect float64) (int, int) {
 	}
 	maxRows := min(10, max(4, (rightH-6)/2))
 	maxCols := min(28, rightW)
+	if dedicated {
+		maxRows = min(14, max(4, rightH-9))
+		maxCols = min(44, rightW)
+	}
 	imgRatio := float64(imgW) / float64(imgH)
 
 	rows := maxRows
@@ -236,38 +308,19 @@ func resizeRGBA4(pix []byte, stride int, sb image.Rectangle, dstW, dstH int) *im
 	return dst
 }
 
-// renderHalfBlock renders img into cols x rows terminal cells using Unicode
-// upper half-blocks (▀) with 24-bit TrueColor foreground/background pairs.
-func renderHalfBlock(img image.Image, cols, rows int) []string {
-	if img == nil || cols <= 0 || rows <= 0 {
-		return nil
+func coverUnsupportedLines(width int, th theme) []string {
+	notice := i18n.T(
+		"Cover preview is not supported in this terminal",
+		"当前终端不支持封面图片预览",
+	)
+	wrapped := wrapPlain(notice, width)
+	if len(wrapped) > 2 {
+		wrapped = wrapped[:2]
+		wrapped[1] = ansi.Truncate(wrapped[1], width, "…")
 	}
-	scaled := resizeBox(img, cols, rows*2)
-	lines := make([]string, rows)
-	buf := make([]byte, 0, cols*32+len(ansiReset))
-	for row := range rows {
-		buf = buf[:0]
-		yTop := row * 2
-		yBot := yTop + 1
-		for col := range cols {
-			tOff := scaled.PixOffset(col, yTop)
-			bOff := scaled.PixOffset(col, yBot)
-			buf = append(buf, "\x1b[38;2;"...)
-			buf = strconv.AppendInt(buf, int64(scaled.Pix[tOff]), 10)
-			buf = append(buf, ';')
-			buf = strconv.AppendInt(buf, int64(scaled.Pix[tOff+1]), 10)
-			buf = append(buf, ';')
-			buf = strconv.AppendInt(buf, int64(scaled.Pix[tOff+2]), 10)
-			buf = append(buf, ";48;2;"...)
-			buf = strconv.AppendInt(buf, int64(scaled.Pix[bOff]), 10)
-			buf = append(buf, ';')
-			buf = strconv.AppendInt(buf, int64(scaled.Pix[bOff+1]), 10)
-			buf = append(buf, ';')
-			buf = strconv.AppendInt(buf, int64(scaled.Pix[bOff+2]), 10)
-			buf = append(buf, "m▀"...)
-		}
-		buf = append(buf, ansiReset...)
-		lines[row] = string(buf)
+	lines := make([]string, len(wrapped))
+	for i, line := range wrapped {
+		lines[i] = th.mutedText(line)
 	}
 	return lines
 }
@@ -406,12 +459,12 @@ func (c *previewArtCache) releasePrefetch(url string) {
 	c.mu.Unlock()
 }
 
-// encodeKittyPNG downscales img to a crisp <=220px PNG with default compression
-// to keep Kitty Graphics Protocol PTY/SSH transmission fast and compact.
+// encodeKittyPNG downscales img to a crisp <=256px PNG with default compression
+// to keep Kitty/iTerm2 Graphics Protocol PTY/SSH transmission fast and compact.
 func encodeKittyPNG(img image.Image) ([]byte, error) {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
-	const maxDim = 220
+	const maxDim = 256
 	if w > maxDim || h > maxDim {
 		if w >= h {
 			h = max(1, (h*maxDim)/w)
@@ -428,6 +481,94 @@ func encodeKittyPNG(img image.Image) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// iterm2EncodeSeq builds an OSC 1337 inline image sequence sized to cols x rows cells.
+func iterm2EncodeSeq(cols, rows int, pngData []byte) string {
+	if cols <= 0 || rows <= 0 || len(pngData) == 0 {
+		return ""
+	}
+	encoded := make([]byte, base64.StdEncoding.EncodedLen(len(pngData)))
+	base64.StdEncoding.Encode(encoded, pngData)
+	return ansi.ITerm2(iterm2.File{
+		Size:    int64(len(pngData)),
+		Width:   iterm2.Cells(cols),
+		Height:  iterm2.Cells(rows),
+		Inline:  true,
+		Content: encoded,
+	})
+}
+
+const maxSixelDim = 480
+
+func sixelTargetPixels(cols, rows, imgW, imgH int, cellW, cellH float64) (int, int) {
+	if cols <= 0 || rows <= 0 || imgW <= 0 || imgH <= 0 || cellW <= 0 || cellH <= 0 {
+		return 0, 0
+	}
+	boxW := float64(cols) * cellW
+	boxH := float64(rows) * cellH
+	scale := min(boxW/float64(imgW), boxH/float64(imgH))
+	if scale <= 0 {
+		return 0, 0
+	}
+	w := int(math.Floor(float64(imgW) * scale))
+	h := int(math.Floor(float64(imgH) * scale))
+	if w > maxSixelDim || h > maxSixelDim {
+		capScale := min(float64(maxSixelDim)/float64(w), float64(maxSixelDim)/float64(h))
+		w = int(math.Floor(float64(w) * capScale))
+		h = int(math.Floor(float64(h) * capScale))
+	}
+	return max(1, w), max(1, h)
+}
+
+// encodeSixelSeq resizes img to fit strictly inside cols x rows terminal cells
+// (given per-cell pixel dimensions) and encodes it as a DCS Sixel sequence.
+func encodeSixelSeq(img image.Image, cols, rows int, cellW, cellH float64) string {
+	if img == nil {
+		return ""
+	}
+	b := img.Bounds()
+	pxW, pxH := sixelTargetPixels(cols, rows, b.Dx(), b.Dy(), cellW, cellH)
+	if pxW <= 0 || pxH <= 0 {
+		return ""
+	}
+	scaled := resizeBox(img, pxW, pxH)
+	return encodeRGBAAsSixel(scaled)
+}
+
+func rawOverlayPaintSeq(row, col int, payload string) string {
+	if row <= 0 || col <= 0 || payload == "" {
+		return ""
+	}
+	return ansi.SaveCursor + ansi.CursorPosition(col, row) + payload + ansi.RestoreCursor
+}
+
+func rawOverlayClearSeq(row, col, cols, rows int) string {
+	if row <= 0 || col <= 0 || cols <= 0 || rows <= 0 {
+		return ""
+	}
+	spaces := strings.Repeat(" ", cols)
+	var b strings.Builder
+	b.WriteString(ansi.SaveCursor)
+	b.WriteString(ansiReset)
+	for r := range rows {
+		b.WriteString(ansi.CursorPosition(col, row+r))
+		b.WriteString(spaces)
+	}
+	b.WriteString(ansi.RestoreCursor)
+	return b.String()
+}
+
+func blankCoverLines(cols, rows int) []string {
+	if cols <= 0 || rows <= 0 {
+		return nil
+	}
+	blank := strings.Repeat(" ", cols)
+	lines := make([]string, rows)
+	for i := range lines {
+		lines[i] = blank
+	}
+	return lines
 }
 
 // kittyTransmitPNG builds Kitty Graphics Protocol sequences that transmit a PNG
@@ -490,21 +631,34 @@ func kittyPlaceholderLines(id uint8, cols, rows int) []string {
 
 func (m *Model) activeCoverLines(width, height int) []string {
 	target := m.activeCoverURL()
-	if target == "" || m.cover.img == nil || m.cover.url != target {
+	if target == "" {
 		return nil
 	}
 	mode := m.coverMode()
+	if mode == coverUnsupported {
+		if width < 12 || height < 6 {
+			return nil
+		}
+		return coverUnsupportedLines(width, m.theme)
+	}
+	if m.cover.img == nil || m.cover.url != target {
+		return nil
+	}
 	switch mode {
 	case coverKitty:
 		if m.cover.kittyID == 0 || m.cover.kittyURL != target || m.cover.kittyCols > width || m.cover.kittyRows+4 > height {
 			return nil
 		}
 		return kittyPlaceholderLines(m.cover.kittyID, m.cover.kittyCols, m.cover.kittyRows)
-	case coverHalfBlock:
-		if len(m.cover.halfLines) == 0 || m.cover.halfCols > width || m.cover.halfRows+4 > height {
+	case coverITerm2, coverSixel:
+		if m.cover.rawURL != target || m.cover.rawMode != mode || m.cover.rawPayload == "" {
 			return nil
 		}
-		return m.cover.halfLines
+		cols, rows := m.cover.rawRect.cols, m.cover.rawRect.rows
+		if cols <= 0 || rows <= 0 || cols > width || rows+4 > height {
+			return nil
+		}
+		return blankCoverLines(cols, rows)
 	default:
 		return nil
 	}
@@ -516,8 +670,12 @@ func (m *Model) coverDebugStatus(width, height int) string {
 	switch mode {
 	case coverKitty:
 		modeName = "kitty"
-	case coverHalfBlock:
-		modeName = "half"
+	case coverITerm2:
+		modeName = "iterm2"
+	case coverSixel:
+		modeName = "sixel"
+	case coverUnsupported:
+		return "unsupported"
 	}
 	target := m.activeCoverURL()
 	if target == "" {
@@ -541,8 +699,18 @@ func (m *Model) coverDebugStatus(width, height int) string {
 			return fmt.Sprintf("kitty uploading id=%d", m.cover.pendingKittyID)
 		}
 		return fmt.Sprintf("kitty hidden (%dx%d)", width, height)
-	case coverHalfBlock:
-		return fmt.Sprintf("half %dx%d (%dx%d)", m.cover.halfCols, m.cover.halfRows, width, height)
+	case coverITerm2, coverSixel:
+		if m.cover.rawURL == target && m.cover.rawMode == mode && m.cover.rawPayload != "" {
+			state := "pending"
+			if m.cover.rawPainted {
+				state = "painted"
+			}
+			return fmt.Sprintf("%s %dx%d @%d,%d %s (%dx%d)", modeName, m.cover.rawRect.cols, m.cover.rawRect.rows, m.cover.rawRect.row, m.cover.rawRect.col, state, width, height)
+		}
+		if m.cover.pendingRawURL == target || m.cover.pendingEncodeURL == target {
+			return modeName + " · encoding"
+		}
+		return fmt.Sprintf("%s hidden (%dx%d)", modeName, width, height)
 	default:
 		return "disabled"
 	}

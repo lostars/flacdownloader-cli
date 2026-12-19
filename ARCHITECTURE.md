@@ -28,7 +28,8 @@ flacdownloader/
 │   │   ├── queue_view.go        # 下载队列按键、表格与详情渲染
 │   │   ├── preview.go           # 右侧预览卡片、统一浮层弹窗（音质/冲突/退出/帮助）
 │   │   ├── table.go             # 自适应列宽表格排版与长文本滚动跑马灯
-│   │   ├── cover_art.go         # Kitty Graphics 协议 / Unicode 半块渲染、图片缩放与解码缓存
+│   │   ├── cover_art.go         # Kitty / iTerm2 / Sixel 终端封面协议探测、图片缩放与解码缓存
+│   │   ├── cover_sixel.go       # 零依赖 256 色中位切分量化与 RLE Sixel 编码器
 │   │   ├── cover_sync.go        # 封面防抖、邻项预取、Kitty 图形生命周期清理
 │   │   ├── layout.go            # 响应式断点布局（宽屏分栏 / 窄屏单栏 / 紧凑模式）
 │   │   ├── theme.go             # 浅色/深色/NO_COLOR 终端主题与 ANSI 样式封装
@@ -159,7 +160,7 @@ flowchart TD
      │           ├── 命中内存缓存 -> 立即 syncCoverRender()
      │           └── 未命中 -> 60ms coverDebounce -> fetchCover() + prefetchNeighborCovers()
      │                 └── loadPreviewArt() -> site.Client.PreviewCover() (直连 CDN，绕过站点 1s 限流)
-     │                       └── coverLoaded -> syncCoverRender() (Kitty PNG 上传 / HalfBlock 渲染)
+     │                       └── coverLoaded -> syncCoverRender() (Kitty PNG / iTerm2 OSC 1337 / Sixel 渲染)
      ├── 窄屏按 i -> 切入独立 detailPage 整页渲染右侧栏，拉宽自动退回
      └── 触发下载：
            ├── Enter -> selectTrack / selectAlbumTracks -> (缓存命中秒开 / 异步拉取) -> openFormatModal() -> confirmFormat() -> enqueue()
@@ -275,7 +276,7 @@ sequenceDiagram
   - HTTP 重定向禁止跨主机携带 `X-DL-Token`/`Authorization`，Bypass 探针禁止跟随重定向防止泄露 `x-auth-token`。
 - **渐进增强的终端适配**：
   - 布局按终端宽高动态切换宽屏双栏、窄屏单栏与紧凑模式，窄屏下提供独立 `detailPage`（`i`）与居中浮层弹窗，避免信息裁切；
-  - 封面渲染自动在 Kitty Graphics 协议（含 SSH 远程 `XTVERSION` 探测与真彩色升级）、Unicode 半块字符、纯文本之间降级，并通过 60ms 防抖、CDN 直连缩略图、LRU 解码缓存和邻项预取消除快速翻页卡顿。
+  - 封面渲染通过 `XTVERSION` 与 `DA1` 自动在 Kitty Graphics、iTerm2（`OSC 1337`）、Sixel 与不支持图形终端的本地化文字提示之间分级适配，并通过 60ms 防抖、CDN 直连缩略图、LRU 解码缓存和邻项预取消除快速翻页卡顿。
 - **零 CGO、低依赖与离线可测性**：
   - 全项目仅 6 个直接第三方依赖（Bubble Tea v2 / Charm 终端组件 / yaml.v3 / x/sys），音频标签解析、Blowfish 解密、Android `dnsproxyd` 客户端与图片缩放全部纯 Go 实现，支持 `CGO_ENABLED=0` 一键静态交叉编译 6 大目标平台（含 Android/Termux `linux-arm64`）；
   - 所有网络、时钟、等待和文件系统依赖均支持注入，完整单测套件可在无外网环境下高速离线运行。
