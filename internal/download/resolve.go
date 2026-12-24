@@ -2,6 +2,8 @@ package download
 
 import (
 	"context"
+	"net/url"
+	"strings"
 
 	"flacdownloader/internal/i18n"
 	"flacdownloader/internal/site"
@@ -35,6 +37,13 @@ func ResolveDirectURL(ctx context.Context, client *site.Client, rawURL, policy s
 	case site.Tidal:
 		if id, err := site.TidalAlbumID(rawURL); err == nil {
 			albumID = id
+		}
+	case site.Deezer:
+		if isDeezerAlbumURL(rawURL) {
+			return DirectTarget{}, i18n.Error(
+				"Deezer album URLs are not supported yet (use Qobuz/TIDAL albums or single track URLs)",
+				"暂不支持 Deezer 专辑直链（请使用 Qobuz/TIDAL 专辑链接或单曲链接）",
+			)
 		}
 	}
 	if albumID != "" {
@@ -106,4 +115,17 @@ func ResolveDirectURL(ctx context.Context, client *site.Client, rawURL, policy s
 		Format: format,
 		Label:  label,
 	}, nil
+}
+
+func isDeezerAlbumURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	for _, seg := range strings.Split(strings.Trim(u.Path, "/"), "/") {
+		if strings.EqualFold(seg, "album") {
+			return true
+		}
+	}
+	return false
 }

@@ -108,21 +108,23 @@ type budget struct {
 }
 
 type Client struct {
-	http           *http.Client
-	audio          *http.Client
-	transfers      *mediaTransport
-	interval       time.Duration
-	now            func() time.Time
-	wait           func(context.Context, time.Duration) error
-	mu             sync.Mutex
-	budgets        map[string]budget
-	formatCache    map[string][]Format
-	prepareGate    chan struct{}
-	grant          string
-	rejectedGrants map[string]struct{}
-	tidalToken     string
-	tidalCountry   string
-	tidalExpiry    time.Time
+	http             *http.Client
+	audio            *http.Client
+	transfers        *mediaTransport
+	interval         time.Duration
+	now              func() time.Time
+	wait             func(context.Context, time.Duration) error
+	mu               sync.Mutex
+	budgets          map[string]budget
+	formatCache      map[string][]Format
+	prepareGate      chan struct{}
+	grant            string
+	rejectedGrants   map[string]struct{}
+	refreshFailUntil time.Time
+	refreshFailErr   error
+	tidalToken       string
+	tidalCountry     string
+	tidalExpiry      time.Time
 }
 
 func New(httpClient *http.Client, interval time.Duration) *Client {
@@ -269,21 +271,31 @@ func maxTime(a, b time.Time) time.Time {
 	return a
 }
 
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
+const maxRateLimitCooldown = 30 * time.Minute
+
 func (c *Client) rateLimited(host, value string) time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	b := c.budgets[host]
 	now := c.now()
+	capAt := now.Add(maxRateLimitCooldown)
 	var until time.Time
 	if seconds, err := strconv.ParseInt(strings.TrimSpace(value), 10, 32); err == nil && seconds >= 0 {
-		until = now.Add(time.Duration(seconds) * time.Second)
+		until = minTime(now.Add(time.Duration(seconds)*time.Second), capAt)
 	} else if date, err := http.ParseTime(value); err == nil {
-		until = maxTime(date, now)
+		until = minTime(maxTime(date, now), capAt)
 	} else {
-		b.backoff = min(max(2*time.Minute, 2*b.backoff), 30*time.Minute)
+		b.backoff = min(max(2*time.Minute, 2*b.backoff), maxRateLimitCooldown)
 		until = now.Add(b.backoff)
 	}
-	b.until = maxTime(b.until, until)
+	b.until = minTime(maxTime(b.until, until), capAt)
 	c.budgets[host] = b
 	return b.until
 }
@@ -304,9 +316,15 @@ func (c *Client) resetBackoff(host string) {
 }
 
 const (
-	defaultJSONTimeout = 25 * time.Second
-	bypassJSONTimeout  = 60 * time.Second
+	defaultJSONTimeout  = 25 * time.Second
+	bypassJSONTimeout   = 60 * time.Second
+	refreshFailCooldown = 3 * time.Second
 )
+
+type unsentError struct{ err error }
+
+func (e unsentError) Error() string { return e.err.Error() }
+func (e unsentError) Unwrap() error { return e.err }
 
 func (c *Client) json(ctx context.Context, base, method, endpoint, route string, q url.Values, token string, input, output any, headers ...map[string]string) error {
 	return c.jsonWithTimeout(ctx, defaultJSONTimeout, base, method, endpoint, route, q, token, input, output, headers...)
@@ -346,16 +364,19 @@ func (c *Client) jsonOnce(ctx context.Context, timeout time.Duration, base, meth
 	}
 	req, err := http.NewRequestWithContext(ctx, method, requestURL, bytes.NewReader(data))
 	if err != nil {
-		return false, i18n.Errorf("failed to build site request %s: %w", "无法构造站点请求 %s: %w", endpoint, err)
+		return false, unsentError{i18n.Errorf("failed to build site request %s: %w", "无法构造站点请求 %s: %w", endpoint, err)}
 	}
 	rawHost := req.URL.Hostname()
 	host := budgetHost(rawHost)
 	if IsSiteHost(rawHost) {
 		if err := c.take(ctx, host); err != nil {
-			return false, err
+			return false, unsentError{err}
 		}
 	} else if err := c.waitCooldown(ctx, host); err != nil {
-		return false, err
+		return false, unsentError{err}
+	}
+	if err := ctx.Err(); err != nil {
+		return false, unsentError{err}
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -486,6 +507,8 @@ func (c *Client) SetGrant(grant string) {
 	c.mu.Lock()
 	c.grant = grant
 	delete(c.rejectedGrants, trimmed)
+	c.refreshFailUntil = time.Time{}
+	c.refreshFailErr = nil
 	c.mu.Unlock()
 }
 
@@ -545,6 +568,23 @@ func (c *Client) refreshGrant(ctx context.Context, cfg config.Config) (string, e
 	if grant := c.selectGrant(cfg.FDSP); grant != "" {
 		return grant, nil
 	}
+	c.mu.Lock()
+	if c.refreshFailErr != nil && c.now().Before(c.refreshFailUntil) {
+		cachedErr := c.refreshFailErr
+		c.mu.Unlock()
+		return "", cachedErr
+	}
+	c.mu.Unlock()
+
+	recordFail := func(err error) (string, error) {
+		if ctx.Err() == nil && err != nil {
+			c.mu.Lock()
+			c.refreshFailUntil = c.now().Add(refreshFailCooldown)
+			c.refreshFailErr = err
+			c.mu.Unlock()
+		}
+		return "", err
+	}
 
 	q := map[string]string{
 		"url":     credentialAlbumURL,
@@ -567,26 +607,32 @@ func (c *Client) refreshGrant(ctx context.Context, cfg config.Config) (string, e
 	if err != nil {
 		var h *HTTPError
 		if errors.As(err, &h) && h.Status == http.StatusUnauthorized {
-			return "", i18n.Error("bypass server authentication failed (HTTP 401); check token", "bypass 服务鉴权失败（HTTP 401），请检查 token")
+			return recordFail(i18n.Error("bypass server authentication failed (HTTP 401); check token", "bypass 服务鉴权失败（HTTP 401），请检查 token"))
 		}
-		return "", err
+		return recordFail(err)
 	}
 	if tokenOut.Token == "" {
-		return "", i18n.Error("CF Bypass server did not return a valid token", "CF Bypass 服务未返回有效 token")
+		return recordFail(i18n.Error("CF Bypass server did not return a valid token", "CF Bypass 服务未返回有效 token"))
 	}
 
+	var prepareHeaders map[string]string
+	if ua := strings.TrimSpace(tokenOut.UserAgent); ua != "" {
+		prepareHeaders = map[string]string{"user-agent": ua}
+	}
 	err = c.json(ctx, mainURL, http.MethodPost, "/prepare", "/prepare", nil, "",
-		map[string]any{"cf": tokenOut.Token, "renovar": true}, &out, map[string]string{"user-agent": tokenOut.UserAgent})
+		map[string]any{"cf": tokenOut.Token, "renovar": true}, &out, prepareHeaders)
 	if err != nil {
-		return "", protectedError(err)
+		return recordFail(protectedError(err))
 	}
 	if out.SP == "" {
-		return "", i18n.Error("site did not return a new credential", "站点未返回新的凭证")
+		return recordFail(i18n.Error("site did not return a new credential", "站点未返回新的凭证"))
 	}
 	trimmedSP := strings.TrimSpace(out.SP)
 	c.mu.Lock()
 	c.grant = out.SP
 	delete(c.rejectedGrants, trimmedSP)
+	c.refreshFailUntil = time.Time{}
+	c.refreshFailErr = nil
 	c.mu.Unlock()
 	return out.SP, nil
 }

@@ -11,7 +11,7 @@
 - **终端专辑封面预览**：自动探测并按优先级使用 Kitty Graphics（Ghostty / Kitty）、iTerm2 内联图像（`OSC 1337`，iTerm2 / WezTerm / 支持图形的 Termux）或 Sixel（`DA1` 自动探测，支持 SSH 远程识别与真彩色升级）渲染高清封面；不支持图形协议的终端在封面位置显示本地化文字提示，避免低清字符马赛克。
 - **元数据与高清封面回写**：自动写入 FLAC Vorbis Comments / MP3 ID3v2 标签并嵌入封面（Qobuz 使用 `_org.jpg` 原图；TIDAL 下载时自动按 `origin.jpg` → `1280x1280.jpg` → `640x640.jpg` 升级；Deezer 使用 `cover_xl`）。
 - **可续传后台队列**：站点与源站下载并发独立限流、专辑曲目启动间隔控制、HTTP 429 `Retry-After` 自动等待、同名文件冲突处理（跳过/覆盖）以及跨会话磁盘恢复记录。
-- **中英文多语言**：自动读取系统环境变量（按 `LC_ALL` → `LC_MESSAGES` → `LANG` → `LANGUAGE` 顺序），中文环境（`zh*`）显示简体中文，其余环境默认英文。
+- **中英文多语言**：遵循 GNU gettext 规则读取系统环境变量（基础 locale 按 `LC_ALL` → `LC_MESSAGES` → `LANG`，非 `C`/`POSIX` 时 `LANGUAGE` 列表优先），中文环境（`zh*`）显示简体中文，其余环境默认英文。
 - **Android / Termux 原生兼容**：`CGO_ENABLED=0` 静态编译的 `linux-arm64` 二进制可直接通过 Android `dnsproxyd` 解析系统 DNS，并自动加载 Termux / Android 系统根证书。
 
 ## 快速开始

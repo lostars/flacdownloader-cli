@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -47,6 +50,31 @@ func TestParseCLIArgsOrder(t *testing.T) {
 	}
 	if _, err := parseCLI([]string{"https://open.qobuz.com/track/1", "https://open.qobuz.com/track/2"}, &stderr); err == nil {
 		t.Fatal("expected error for multiple URLs")
+	}
+
+	// Unknown flag returns error without printing duplicate text to stderr.
+	stderr.Reset()
+	if _, err := parseCLI([]string{"--no-such-flag"}, &stderr); err == nil {
+		t.Fatal("expected error for unknown flag")
+	} else if stderr.Len() != 0 {
+		t.Fatalf("parseCLI should not write error to stderr (main prints it once), got %q", stderr.String())
+	}
+
+	// --help writes usage to stderr and returns flag.ErrHelp.
+	stderr.Reset()
+	if _, err := parseCLI([]string{"--help"}, &stderr); !errors.Is(err, flag.ErrHelp) || stderr.Len() == 0 {
+		t.Fatalf("--help = (%v, %q), want flag.ErrHelp and usage output", err, stderr.String())
+	}
+
+	// Whitespace-only positional URL argument must error instead of silently launching TUI.
+	if _, err := parseCLI([]string{"   "}, &stderr); err == nil {
+		t.Fatal("expected error for whitespace-only URL argument")
+	}
+
+	// Direct-mode context.Canceled reports clean message and exit code 130.
+	stderr.Reset()
+	if code := reportRunError(&stderr, true, context.Canceled); code != 130 || strings.Contains(stderr.String(), "context canceled") {
+		t.Fatalf("reportRunError(direct, Canceled) = (%d, %q), want code 130 without raw context canceled", code, stderr.String())
 	}
 }
 

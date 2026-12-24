@@ -957,7 +957,7 @@ func normalizeTopTracks(raw []Track, fallbackSource Source) []Track {
 }
 
 func (c *Client) TopCharts(ctx context.Context) (TopCharts, error) {
-	var out struct {
+	type topChartsPayload struct {
 		Paises      []TopRegion        `json:"paises"`
 		TuPais      string             `json:"tuPais"`
 		Tops        map[string][]Track `json:"tops"`
@@ -965,13 +965,16 @@ func (c *Client) TopCharts(ctx context.Context) (TopCharts, error) {
 		Items       []Track            `json:"items"`
 		UpdatedAt   int64              `json:"updated_at"`
 	}
+	var out topChartsPayload
 	for _, path := range []string{"/api/top/web", "/api/top"} {
-		if err := c.json(ctx, mainURL, http.MethodGet, path, path, nil, "", nil, &out); err != nil {
+		var attempt topChartsPayload
+		if err := c.json(ctx, mainURL, http.MethodGet, path, path, nil, "", nil, &attempt); err != nil {
 			if path == "/api/top" || !mayFallback(ctx, err) {
 				return TopCharts{}, err
 			}
 			continue
 		}
+		out = attempt
 		break
 	}
 	charts := TopCharts{

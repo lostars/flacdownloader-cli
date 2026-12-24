@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -465,7 +466,7 @@ func TestExitWaitsForActiveTransferToStop(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("exit did not complete after cancellation")
 	}
-	if _, ok := cmd().(tea.QuitMsg); !ok || m.queue.sched.Jobs[2].State() != queued {
+	if !execQuitCmd(cmd) || m.queue.sched.Jobs[2].State() != queued {
 		t.Fatal("exit started another task instead of quitting")
 	}
 }
@@ -555,4 +556,68 @@ func TestQuitConfirmationModalAllExitTriggers(t *testing.T) {
 	if m.quitConfirm || !m.quitting || cmd == nil {
 		t.Fatalf("finished-only queue should exit immediately: confirm=%v quitting=%v cmd=%v", m.quitConfirm, m.quitting, cmd)
 	}
+}
+
+func TestQuitDrainsAndPersistsFinalTrackState(t *testing.T) {
+	m := testModel(t, config.Defaults())
+	m.queue.sched.Jobs = []queueItem{{
+		ID:        1,
+		Title:     "Song",
+		OutputDir: m.cfg.OutputDir,
+		Tracks:    []queueTrack{{State: downloading, Task: download.Task{Track: site.Track{ID: "1", Title: "Song", Source: site.Qobuz}}}},
+	}}
+	m.queue.sched.Runs = map[trackKey]downloadRun{{Job: 1, Track: 0}: {ID: 1, Cancel: func() {}}}
+	m.quitting = true
+	m.stateSavePending = true // Even with an earlier save pending, quit drain must still persist final state.
+
+	_, cmd := m.Update(workerEvent{
+		Key:    trackKey{Job: 1, Track: 0},
+		RunID:  1,
+		Result: download.Result{Path: "/tmp/Song.flac"},
+	})
+	if cmd == nil {
+		t.Fatal("expected quit sequence command")
+	}
+	if !execQuitCmd(cmd) {
+		t.Fatal("quit drain command did not emit tea.QuitMsg")
+	}
+	st, err := config.LoadState(m.paths.StateFile())
+	if err != nil {
+		t.Fatalf("LoadState failed: %v", err)
+	}
+	jobs, _ := decodeQueueState(st.QueueJobs)
+	if len(jobs) != 1 || jobs[0].State() != completed {
+		t.Fatalf("expected final completed track persisted on quit drain, got %+v", jobs)
+	}
+}
+
+func execQuitCmd(c tea.Cmd) bool {
+	if c == nil {
+		return false
+	}
+	msg := c()
+	switch v := msg.(type) {
+	case tea.QuitMsg:
+		return true
+	case tea.BatchMsg:
+		gotQuit := false
+		for _, sub := range v {
+			if execQuitCmd(sub) {
+				gotQuit = true
+			}
+		}
+		return gotQuit
+	default:
+		rv := reflect.ValueOf(msg)
+		if rv.IsValid() && rv.Kind() == reflect.Slice && rv.Type().Elem() == reflect.TypeFor[tea.Cmd]() {
+			gotQuit := false
+			for i := range rv.Len() {
+				if execQuitCmd(rv.Index(i).Interface().(tea.Cmd)) {
+					gotQuit = true
+				}
+			}
+			return gotQuit
+		}
+	}
+	return false
 }

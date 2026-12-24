@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"flacdownloader/internal/config"
+	"flacdownloader/internal/i18n"
 	"flacdownloader/internal/netenv"
 	"flacdownloader/internal/site"
 	"flacdownloader/internal/ui"
@@ -35,9 +37,17 @@ func main() {
 		return
 	}
 	if err := run(opts); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		os.Exit(reportRunError(os.Stderr, opts.url != "", err))
 	}
+}
+
+func reportRunError(stderr io.Writer, directMode bool, err error) int {
+	if directMode && errors.Is(err, context.Canceled) {
+		_, _ = fmt.Fprintln(stderr, i18n.T("Download canceled", "下载已取消"))
+		return 130
+	}
+	_, _ = fmt.Fprintln(stderr, err)
+	return 1
 }
 
 func run(opts cliOptions) error {

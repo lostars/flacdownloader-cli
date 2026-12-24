@@ -136,7 +136,7 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 		return Result{}, err
 	}
 	defer func() { _ = lockfile.Close() }()
-	state, err := readCheckpoint(statePath)
+	state, err := readCheckpointOrReset(root, part, statePath)
 	if err != nil {
 		return Result{}, err
 	}
@@ -637,6 +637,8 @@ func wait(ctx context.Context, duration time.Duration) error {
 	}
 }
 
+const maxCheckpointBytes = 128 << 10
+
 func readCheckpoint(path string) (checkpoint, error) {
 	var state checkpoint
 	f, err := os.Open(path)
@@ -646,12 +648,38 @@ func readCheckpoint(path string) (checkpoint, error) {
 	if err != nil {
 		return state, err
 	}
-	defer func() { _ = f.Close() }()
-	err = json.NewDecoder(io.LimitReader(f, 16<<10)).Decode(&state)
-	if err != nil {
+	raw, readErr := io.ReadAll(io.LimitReader(f, maxCheckpointBytes+1))
+	_ = f.Close()
+	if readErr != nil {
+		return state, readErr
+	}
+	if len(raw) > maxCheckpointBytes {
+		return state, i18n.Errorf("failed to read download recovery checkpoint %s: file too large", "下载恢复记录 %s 无法读取：文件过大", path)
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
 		return state, i18n.Errorf("failed to read download recovery checkpoint %s: %w", "下载恢复记录 %s 无法读取: %w", path, err)
 	}
 	return state, nil
+}
+
+func readCheckpointOrReset(root *os.Root, part, statePath string) (checkpoint, error) {
+	state, err := readCheckpoint(statePath)
+	if err == nil {
+		return state, nil
+	}
+	var syntaxErr *json.SyntaxError
+	if !errors.As(err, &syntaxErr) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return checkpoint{}, err
+	}
+	if raw, readErr := os.ReadFile(statePath); readErr == nil {
+		compact := strings.ReplaceAll(strings.ToLower(string(raw)), " ", "")
+		if strings.Contains(compact, `"queue_pending":true`) {
+			return checkpoint{}, err
+		}
+	}
+	_ = root.Remove(part)
+	_ = os.Remove(statePath)
+	return checkpoint{}, nil
 }
 
 func writeCheckpoint(path string, state checkpoint, syncDisk bool) error {

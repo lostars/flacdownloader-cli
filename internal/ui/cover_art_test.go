@@ -90,6 +90,17 @@ func TestCoverBoxAndRenderers(t *testing.T) {
 	if c, r := coverBox(45, 12, 600, 600, 2.0); c != 0 || r != 0 {
 		t.Fatalf("short pane should disable cover: (%d, %d)", c, r)
 	}
+	// Alpha-weighted NRGBA downscale preserves transparency instead of blending transparent RGB as opaque.
+	nrgba := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	nrgba.SetNRGBA(0, 0, color.NRGBA{R: 255, G: 0, B: 0, A: 255})
+	nrgba.SetNRGBA(1, 0, color.NRGBA{R: 0, G: 255, B: 0, A: 0})
+	nrgba.SetNRGBA(0, 1, color.NRGBA{R: 0, G: 255, B: 0, A: 0})
+	nrgba.SetNRGBA(1, 1, color.NRGBA{R: 0, G: 255, B: 0, A: 0})
+	scaled := resizeBox(nrgba, 1, 1)
+	px := scaled.RGBAAt(0, 0)
+	if px.G != 0 || px.R == 0 || px.A != 64 {
+		t.Fatalf("NRGBA alpha-weighted resize = %+v, want G=0, R>0, A=64", px)
+	}
 
 	img := sampleCoverImage(64, 64)
 	pngBytes, err := encodeKittyPNG(img)
@@ -184,6 +195,7 @@ func TestAlbumCoverPreviewKittyAndUnsupportedNoticeLifecycle(t *testing.T) {
 	})
 
 	t.Run("Unsupported terminal shows i18n notice without half-block mosaic", func(t *testing.T) {
+		t.Setenv("NO_COLOR", "")
 		t.Setenv("TERM_PROGRAM", "")
 		t.Setenv("GHOSTTY_RESOURCES_DIR", "")
 		t.Setenv("KITTY_WINDOW_ID", "")

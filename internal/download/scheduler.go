@@ -57,18 +57,21 @@ type Run struct {
 	Grant  string
 }
 
+const MaxRateLimitRetries = 6
+
 type TrackState struct {
-	Task         Task
-	State        TaskState
-	Issue        string
-	RetryAt      time.Time
-	RetryHost    string
-	Progress     Event
-	Result       Result
-	Err          error
-	ConflictPath string
-	Reply        chan bool
-	Skipped      bool
+	Task             Task
+	State            TaskState
+	Issue            string
+	RetryAt          time.Time
+	RetryHost        string
+	RateLimitRetries int
+	Progress         Event
+	Result           Result
+	Err              error
+	ConflictPath     string
+	Reply            chan bool
+	Skipped          bool
 }
 
 type Job struct {
@@ -521,7 +524,7 @@ func (s *Scheduler) Dispatch(ctx context.Context, opts DispatchOptions) ([]Start
 						cooledSources[track.Task.Track.Source] = true
 					}
 				} else {
-					track.State, track.Issue, track.RetryHost, track.Err = StateQueued, "", "", nil
+					track.State, track.Issue, track.RetryHost, track.Err, track.RateLimitRetries = StateQueued, "", "", nil, 0
 					changed = true
 				}
 			}
@@ -690,12 +693,35 @@ func (s *Scheduler) HandleEvent(ev WorkerEvent, now time.Time) EventOutcome {
 		track.Skipped = ev.Result.Skipped
 		track.Result = ev.Result
 		track.Err = nil
+		track.RateLimitRetries = 0
 		job.Last = ev.Result
 		if ev.Result.Path != "" {
 			job.Last.Path = NormalizeSavedPath(ev.Result.Path, track.Task.Album != nil)
 		}
 	} else {
 		classified := ClassifyError(ev.Err, run.Grant, s.Cfg.FDSP, track.State == StateCanceling || job.Deleting, now)
+		var rateResp *site.HTTPError
+		is429 := errors.As(ev.Err, &rateResp) && rateResp.Status == http.StatusTooManyRequests && !rateResp.RetryAt.IsZero()
+		if is429 && (classified.State == StateRateLimited || classified.State == StateQueued) {
+			track.RateLimitRetries++
+			if track.RateLimitRetries > MaxRateLimitRetries {
+				limitErr := i18n.Error("rate limited too many times; retry later", "触发限流次数过多，请稍后重试")
+				classified = ErrorOutcome{State: StateFailed, Issue: limitErr.Error()}
+				out.Err = limitErr
+				ev.Err = limitErr
+			} else if classified.State == StateQueued && track.RateLimitRetries >= 2 {
+				backoff := min(time.Duration(1<<(track.RateLimitRetries-2))*time.Second, 30*time.Second)
+				retryAt := now.Add(backoff)
+				classified = ErrorOutcome{
+					State:     StateRateLimited,
+					Issue:     i18n.Tf("site rate limited; retry after %s", "站点限流，可在 %s 后重试", retryAt.Local().Format("15:04:05")),
+					RetryAt:   retryAt,
+					RetryHost: rateResp.Host,
+				}
+			}
+		} else if classified.State != StateRateLimited {
+			track.RateLimitRetries = 0
+		}
 		track.State = classified.State
 		track.Issue = classified.Issue
 		track.RetryAt = classified.RetryAt
@@ -732,7 +758,7 @@ func (s *Scheduler) ResumeWithGrant() {
 		for j := range s.Jobs[i].Tracks {
 			track := &s.Jobs[i].Tracks[j]
 			if track.State == StateNeedsGrant {
-				track.State, track.Issue, track.Err = StateQueued, "", nil
+				track.State, track.Issue, track.Err, track.RateLimitRetries = StateQueued, "", nil, 0
 			}
 		}
 	}
@@ -781,7 +807,7 @@ func (s *Scheduler) CancelJob(index int) {
 		case StateDownloading:
 			s.CancelRun(TrackKey{Job: jk, Track: i})
 		case StateQueued, StateNeedsGrant, StateRateLimited:
-			track.State, track.RetryHost = StateCanceled, ""
+			track.State, track.RetryHost, track.RateLimitRetries = StateCanceled, "", 0
 		}
 	}
 	s.reconcileGrantRejected()
@@ -810,7 +836,7 @@ func (s *Scheduler) RetryJob(index int) bool {
 			if track.State == StateNeedsGrant {
 				s.GrantRejected = false
 			}
-			track.State, track.Issue, track.RetryHost, track.Err = StateQueued, "", "", nil
+			track.State, track.Issue, track.RetryHost, track.Err, track.RateLimitRetries = StateQueued, "", "", nil, 0
 		}
 	}
 	job.ConflictPolicy = ConflictAsk

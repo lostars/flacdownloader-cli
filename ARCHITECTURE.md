@@ -22,7 +22,7 @@ flacdownloader/
 │   │   ├── startup.go           # 启动异步任务抽象（维护状态、配置检查、陈旧断点清理、状态持久化）
 │   │   ├── keys.go              # 按键路由、文本编辑、搜索历史、筛选/框选、快速下载
 │   │   ├── catalog.go           # 搜索、翻页缓存、榜单切换、专辑/曲目加载状态机
-│   │   ├── worker.go            # 后台下载队列调度器（单一并发槽位、429 冷却、冲突策略与退出清理）
+│   │   ├── worker.go            # TUI 队列事件桥接与冲突/退出生命周期适配（核心调度委托给 download.Scheduler）
 │   │   ├── view.go              # 顶栏/底栏/状态栏/主视图组装与浮层叠加
 │   │   ├── query_view.go        # 首页与全局搜索框渲染、来源选择器、搜索历史展示
 │   │   ├── queue_view.go        # 下载队列按键、表格与详情渲染
@@ -43,7 +43,7 @@ flacdownloader/
 │   │   ├── transfer.go          # Range 断点续传、ETag/If-Range 校验、checkpoint 持久化
 │   │   ├── names.go             # 模板变量替换（%artist/%title/%track/%album/%year）与跨平台文件名清洗
 │   │   ├── publish.go           # 同名冲突确认、TOCTOU 二次校验与原子发布流程
-│   │   ├── publish_{darwin,linux,windows,other,unix}.go  # OS 级防覆盖原子重命名与跨文件系统回退
+│   │   ├── publish_{darwin,linux,windows,other,unix}.go  # OS 级防覆盖原子重命名与无硬链接文件系统（exFAT/SMB）同目录回退
 │   │   ├── lock_{unix,windows}.go             # 跨进程非阻塞文件锁，防止多实例写同一任务
 │   │   ├── cover_cache.go       # 进程内并发去重封面缓存（singleflight 语义 + TIDAL 分辨率升级）
 │   │   ├── deezer_crypt.go      # Deezer 音频流分块 Blowfish 解密实现
@@ -72,7 +72,7 @@ flacdownloader/
 │   │   ├── replace_unix.go      # POSIX rename
 │   │   └── replace_windows.go   # Windows MoveFileEx(REPLACE_EXISTING)
 │   └── i18n/                    # 零依赖中英双语国际化
-│       └── i18n.go              # 环境变量语言探测（LC_ALL > LC_MESSAGES > LANG > LANGUAGE）与本地化错误
+│       └── i18n.go              # GNU gettext 语言探测（非 C/POSIX 下 LANGUAGE 优先，基础 locale 按 LC_ALL > LC_MESSAGES > LANG）与本地化错误
 ├── Makefile                     # 构建、测试、交叉编译与发布打包规则
 └── README.md / README.zh-CN.md  # 中英文使用文档
 ```
@@ -162,7 +162,7 @@ flowchart TD
      │     └── activeCoverURL() 变化 -> syncActiveCover(true)
      │           ├── 命中内存缓存 -> 立即 syncCoverRender()
      │           └── 未命中 -> 60ms coverDebounce -> fetchCover() + prefetchNeighborCovers()
-     │                 └── loadPreviewArt() -> site.Client.PreviewCover() (直连 CDN，绕过站点 1s 限流)
+     │                 └── loadPreviewArt() -> site.Client.PreviewCover() (4 个白名单图片 CDN 直连，绕过站点默认 300ms 限流)
      │                       └── coverLoaded -> syncCoverRender() (Kitty PNG / iTerm2 OSC 1337 / Sixel 渲染)
      ├── 窄屏按 i -> 切入独立 detailPage 整页渲染右侧栏，拉宽自动退回
      └── 触发下载：
@@ -214,8 +214,8 @@ sequenceDiagram
 
     Caller->>Mgr: Download(ctx, task, observer)
     Mgr->>FS: ExpandPath -> MkdirAll -> os.OpenRoot(output)
-    Mgr->>FS: 打开 stateDir/<sha256>.lock 并加非阻塞文件锁
-    Mgr->>FS: readCheckpoint(<sha256>.json)
+    Mgr->>FS: 打开 stateDir/<key>.lock（SHA-256 前 16 字节 / 32 位 hex）并加非阻塞文件锁
+    Mgr->>FS: readCheckpointOrReset(<key>.json)
     opt 专辑或带模板单曲
         Mgr->>FS: confirm() 同名冲突预检（跳过已存在文件，零配额消耗）
     end
@@ -223,9 +223,9 @@ sequenceDiagram
     alt 直链模式 (Qobuz / TIDAL / Deezer Direct)
         Mgr->>Site: Asset(permit, track, format)
         Mgr->>FS: ensureTarget() 实际格式/文件名变更时复检冲突
-        Mgr->>Mgr: downloadToStage() Range 断点续传 (+ Deezer 流解密)
+        Mgr->>Mgr: m.transfer() / transferOnce() Range 断点续传 (+ Deezer 流解密)
     else 回退队列模式 (直链失败且可重试)
-        Mgr->>Site: Queue() -> 轮询 Status() -> 下载产物
+        Mgr->>Site: Queue() -> 轮询 Client.Job() -> 下载产物
     end
     Mgr->>Site: CoverCache.Get() (最高清封面，TIDAL 自动升级 origin -> 1280 -> 640)
     Mgr->>Meta: Tag() 写入 FLAC Vorbis / MP3 ID3v2 与内嵌封面
@@ -273,13 +273,13 @@ sequenceDiagram
 
 - **状态机与副作用严格分离**：遵循 Bubble Tea（Elm）范式，所有网络 I/O、磁盘写入、封面解码和后台下载均封装为异步 `tea.Cmd` / goroutine，UI 状态修改只发生在单线程 `Update()` 中，天然消除数据竞争（全套单测通过 `go test -race` 验证）。
 - **安全优先与原子性落盘**：
-  - 使用 Go `os.Root` 将所有写入严格限制在目标下载目录子树内，杜绝路径穿越；
+  - 使用 Go `os.Root` 将目标下载目录内的文件写入严格限制在输出子树内（`<stateDir>` 下的恢复记录与任务锁走常规 `os` 文件 API），杜绝路径穿越；
   - 下载、解密、标签重写全部在同目录 `.part`/临时文件中完成，最后通过 OS 级防覆盖重命名原语（`RENAME_EXCL` / `RENAME_NOREPLACE` / `MoveFileEx`）原子发布，并在发布阶段进行 `os.SameFile`/大小/修改时间 TOCTOU 二次校验；
   - 配置文件与状态文件以 `0600` 权限临时文件 `Sync` 后原子替换写入，保护 `fd_sp` 与 bypass token；
   - HTTP 重定向禁止跨主机携带 `X-DL-Token`/`Authorization`，Bypass 探针禁止跟随重定向防止泄露 `x-auth-token`。
 - **渐进增强的终端适配**：
   - 布局按终端宽高动态切换宽屏双栏、窄屏单栏与紧凑模式，窄屏下提供独立 `detailPage`（`i`）与居中浮层弹窗，避免信息裁切；
-  - 封面渲染通过 `XTVERSION` 与 `DA1` 自动在 Kitty Graphics、iTerm2（`OSC 1337`）、Sixel 与不支持图形终端的本地化文字提示之间分级适配，并通过 60ms 防抖、CDN 直连缩略图、LRU 解码缓存和邻项预取消除快速翻页卡顿。
+  - 封面渲染通过 `XTVERSION` 与 `DA1` 自动在 Kitty Graphics、iTerm2（`OSC 1337`）、Sixel 与不支持图形终端的本地化文字提示之间分级适配，并通过 60ms 防抖、白名单 CDN 直连缩略图、FIFO 解码缓存和邻项预取消除快速翻页卡顿。
 - **零 CGO、低依赖与离线可测性**：
-  - 全项目仅 6 个直接第三方依赖（Bubble Tea v2 / Charm 终端组件 / yaml.v3 / x/sys），音频标签解析、Blowfish 解密、Android `dnsproxyd` 客户端与图片缩放全部纯 Go 实现，支持 `CGO_ENABLED=0` 一键静态交叉编译 6 大目标平台（含 Android/Termux `linux-arm64`）；
-  - 所有网络、时钟、等待和文件系统依赖均支持注入，完整单测套件可在无外网环境下高速离线运行。
+  - 全项目仅 8 个直接第三方依赖（Bubble Tea v2 / Charm 终端组件 / yaml.v3 / `golang.org/x/crypto` / `golang.org/x/sys`），音频标签解析、Blowfish 解密（基于 `golang.org/x/crypto/blowfish`）、Android `dnsproxyd` 客户端与图片缩放全部纯 Go 实现，支持 `CGO_ENABLED=0` 一键静态交叉编译 6 大目标平台（含 Android/Termux `linux-arm64`）；
+  - 核心网络与等待依赖均支持注入（`site.Client` 亦支持时钟注入），完整单测套件可在无外网环境下高速离线运行。

@@ -303,3 +303,34 @@ func TestTryWriteFLACInPlaceReportsModifiedOnVerifyFailure(t *testing.T) {
 		t.Fatalf("corrupted in-place write = (%v, %v, %v), want (false, true, non-nil)", ok, modified, err)
 	}
 }
+
+func TestMergeID3v24DedupsAPICAndTXXXWithDataLengthIndicator(t *testing.T) {
+	// Build an ID3v2.4 APIC (type 3) frame and TXXX (BARCODE) frame with format flag 0x01 (Data Length Indicator).
+	var raw bytes.Buffer
+	writeV24Flagged := func(id string, flags byte, body []byte) {
+		raw.WriteString(id)
+		raw.Write(syncBytes(len(body)))
+		raw.Write([]byte{0, flags})
+		raw.Write(body)
+	}
+	apicBody := append([]byte{0}, []byte("image/jpeg")...)
+	apicBody = append(apicBody, 0, 3, 0, 1, 2, 3)
+	writeV24Flagged("APIC", 0x01, append(syncBytes(len(apicBody)), apicBody...))
+
+	txxxBody := append([]byte{3}, []byte("BARCODE")...)
+	txxxBody = append(txxxBody, 0)
+	txxxBody = append(txxxBody, []byte("old-upc")...)
+	writeV24Flagged("TXXX", 0x01, append(syncBytes(len(txxxBody)), txxxBody...))
+
+	meta := site.Metadata{Barcode: "new-upc"}
+	merged, err := mp3Tags(4, raw.Bytes(), fields(meta), meta, Cover{MIME: "image/jpeg", Data: []byte{9, 8, 7}})
+	if err != nil {
+		t.Fatalf("mp3Tags failed: %v", err)
+	}
+	if count := bytes.Count(merged, []byte("APIC")); count != 1 {
+		t.Fatalf("expected exactly 1 APIC frame after deduping ID3v2.4 DLI frame, got %d", count)
+	}
+	if bytes.Contains(merged, []byte("old-upc")) || !bytes.Contains(merged, []byte("new-upc")) {
+		t.Fatalf("expected old TXXX BARCODE replaced with new-upc")
+	}
+}

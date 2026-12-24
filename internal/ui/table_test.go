@@ -208,6 +208,7 @@ func TestResponsiveWideAndShortViewports(t *testing.T) {
 }
 
 func TestAdaptiveDarkLightAndNoColorThemes(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
 	m := testModel(t, config.Defaults())
 	m.page = tracks
 	m.tracks = []site.Track{{ID: "1", Title: "One", Artist: "A"}}

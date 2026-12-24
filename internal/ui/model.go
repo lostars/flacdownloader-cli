@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"time"
 
@@ -97,6 +98,8 @@ type Model struct {
 	saveDirty        bool
 	stateSavePending bool
 	stateSaveDirty   bool
+	stateVersion     int
+	stateExtra       map[string]json.RawMessage
 
 	requestID      int
 	loading        bool
@@ -136,17 +139,29 @@ func New(ctx context.Context, client *site.Client, cfg config.Config, paths conf
 	covers := download.NewCoverCache(0, 0)
 	sched := *download.NewScheduler(client, paths.State, cfg, covers)
 	var history []string
-	if st, err := config.LoadState(paths.StateFile()); err == nil {
+	var stateNote string
+	stateVersion := config.AppStateVersion
+	var stateExtra map[string]json.RawMessage
+	stateFile := paths.StateFile()
+	if st, err := config.LoadState(stateFile); err == nil {
 		history = st.SearchHistory
+		stateVersion = st.Version
+		stateExtra = st.Extra
 		jobs, maxJobID := decodeQueueState(st.QueueJobs)
 		sched.RestoreJobs(jobs, maxJobID, now)
+	} else if stateFile != "" {
+		_ = os.Rename(stateFile, stateFile+".corrupt")
+		stateNote = i18n.T("Corrupted state.json was backed up and reset", "state.json 已损坏，已备份并重置")
 	}
 	return &Model{
 		ctx: ctx, client: client, cfg: cfg, paths: paths,
 		page: query, source: site.Qobuz, queryReturnPage: query,
 		width: 80, height: 24, theme: defaultTheme(), statusNow: now, grantExpiry: expiry,
 		shortOutputDir: shortPath(cfg.OutputDir),
+		note:           stateNote,
 		searchHistory:  history,
+		stateVersion:   stateVersion,
+		stateExtra:     stateExtra,
 		covers:         covers,
 		cover:          coverPreview{cache: newPreviewArtCache(64)},
 		queue:          downloadQueue{sched: sched},
@@ -236,6 +251,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case stateSaved:
 		m.stateSavePending = false
+		if msg.err != nil {
+			m.note = i18n.T("Failed to save application state", "保存应用状态失败")
+			m.bodyCache = nil
+		}
 		if m.stateSaveDirty {
 			m.stateSaveDirty = false
 			return m, m.persistState()

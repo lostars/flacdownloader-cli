@@ -11,7 +11,7 @@ A terminal client for Flac Downloader built with Go and Bubble Tea v2. Supports 
 - **Terminal Cover Art**: Renders crisp album art natively via Kitty Graphics (Ghostty, Kitty), iTerm2 inline images (`OSC 1337` in iTerm2, WezTerm, graphics-capable Termux), or Sixel (`DA1` auto-detection, including over SSH with `XTVERSION` and automatic TrueColor upgrade), and displays a localized notice instead of blocky characters in terminals without graphics support.
 - **Metadata & High-Res Cover Embedding**: Writes FLAC Vorbis Comments / MP3 ID3v2 tags and embeds artwork automatically (original `_org.jpg` for Qobuz, automatic `origin.jpg` → `1280x1280.jpg` → `640x640.jpg` upgrade for TIDAL, `cover_xl` for Deezer).
 - **Resumable Background Queue**: Concurrent site/source download slots, per-album track pacing, HTTP 429 `Retry-After` handling, conflict resolution (Skip / Overwrite), and persistent resume state across restarts.
-- **Bilingual UI**: Automatically detects system locale (`LC_ALL` → `LC_MESSAGES` → `LANG` → `LANGUAGE`); displays Simplified Chinese on `zh*` locales and defaults to English otherwise.
+- **Bilingual UI**: Automatically detects system locale following GNU gettext rules (`LC_ALL` → `LC_MESSAGES` → `LANG`, with `LANGUAGE` taking precedence unless the base locale is `C`/`POSIX`); displays Simplified Chinese on `zh*` locales and defaults to English otherwise.
 - **Android / Termux Ready**: Static `CGO_ENABLED=0` `linux-arm64` binaries natively resolve DNS through Android `dnsproxyd` and detect Termux / Android CA certificate stores.
 
 ## Quick Start

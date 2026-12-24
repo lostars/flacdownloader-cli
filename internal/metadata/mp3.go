@@ -191,13 +191,14 @@ func mp3Tags(version byte, raw []byte, fields []field, m site.Metadata, cover Co
 			return nil, i18n.Error("invalid ID3 frame size", "ID3 帧长度无效")
 		}
 		data := raw[10 : 10+n]
+		payload, ok := id3FramePayload(version, raw[9], data)
 		key := id
-		if id == "TXXX" && raw[9] == 0 {
-			key += userTextKey(data)
+		if id == "TXXX" && ok {
+			key += userTextKey(payload)
 		}
 		drop := keys[key]
-		if id == "APIC" && len(cover.Data) != 0 && len(data) > 2 && raw[9] == 0 {
-			_, rest, found := bytes.Cut(data[1:], []byte{0})
+		if id == "APIC" && len(cover.Data) != 0 && ok && len(payload) > 2 {
+			_, rest, found := bytes.Cut(payload[1:], []byte{0})
 			drop = found && len(rest) > 0 && rest[0] == 3
 		}
 		if !drop {
@@ -209,6 +210,38 @@ func mp3Tags(version byte, raw []byte, fields []field, m site.Metadata, cover Co
 		return nil, i18n.Error("ID3 tag exceeds size limit", "ID3 标签超出大小限制")
 	}
 	return out.Bytes(), nil
+}
+
+func id3FramePayload(version, flags byte, data []byte) ([]byte, bool) {
+	if flags == 0 {
+		return data, true
+	}
+	if version != 4 || flags&(0x08|0x04) != 0 {
+		return nil, false
+	}
+	if flags&0x40 != 0 {
+		if len(data) < 1 {
+			return nil, false
+		}
+		data = data[1:]
+	}
+	if flags&0x01 != 0 {
+		if len(data) < 4 {
+			return nil, false
+		}
+		data = data[4:]
+	}
+	if flags&0x02 != 0 {
+		decoded := make([]byte, 0, len(data))
+		for i := 0; i < len(data); i++ {
+			decoded = append(decoded, data[i])
+			if data[i] == 0xff && i+1 < len(data) && data[i+1] == 0x00 {
+				i++
+			}
+		}
+		data = decoded
+	}
+	return data, true
 }
 
 func writeID3(w io.Writer, version byte, data []byte) error {

@@ -33,21 +33,26 @@ func Current() Lang {
 	return Lang(current.Load())
 }
 
-// DetectEnv resolves the language from standard locale environment variables
-// (LC_ALL > LC_MESSAGES > LANG > LANGUAGE), defaulting to English.
+// DetectEnv resolves the language following GNU gettext precedence:
+// LC_ALL > LC_MESSAGES > LANG determines the base locale; when that base locale
+// is not C/POSIX, LANGUAGE (colon-separated preference list) takes precedence.
 func DetectEnv() Lang {
 	return ParseLocale(os.Getenv("LC_ALL"), os.Getenv("LC_MESSAGES"), os.Getenv("LANG"), os.Getenv("LANGUAGE"))
 }
 
-// ParseLocale inspects ordered locale candidates and returns ZH for Chinese
-// locales, defaulting to EN otherwise.
+// ParseLocale inspects locale environment variables using GNU gettext rules and
+// returns ZH for Chinese locales, defaulting to EN otherwise.
 func ParseLocale(lcAll, lcMessages, lang, language string) Lang {
+	base := ""
 	for _, value := range []string{lcAll, lcMessages, lang} {
 		value = strings.TrimSpace(value)
-		if value == "" {
-			continue
+		if value != "" {
+			base = value
+			break
 		}
-		return matchLocale(value)
+	}
+	if base != "" && isPOSIXLocale(base) {
+		return EN
 	}
 	for _, entry := range strings.Split(language, ":") {
 		entry = strings.TrimSpace(entry)
@@ -56,14 +61,22 @@ func ParseLocale(lcAll, lcMessages, lang, language string) Lang {
 		}
 		return matchLocale(entry)
 	}
+	if base != "" {
+		return matchLocale(base)
+	}
 	return EN
 }
 
+func isPOSIXLocale(value string) bool {
+	lower := strings.ToLower(strings.TrimSpace(value))
+	return lower == "c" || lower == "posix" || strings.HasPrefix(lower, "c.")
+}
+
 func matchLocale(value string) Lang {
-	lower := strings.ToLower(value)
-	if lower == "c" || lower == "posix" || strings.HasPrefix(lower, "c.") {
+	if isPOSIXLocale(value) {
 		return EN
 	}
+	lower := strings.ToLower(value)
 	if lower == "zh" || strings.HasPrefix(lower, "zh_") || strings.HasPrefix(lower, "zh-") || strings.HasPrefix(lower, "zh.") {
 		return ZH
 	}

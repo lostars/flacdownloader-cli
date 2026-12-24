@@ -593,15 +593,84 @@ func TestBypass401IsNotSiteCredentialErrorAndOmitsEmptyTokenHeader(t *testing.T)
 }
 
 func TestQueueAndJSONPreserveContextCanceledAndDrainBodies(t *testing.T) {
-	t.Run("Queue wraps both ErrUncertain and context.Canceled", func(t *testing.T) {
+	t.Run("Queue canceled before send does not wrap ErrUncertain", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
+		var transportCalled bool
 		c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			transportCalled = true
+			return nil, context.Canceled
+		})}, 0)
+		_, err := c.Queue(ctx, Permit{Token: "t"}, Track{ID: "1", Source: Qobuz}, Format{ID: "6"})
+		if !errors.Is(err, context.Canceled) || errors.Is(err, ErrUncertain) || transportCalled {
+			t.Fatalf("pre-send cancel err=%v transportCalled=%v, want plain context.Canceled", err, transportCalled)
+		}
+	})
+
+	t.Run("Queue canceled while waiting rate-limit does not wrap ErrUncertain", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			t.Fatal("transport should not be invoked when canceled during pacing wait")
+			return nil, nil
+		})}, time.Second)
+		c.budgets["flacdownloader.com"] = budget{next: time.Now().Add(time.Minute)}
+		c.wait = func(ctx context.Context, _ time.Duration) error {
+			cancel()
+			return ctx.Err()
+		}
+		_, err := c.Queue(ctx, Permit{Token: "t"}, Track{ID: "1", Source: Qobuz}, Format{ID: "6"})
+		if !errors.Is(err, context.Canceled) || errors.Is(err, ErrUncertain) {
+			t.Fatalf("pacing-wait cancel err=%v, want plain context.Canceled without ErrUncertain", err)
+		}
+	})
+
+	t.Run("Queue canceled in-flight wraps both ErrUncertain and context.Canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			cancel()
 			return nil, context.Canceled
 		})}, 0)
 		_, err := c.Queue(ctx, Permit{Token: "t"}, Track{ID: "1", Source: Qobuz}, Format{ID: "6"})
 		if !errors.Is(err, ErrUncertain) || !errors.Is(err, context.Canceled) {
-			t.Fatalf("Queue cancel err = %v, want ErrUncertain and context.Canceled", err)
+			t.Fatalf("in-flight Queue cancel err = %v, want ErrUncertain and context.Canceled", err)
+		}
+	})
+
+	t.Run("RateLimited caps huge Retry-After seconds and far-future dates", func(t *testing.T) {
+		c := New(nil, 0)
+		c.now = func() time.Time { return testNow }
+		wantCap := testNow.Add(maxRateLimitCooldown)
+		if got := c.rateLimited("a.example", "999999999"); !got.Equal(wantCap) {
+			t.Fatalf("huge seconds Retry-After = %v, want cap %v", got, wantCap)
+		}
+		farFuture := testNow.Add(365 * 24 * time.Hour).UTC().Format(http.TimeFormat)
+		if got := c.rateLimited("b.example", farFuture); !got.Equal(wantCap) {
+			t.Fatalf("far-future date Retry-After = %v, want cap %v", got, wantCap)
+		}
+	})
+
+	t.Run("refreshGrant short negative cache avoids hammering failing bypass", func(t *testing.T) {
+		now := testNow
+		var turnstileHits int
+		c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			turnstileHits++
+			return &http.Response{StatusCode: 500, Body: io.NopCloser(strings.NewReader(`{"error":"boom"}`))}, nil
+		})}, 0)
+		c.now = func() time.Time { return now }
+		cfg := config.Config{CFBypassForScrapingServer: "https://bypass.example"}
+		if _, err := c.PrepareWithByPassServer(t.Context(), cfg); err == nil {
+			t.Fatal("expected first refresh failure")
+		}
+		if _, err := c.PrepareWithByPassServer(t.Context(), cfg); err == nil {
+			t.Fatal("expected cached refresh failure")
+		}
+		if turnstileHits != 1 {
+			t.Fatalf("negative cache should prevent immediate repeat turnstile hit, got %d", turnstileHits)
+		}
+		now = now.Add(refreshFailCooldown + time.Second)
+		_, _ = c.PrepareWithByPassServer(t.Context(), cfg)
+		if turnstileHits != 2 {
+			t.Fatalf("after cooldown refresh should retry, got %d hits", turnstileHits)
 		}
 	})
 

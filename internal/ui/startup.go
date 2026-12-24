@@ -293,6 +293,26 @@ func decodeQueueState(raw json.RawMessage) ([]queueItem, int) {
 	return items, maxID
 }
 
+func (m *Model) buildStateSnapshot() config.AppState {
+	version := m.stateVersion
+	if version <= 0 {
+		version = config.AppStateVersion
+	}
+	var extra map[string]json.RawMessage
+	if len(m.stateExtra) > 0 {
+		extra = make(map[string]json.RawMessage, len(m.stateExtra))
+		for k, v := range m.stateExtra {
+			extra[k] = append(json.RawMessage(nil), v...)
+		}
+	}
+	return config.AppState{
+		Version:       version,
+		SearchHistory: append([]string(nil), m.searchHistory...),
+		QueueJobs:     encodeQueueState(m.queue.sched.Jobs),
+		Extra:         extra,
+	}
+}
+
 func (m *Model) persistState() tea.Cmd {
 	statePath := m.paths.StateFile()
 	if statePath == "" {
@@ -303,14 +323,19 @@ func (m *Model) persistState() tea.Cmd {
 		return nil
 	}
 	m.stateSavePending = true
-	history := append([]string(nil), m.searchHistory...)
-	queueRaw := encodeQueueState(m.queue.sched.Jobs)
+	snapshot := m.buildStateSnapshot()
 	return func() tea.Msg {
-		err := config.SaveState(statePath, config.AppState{
-			Version:       config.AppStateVersion,
-			SearchHistory: history,
-			QueueJobs:     queueRaw,
-		})
-		return stateSaved{err: err}
+		return stateSaved{err: config.SaveState(statePath, snapshot)}
+	}
+}
+
+func (m *Model) persistStateNow() tea.Cmd {
+	statePath := m.paths.StateFile()
+	if statePath == "" {
+		return nil
+	}
+	snapshot := m.buildStateSnapshot()
+	return func() tea.Msg {
+		return stateSaved{err: config.SaveState(statePath, snapshot)}
 	}
 }

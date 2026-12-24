@@ -72,6 +72,16 @@ func TestResolveDirectURLAlbumTrackAndErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("Deezer album URL returns explicit unsupported error", func(t *testing.T) {
+		client := site.New(&http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+			t.Fatalf("Deezer album URL should fail before hitting server: %s", r.URL)
+			return nil, nil
+		})}, 0)
+		if _, err := ResolveDirectURL(t.Context(), client, "https://www.deezer.com/us/album/302127", "max"); err == nil {
+			t.Fatal("expected error for Deezer album URL")
+		}
+	})
+
 	t.Run("all-unavailable album returns clear error", func(t *testing.T) {
 		client := site.New(&http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
 			body := `{"album":{"id":"alb2","title":"Blocked","artist":"Art"},"tracks":[{"id":1,"title":"Gone","artist":"Art","streamable":false}]}`

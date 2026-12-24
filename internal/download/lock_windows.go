@@ -17,11 +17,22 @@ func isLockContention(err error) bool {
 	return errors.Is(err, windows.ERROR_LOCK_VIOLATION) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)
 }
 
-func verifyLockInode(_ *os.File, _ string) bool {
-	return true
+func verifyLockInode(file *os.File, path string) bool {
+	openInfo, err := file.Stat()
+	if err != nil {
+		return false
+	}
+	pathInfo, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(openInfo, pathInfo)
 }
 
 func removeLockedFile(file *os.File, path string) {
+	same := verifyLockInode(file, path)
 	_ = file.Close()
-	_ = os.Remove(path)
+	if same {
+		_ = os.Remove(path)
+	}
 }

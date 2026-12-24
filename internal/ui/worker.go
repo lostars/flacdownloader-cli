@@ -291,10 +291,15 @@ func (m *Model) handleWorker(msg workerEvent) tea.Cmd {
 	}
 	if m.quitting {
 		if len(q.sched.Runs) == 0 {
+			var seq []tea.Cmd
 			if extraCmd != nil {
-				return tea.Sequence(extraCmd, tea.Quit)
+				seq = append(seq, extraCmd)
 			}
-			return tea.Quit
+			if saveCmd := m.persistStateNow(); saveCmd != nil {
+				seq = append(seq, saveCmd)
+			}
+			seq = append(seq, tea.Quit)
+			return tea.Sequence(seq...)
 		}
 		return extraCmd
 	}
@@ -455,7 +460,17 @@ func (m *Model) quit() tea.Cmd {
 		m.cancel()
 	}
 	m.cancelCoverFetch()
-	cleanup := m.clearKittyCover()
+	rawCleanup := m.resetRawCover()
+	kittyCleanup := m.clearKittyCover()
+	var cleanup tea.Cmd
+	switch {
+	case rawCleanup != nil && kittyCleanup != nil:
+		cleanup = tea.Batch(rawCleanup, kittyCleanup)
+	case rawCleanup != nil:
+		cleanup = rawCleanup
+	default:
+		cleanup = kittyCleanup
+	}
 	m.quitting = true
 	if len(m.queue.sched.Runs) == 0 {
 		if cleanup != nil {

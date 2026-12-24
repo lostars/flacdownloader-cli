@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -64,14 +65,17 @@ func reorderArgs(args []string) []string {
 func parseCLI(args []string, stderr io.Writer) (cliOptions, error) {
 	var opts cliOptions
 	fs := flag.NewFlagSet("flacdownloader", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() {
+	fs.SetOutput(io.Discard)
+	printUsage := func() {
+		fs.SetOutput(stderr)
 		_, _ = fmt.Fprintln(stderr, i18n.T(
 			"Usage: flacdownloader [options] [track_or_album_url]",
 			"用法：flacdownloader [选项] [单曲或专辑链接]",
 		))
 		fs.PrintDefaults()
+		fs.SetOutput(io.Discard)
 	}
+	fs.Usage = func() {}
 
 	fs.StringVar(&opts.configPath, "config", "", i18n.T("path to the configuration file", "配置文件路径"))
 	fs.BoolVar(&opts.showVersion, "version", false, i18n.T("print version and exit", "输出版本并退出"))
@@ -87,14 +91,19 @@ func parseCLI(args []string, stderr io.Writer) (cliOptions, error) {
 	fs.BoolVar(&opts.overwrite, "overwrite", false, i18n.T("overwrite existing files without prompting (default: skip)", "遇到同名文件直接覆盖（默认跳过，不交互询问）"))
 
 	if err := fs.Parse(reorderArgs(args)); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			printUsage()
+		}
 		return cliOptions{}, err
 	}
 	if fs.NArg() > 1 {
-		fs.Usage()
 		return cliOptions{}, i18n.Error("at most one track or album URL is accepted", "最多只支持传入一个单曲或专辑链接")
 	}
 	if fs.NArg() == 1 {
 		opts.url = strings.TrimSpace(fs.Arg(0))
+		if opts.url == "" {
+			return cliOptions{}, i18n.Error("URL argument cannot be empty", "链接参数不能为空")
+		}
 	}
 	if opts.quality != "" {
 		norm, err := config.NormalizePreferPolicy(opts.quality)

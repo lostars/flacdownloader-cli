@@ -21,8 +21,12 @@ func TestParseLocale(t *testing.T) {
 		{"LC_MESSAGES overrides LANG", "", "zh_CN.UTF-8", "en_US.UTF-8", "", ZH},
 		{"LANGUAGE list first wins zh", "", "", "", "zh_CN:en_US", ZH},
 		{"LANGUAGE list first wins en", "", "", "", "en_US:zh_CN", EN},
+		{"LANGUAGE overrides non-POSIX LANG", "", "", "en_US.UTF-8", "zh_CN:en_US", ZH},
+		{"LANGUAGE overrides non-POSIX LC_MESSAGES", "", "en_US.UTF-8", "en_US.UTF-8", "zh_CN", ZH},
+		{"LC_ALL C ignores LANGUAGE", "C", "", "zh_CN.UTF-8", "zh_CN", EN},
+		{"LC_ALL C.UTF-8 ignores LANGUAGE", "C.UTF-8", "", "zh_CN.UTF-8", "zh_CN", EN},
+		{"POSIX ignores LANGUAGE", "POSIX", "", "zh_CN.UTF-8", "zh_CN", EN},
 		{"other language defaults to EN", "", "", "ja_JP.UTF-8", "", EN},
-		{"POSIX defaults to EN", "POSIX", "", "zh_CN.UTF-8", "", EN},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := ParseLocale(tc.lcAll, tc.lcMessages, tc.lang, tc.listEnv); got != tc.want {

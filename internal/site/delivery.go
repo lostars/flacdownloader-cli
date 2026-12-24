@@ -172,6 +172,10 @@ func (c *Client) Queue(ctx context.Context, permit Permit, track Track, format F
 	}
 	err := protectedError(c.json(ctx, mainURL, http.MethodPost, path, path, nil, permit.Token, params, &out))
 	if err != nil {
+		var unsent unsentError
+		if errors.As(err, &unsent) {
+			return "", unsent.err
+		}
 		var h *HTTPError
 		if errors.Is(err, ErrCredential) || (errors.As(err, &h) && (h.Challenged || h.Status >= 400 && h.Status < 500)) {
 			return "", err
@@ -264,6 +268,10 @@ func (c *Client) PreviewCover(ctx context.Context, location string) ([]byte, err
 	if !isDirectCoverHost(u.Hostname()) {
 		return c.Cover(ctx, location)
 	}
+	host := budgetHost(u.Hostname())
+	if c.isCooled(host) {
+		return c.Cover(ctx, location)
+	}
 	reqCtx, cancel := context.WithTimeout(ctx, previewCoverTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, location, nil)
@@ -273,6 +281,9 @@ func (c *Client) PreviewCover(ctx context.Context, location string) ([]byte, err
 	req.Header.Set("Accept", "image/*")
 	resp, err := c.http.Do(req)
 	if err == nil {
+		if resp.StatusCode == http.StatusTooManyRequests {
+			c.rateLimited(host, resp.Header.Get("Retry-After"))
+		}
 		body, readErr := readValidCoverBody(resp)
 		if readErr == nil {
 			return body, nil

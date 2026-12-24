@@ -299,6 +299,24 @@ func TestAppStateRoundTripAndCap(t *testing.T) {
 	if err != nil || loaded.Version != AppStateVersion || len(loaded.SearchHistory) != MaxSearchHistory {
 		t.Fatalf("loaded state = (%+v, %v)", loaded, err)
 	}
+	// Unknown top-level keys from newer versions survive LoadState -> SaveState.
+	rawFuture := `{"version":2,"search_history":["daft"],"future_flag":{"enabled":true}}`
+	if err := os.WriteFile(path, []byte(rawFuture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	futureState, err := LoadState(path)
+	if err != nil || futureState.Version != 2 || len(futureState.Extra) != 1 {
+		t.Fatalf("future state load = (%+v, %v)", futureState, err)
+	}
+	futureState.SearchHistory = append(futureState.SearchHistory, "justice")
+	if err := SaveState(path, futureState); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadState(path)
+	gotExtra := strings.Join(strings.Fields(string(reloaded.Extra["future_flag"])), "")
+	if err != nil || gotExtra != `{"enabled":true}` || len(reloaded.SearchHistory) != 2 {
+		t.Fatalf("future state round-trip lost unknown key: %+v, err=%v", reloaded, err)
+	}
 	if loaded.SearchHistory[0] != "q" || loaded.SearchHistory[1] != "qq" {
 		t.Fatalf("unexpected history order: %v", loaded.SearchHistory[:3])
 	}

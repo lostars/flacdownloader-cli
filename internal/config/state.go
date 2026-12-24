@@ -20,9 +20,58 @@ const (
 // history and download queue jobs) as a versioned JSON object so future
 // persisted fields can be added as top-level keys without breaking existing files.
 type AppState struct {
-	Version       int             `json:"version"`
-	SearchHistory []string        `json:"search_history,omitempty"`
-	QueueJobs     json.RawMessage `json:"queue_jobs,omitempty"`
+	Version       int                        `json:"version"`
+	SearchHistory []string                   `json:"search_history,omitempty"`
+	QueueJobs     json.RawMessage            `json:"queue_jobs,omitempty"`
+	Extra         map[string]json.RawMessage `json:"-"`
+}
+
+func (s *AppState) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	var out AppState
+	for k, v := range raw {
+		switch k {
+		case "version":
+			if err := json.Unmarshal(v, &out.Version); err != nil {
+				return err
+			}
+		case "search_history":
+			if err := json.Unmarshal(v, &out.SearchHistory); err != nil {
+				return err
+			}
+		case "queue_jobs":
+			out.QueueJobs = append(json.RawMessage(nil), v...)
+		default:
+			if out.Extra == nil {
+				out.Extra = make(map[string]json.RawMessage)
+			}
+			out.Extra[k] = append(json.RawMessage(nil), v...)
+		}
+	}
+	*s = out
+	return nil
+}
+
+func (s AppState) MarshalJSON() ([]byte, error) {
+	out := make(map[string]any, len(s.Extra)+3)
+	for k, v := range s.Extra {
+		out[k] = v
+	}
+	out["version"] = s.Version
+	if len(s.SearchHistory) > 0 {
+		out["search_history"] = s.SearchHistory
+	} else {
+		delete(out, "search_history")
+	}
+	if len(s.QueueJobs) > 0 {
+		out["queue_jobs"] = s.QueueJobs
+	} else {
+		delete(out, "queue_jobs")
+	}
+	return json.Marshal(out)
 }
 
 var stateMu sync.Mutex

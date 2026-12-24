@@ -338,4 +338,25 @@ func TestPreviewCoverDirectCDNAndFallback(t *testing.T) {
 			t.Fatalf("expected fallback to /cover proxy, got %q %v", data, err)
 		}
 	})
+
+	t.Run("cooled direct cover CDN skips direct fetch and uses /cover proxy", func(t *testing.T) {
+		var directHits, proxyHits int
+		c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Hostname() == "static.qobuz.com" {
+				directHits++
+				return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"60"}}, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}
+			proxyHits++
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("proxy-img"))}, nil
+		})}, 0)
+		if got, err := c.PreviewCover(t.Context(), directURL); err != nil || string(got) != "proxy-img" {
+			t.Fatalf("first PreviewCover = (%q, %v)", got, err)
+		}
+		if got, err := c.PreviewCover(t.Context(), directURL); err != nil || string(got) != "proxy-img" {
+			t.Fatalf("second PreviewCover = (%q, %v)", got, err)
+		}
+		if directHits != 1 || proxyHits != 2 {
+			t.Fatalf("expected cooled CDN to skip second direct fetch: direct=%d proxy=%d", directHits, proxyHits)
+		}
+	})
 }

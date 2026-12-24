@@ -57,7 +57,12 @@ func detectCoverMode(th theme) coverMode {
 	if th.noColor {
 		return coverNone
 	}
-	return detectCoverModeEnv(os.LookupEnv)
+	return detectCoverModeEnv(func(k string) (string, bool) {
+		if k == "NO_COLOR" {
+			return "", false
+		}
+		return os.LookupEnv(k)
+	})
 }
 
 func isKittyTerminalVersion(name string) bool {
@@ -246,7 +251,7 @@ func resizeBox(src image.Image, dstW, dstH int) *image.RGBA {
 	case *image.RGBA:
 		return resizeRGBA4(img.Pix, img.Stride, sb, dstW, dstH)
 	case *image.NRGBA:
-		return resizeRGBA4(img.Pix, img.Stride, sb, dstW, dstH)
+		return resizeNRGBA4(img.Pix, img.Stride, sb, dstW, dstH)
 	}
 	for y := range dstH {
 		sy0 := sb.Min.Y + (y*sh)/dstH
@@ -302,6 +307,41 @@ func resizeRGBA4(pix []byte, stride int, sb image.Rectangle, dstW, dstH int) *im
 				dst.Pix[off+1] = uint8(gSum / count)
 				dst.Pix[off+2] = uint8(bSum / count)
 				dst.Pix[off+3] = 255
+			}
+		}
+	}
+	return dst
+}
+
+func resizeNRGBA4(pix []byte, stride int, sb image.Rectangle, dstW, dstH int) *image.RGBA {
+	sw, sh := sb.Dx(), sb.Dy()
+	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	for y := range dstH {
+		sy0 := sb.Min.Y + (y*sh)/dstH
+		sy1 := min(sb.Max.Y, max(sy0+1, sb.Min.Y+((y+1)*sh)/dstH))
+		for x := range dstW {
+			sx0 := sb.Min.X + (x*sw)/dstW
+			sx1 := min(sb.Max.X, max(sx0+1, sb.Min.X+((x+1)*sw)/dstW))
+			var rSum, gSum, bSum, aSum, count uint64
+			for sy := sy0; sy < sy1; sy++ {
+				rowOff := (sy-sb.Min.Y)*stride + (sx0-sb.Min.X)*4
+				for sx := sx0; sx < sx1; sx++ {
+					a := uint64(pix[rowOff+3])
+					rSum += uint64(pix[rowOff]) * a
+					gSum += uint64(pix[rowOff+1]) * a
+					bSum += uint64(pix[rowOff+2]) * a
+					aSum += a
+					rowOff += 4
+					count++
+				}
+			}
+			if count > 0 {
+				off := dst.PixOffset(x, y)
+				denom := count * 255
+				dst.Pix[off] = uint8((rSum + denom/2) / denom)
+				dst.Pix[off+1] = uint8((gSum + denom/2) / denom)
+				dst.Pix[off+2] = uint8((bSum + denom/2) / denom)
+				dst.Pix[off+3] = uint8((aSum + count/2) / count)
 			}
 		}
 	}

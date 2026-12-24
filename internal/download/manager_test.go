@@ -890,3 +890,56 @@ func TestQobuzAssetRegionUnavailableSkipsQueueFallback(t *testing.T) {
 		t.Fatalf("404 motivo=region must not fall back to /api/qobuz/queue, got %d hits", queueHits)
 	}
 }
+
+func TestCorruptCheckpointAutoResetAndFilenameBidiSanitize(t *testing.T) {
+	t.Run("corrupt non-pending checkpoint resets cleanly", func(t *testing.T) {
+		outDir := t.TempDir()
+		root, err := os.OpenRoot(outDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = root.Close() }()
+
+		part := ".flacdownloader-abc.part"
+		if err := os.WriteFile(filepath.Join(outDir, part), []byte("partial"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		statePath := filepath.Join(t.TempDir(), "abc.json")
+		if err := os.WriteFile(statePath, []byte(`{"etag":"123"`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := readCheckpointOrReset(root, part, statePath)
+		if err != nil || st.ETag != "" {
+			t.Fatalf("readCheckpointOrReset = (%+v, %v), want empty state and nil err", st, err)
+		}
+		if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+			t.Fatalf("corrupt checkpoint should be removed, err=%v", err)
+		}
+		if _, err := os.Stat(filepath.Join(outDir, part)); !os.IsNotExist(err) {
+			t.Fatalf("associated .part should be removed, err=%v", err)
+		}
+	})
+
+	t.Run("corrupt checkpoint with queue_pending true stays conservative", func(t *testing.T) {
+		outDir := t.TempDir()
+		root, err := os.OpenRoot(outDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = root.Close() }()
+		statePath := filepath.Join(t.TempDir(), "pending.json")
+		if err := os.WriteFile(statePath, []byte(`{"queue_pending": true, "etag":`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readCheckpointOrReset(root, ".flacdownloader-p.part", statePath); err == nil {
+			t.Fatal("expected error for corrupt checkpoint containing queue_pending:true")
+		}
+	})
+
+	t.Run("component strips C1 control and BiDi override runes", func(t *testing.T) {
+		got := component("Song\u0085\u202Egpj.exe", "fallback", 100)
+		if strings.ContainsRune(got, '\u0085') || strings.ContainsRune(got, '\u202E') {
+			t.Fatalf("component failed to strip C1/BiDi runes: %q", got)
+		}
+	})
+}

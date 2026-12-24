@@ -275,3 +275,40 @@ func TestGrantRejectedResetsWhenNoNeedsGrantRemains(t *testing.T) {
 		}
 	})
 }
+
+func TestRateLimitRetryLimitAndEscalatingBackoff(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	sched := NewScheduler(nil, t.TempDir(), config.Defaults(), nil)
+	sched.AddJob(Job{
+		Title:     "429Loop",
+		OutputDir: t.TempDir(),
+		Tracks:    []TrackState{{State: StateDownloading, Task: Task{Track: site.Track{ID: "1", Source: site.Qobuz}}}},
+	}, false)
+	key := TrackKey{Job: 1, Track: 0}
+
+	// Simulate repeated 429 Retry-After: 0 responses (RetryAt == now).
+	for attempt := 1; attempt <= MaxRateLimitRetries+1; attempt++ {
+		sched.Runs = map[TrackKey]Run{key: {ID: attempt}}
+		sched.Jobs[0].Tracks[0].State = StateDownloading
+		out := sched.HandleEvent(WorkerEvent{
+			Key:   key,
+			RunID: attempt,
+			Err:   &site.HTTPError{Status: http.StatusTooManyRequests, Host: "flacdownloader.com", RetryAt: now},
+		}, now)
+		track := sched.Jobs[0].Tracks[0]
+		switch {
+		case attempt == 1:
+			if track.State != StateQueued {
+				t.Fatalf("attempt 1 should requeue immediately, got %v", track.State)
+			}
+		case attempt <= MaxRateLimitRetries:
+			if track.State != StateRateLimited || !track.RetryAt.After(now) {
+				t.Fatalf("attempt %d should escalate to StateRateLimited with future RetryAt, got state=%v retryAt=%v", attempt, track.State, track.RetryAt)
+			}
+		default:
+			if track.State != StateFailed || out.Err == nil {
+				t.Fatalf("attempt %d exceeding MaxRateLimitRetries should fail track, got state=%v err=%v", attempt, track.State, out.Err)
+			}
+		}
+	}
+}
