@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -44,7 +45,7 @@ func (c *dnsProxyConn) Write(p []byte) (int, error) {
 		qlen := int(binary.BigEndian.Uint16(c.wbuf[:2]))
 		if qlen == 0 {
 			c.wbuf = c.wbuf[:0]
-			return 0, fmt.Errorf("dnsproxyd: empty DNS query")
+			return 0, errors.New("dnsproxyd: empty DNS query")
 		}
 		if len(c.wbuf) < 2+qlen {
 			break
@@ -160,8 +161,8 @@ func discardUntilNull(r *bufio.Reader, limit int) error {
 }
 
 func readNullTerminated(r *bufio.Reader, prefix []byte, limit int) string {
-	if i := bytes.IndexByte(prefix, 0); i >= 0 {
-		return string(prefix[:i])
+	if before, _, ok := bytes.Cut(prefix, []byte{0}); ok {
+		return string(before)
 	}
 	var buf bytes.Buffer
 	buf.Write(prefix)

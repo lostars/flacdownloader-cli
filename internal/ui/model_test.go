@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -252,7 +253,7 @@ func TestExitShortcutsAndInputLetterQ(t *testing.T) {
 func TestNarrowViewAndConflictDefault(t *testing.T) {
 	m := testModel(t, config.Defaults())
 	m.Update(tea.WindowSizeMsg{Width: 19, Height: 8})
-	for _, line := range strings.Split(m.View().Content, "\n") {
+	for line := range strings.SplitSeq(m.View().Content, "\n") {
 		if ansi.StringWidth(line) > 19 {
 			t.Fatalf("line too wide: %q", line)
 		}
@@ -282,12 +283,12 @@ func TestTidalAlbumEntryDisplaysAndReusesCachedFormats(t *testing.T) {
 	m.client = site.New(&http.Client{Transport: audioTestTransport(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.Path {
 		case "/api/tidal/status":
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"search":true,"download":true}`))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"search":true,"download":true}`))}, nil
 		case "/api/tidal/formats":
 			formatRequests++
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"formats":[{"id":"LOSSLESS","label":"FLAC CD"}]}`))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"formats":[{"id":"LOSSLESS","label":"FLAC CD"}]}`))}, nil
 		default:
-			return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+			return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
 		}
 	})}, 0)
 
@@ -1048,7 +1049,7 @@ func TestStartupCheckBypassAndFDSP(t *testing.T) {
 
 	t.Run("bypass unreachable shows warning status", func(t *testing.T) {
 		client := site.New(&http.Client{Transport: audioTestTransport(func(r *http.Request) (*http.Response, error) {
-			return nil, fmt.Errorf("connection refused")
+			return nil, errors.New("connection refused")
 		})}, 0)
 		cfg := config.Defaults()
 		cfg.CFBypassForScrapingServer = "http://127.0.0.1:8000"
@@ -1249,7 +1250,7 @@ func TestAlbumSearchQuickDownloadAndNarrowConflictModal(t *testing.T) {
 		client := site.New(&http.Client{Transport: audioTestTransport(func(r *http.Request) (*http.Response, error) {
 			if r.URL.Path == "/api/qobuz/album/alb1" {
 				body := `{"album":{"id":"alb1","title":"1989","artist":"Taylor Swift","hires":true,"samplingRate":96},"tracks":[{"id":"t1","title":"Style","artist":"Taylor Swift","trackNumber":3}]}`
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 			}
 			t.Fatalf("unexpected request %s", r.URL)
 			return nil, nil

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -33,13 +34,13 @@ func frameDNS(msg []byte) []byte {
 	return out
 }
 
-func writeResNSendBinary(w io.Writer, prefix []byte, rcode, ansLen int32, ans []byte) error {
+func writeResNSendBinary(w io.Writer, prefix []byte, ansLen int32, ans []byte) error {
 	if len(prefix) > 0 {
 		if _, err := w.Write(prefix); err != nil {
 			return err
 		}
 	}
-	if err := binary.Write(w, binary.BigEndian, rcode); err != nil {
+	if err := binary.Write(w, binary.BigEndian, int32(0)); err != nil {
 		return err
 	}
 	if err := binary.Write(w, binary.BigEndian, ansLen); err != nil {
@@ -96,7 +97,7 @@ func TestDNSProxyConnExchangeFormats(t *testing.T) {
 					errCh <- io.ErrShortWrite
 					return
 				}
-				errCh <- writeResNSendBinary(server, tc.prefix, 0, int32(len(wantAns)), wantAns)
+				errCh <- writeResNSendBinary(server, tc.prefix, int32(len(wantAns)), wantAns)
 			}()
 
 			proxy := newDNSProxyConn(client)
@@ -129,7 +130,7 @@ func TestDNSProxyConnExchangeFormats(t *testing.T) {
 			}
 			// Buffer drained -> subsequent Read returns EOF.
 			var extra [1]byte
-			if n, err := proxy.Read(extra[:]); n != 0 || err != io.EOF {
+			if n, err := proxy.Read(extra[:]); n != 0 || !errors.Is(err, io.EOF) {
 				t.Fatalf("expected EOF on empty buffer, got n=%d err=%v", n, err)
 			}
 		})
@@ -195,7 +196,7 @@ func TestDNSProxyConnErrors(t *testing.T) {
 			name:   "negative answer length",
 			framed: frameDNS(query),
 			respond: func(w io.Writer) {
-				_ = writeResNSendBinary(w, nil, 0, -11, nil)
+				_ = writeResNSendBinary(w, nil, -11, nil)
 			},
 			wantError: "dnsproxyd resnsend failed: errno=11",
 		},
@@ -203,7 +204,7 @@ func TestDNSProxyConnErrors(t *testing.T) {
 			name:   "too short answer length",
 			framed: frameDNS(query),
 			respond: func(w io.Writer) {
-				_ = writeResNSendBinary(w, nil, 0, 4, nil)
+				_ = writeResNSendBinary(w, nil, 4, nil)
 			},
 			wantError: "dnsproxyd invalid answer length: 4",
 		},
@@ -269,7 +270,7 @@ func TestDNSProxyConnWithNetResolver(t *testing.T) {
 					// Answer: pointer to offset 12 (0xc00c), TYPE=A, CLASS=IN, TTL=60, RDLEN=4, 93.184.216.34
 					ans.Write([]byte{0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x04, 93, 184, 216, 34})
 				}
-				_ = writeResNSendBinary(server, nil, 0, int32(ans.Len()), ans.Bytes())
+				_ = writeResNSendBinary(server, nil, int32(ans.Len()), ans.Bytes())
 			}()
 			return newDNSProxyConn(client), nil
 		},

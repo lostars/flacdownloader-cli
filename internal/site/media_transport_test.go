@@ -12,7 +12,7 @@ import (
 
 func TestMediaDownloadLimitEnforcedAcrossHosts(t *testing.T) {
 	client := NewWithDownloadLimit(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("audio"))}, nil
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("audio"))}, nil
 	})}, 0, 2)
 
 	open := func(location string) *http.Response {
@@ -60,11 +60,11 @@ func TestMediaRedirectReacquiresSlot(t *testing.T) {
 		if req.URL.Path == "/redirect" {
 			redirect <- struct{}{}
 			return &http.Response{
-				StatusCode: 302, Header: http.Header{"Location": {"https://dl.flacdownloader.com/final"}},
+				StatusCode: http.StatusFound, Header: http.Header{"Location": {"https://dl.flacdownloader.com/final"}},
 				Body: io.NopCloser(strings.NewReader("")),
 			}, nil
 		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("audio"))}, nil
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("audio"))}, nil
 	})}, 0, 2)
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -97,7 +97,7 @@ func TestMediaTransportErrorReleasesSlot(t *testing.T) {
 		if calls == 1 {
 			return nil, errors.New("network disconnected")
 		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("audio"))}, nil
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("audio"))}, nil
 	})}, 0, 1)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
@@ -115,7 +115,7 @@ func TestMediaCooldownDoesNotBlockOtherHostSlots(t *testing.T) {
 	waitStarted := make(chan struct{}, 1)
 	unblockWait := make(chan struct{})
 	client := NewWithDownloadLimit(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok"))}, nil
 	})}, 0, 1)
 	client.wait = func(ctx context.Context, d time.Duration) error {
 		select {
@@ -162,7 +162,7 @@ func TestMediaCooldownDoesNotBlockOtherHostSlots(t *testing.T) {
 
 func TestZeroDownloadLimitsDoNotDeadlock(t *testing.T) {
 	client := NewWithDownloadLimit(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok"))}, nil
 	})}, 0, 0)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
@@ -178,9 +178,9 @@ func TestRequestIntervalOnlyPacesSiteAPIs(t *testing.T) {
 	var waits []time.Duration
 	client := NewWithDownloadLimit(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Path == "/api/maintenance" {
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"enabled":false}`))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"enabled":false}`))}, nil
 		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("audio"))}, nil
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("audio"))}, nil
 	})}, 300*time.Millisecond, 2)
 	client.now = func() time.Time { return now }
 	client.wait = func(_ context.Context, d time.Duration) error {

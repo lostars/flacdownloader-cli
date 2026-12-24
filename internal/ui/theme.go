@@ -154,10 +154,7 @@ func (th theme) progressBar(done, total int64, width int) string {
 	}
 	var filled int
 	if total > 0 && done > 0 {
-		filled = int((done * int64(width)) / total)
-		if filled > width {
-			filled = width
-		}
+		filled = min(int((done*int64(width))/total), width)
 		if filled == 0 {
 			filled = 1
 		}

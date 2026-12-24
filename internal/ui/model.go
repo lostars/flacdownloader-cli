@@ -215,12 +215,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.addedUntil = time.Time{}
 		}
 		m.queue.sample(m.statusNow)
-		return m, m.statusClock()
+		cmd := m.statusClock()
+		return m, cmd
 	case spinnerTick:
 		m.spinnerPending = false
 		if m.loading {
 			m.spinnerFrame = (m.spinnerFrame + 1) % len(spinnerFrames)
-			return m, m.spinnerClock()
+			cmd := m.spinnerClock()
+			return m, cmd
 		}
 		m.spinnerFrame = 0
 		return m, nil
@@ -246,7 +248,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.saveDirty {
 			m.saveDirty = false
-			return m, m.persistConfig()
+			cmd := m.persistConfig()
+			return m, cmd
 		}
 		return m, nil
 	case stateSaved:
@@ -257,7 +260,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.stateSaveDirty {
 			m.stateSaveDirty = false
-			return m, m.persistState()
+			cmd := m.persistState()
+			return m, cmd
 		}
 		return m, nil
 	case coverRawPaintDue:

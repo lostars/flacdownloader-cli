@@ -37,10 +37,10 @@ func sampleCoverImage(w, h int) image.Image {
 	return img
 }
 
-func sampleCoverPNG(t *testing.T, w, h int) []byte {
+func sampleCoverPNG(t *testing.T) []byte {
 	t.Helper()
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, sampleCoverImage(w, h)); err != nil {
+	if err := png.Encode(&buf, sampleCoverImage(64, 64)); err != nil {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
@@ -143,7 +143,7 @@ func TestCoverBoxAndRenderers(t *testing.T) {
 }
 
 func TestAlbumCoverPreviewKittyAndUnsupportedNoticeLifecycle(t *testing.T) {
-	pngData := sampleCoverPNG(t, 64, 64)
+	pngData := sampleCoverPNG(t)
 	img, err := decodeCoverImage(pngData)
 	if err != nil {
 		t.Fatal(err)
@@ -264,7 +264,7 @@ func TestKittyTransmitPrecedesPlaceholdersInProgram(t *testing.T) {
 	t.Setenv("TMUX", "")
 	t.Setenv("NO_COLOR", "")
 
-	pngData := sampleCoverPNG(t, 64, 64)
+	pngData := sampleCoverPNG(t)
 	img, err := decodeCoverImage(pngData)
 	if err != nil {
 		t.Fatal(err)
@@ -315,12 +315,12 @@ func TestSearchListCoverPreviewDebounceAndReuse(t *testing.T) {
 	t.Setenv("TMUX", "")
 	t.Setenv("NO_COLOR", "")
 
-	pngA := sampleCoverPNG(t, 64, 64)
+	pngA := sampleCoverPNG(t)
 	imgA, err := decodeCoverImage(pngA)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pngB := sampleCoverPNG(t, 64, 64)
+	pngB := sampleCoverPNG(t)
 	imgB, err := decodeCoverImage(pngB)
 	if err != nil {
 		t.Fatal(err)
@@ -439,7 +439,7 @@ func TestSSHTerminalVersionUpgradesUnsupportedToKitty(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	t.Setenv("TERM", "xterm-256color")
 
-	pngData := sampleCoverPNG(t, 64, 64)
+	pngData := sampleCoverPNG(t)
 	img, err := decodeCoverImage(pngData)
 	if err != nil {
 		t.Fatal(err)
@@ -512,7 +512,7 @@ func TestSSHAnsiColorProfileUpgradesToTrueColorForKitty(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	t.Setenv("TERM", "xterm")
 
-	pngData := sampleCoverPNG(t, 64, 64)
+	pngData := sampleCoverPNG(t)
 	img, err := decodeCoverImage(pngData)
 	if err != nil {
 		t.Fatal(err)
@@ -587,7 +587,7 @@ func TestPreviewArtCacheInstantHitAndStaleFetchCancel(t *testing.T) {
 	t.Setenv("TMUX", "")
 	t.Setenv("NO_COLOR", "")
 
-	pngA := sampleCoverPNG(t, 64, 64)
+	pngA := sampleCoverPNG(t)
 	imgA, err := decodeCoverImage(pngA)
 	if err != nil {
 		t.Fatal(err)
@@ -686,7 +686,7 @@ func TestTermuxDA1UpgradesToITerm2AndModalClearRepaint(t *testing.T) {
 	cellPixelsFunc = func() (float64, float64, bool) { return 21, 46, true }
 	t.Cleanup(func() { cellPixelsFunc = origPixels })
 
-	pngData := sampleCoverPNG(t, 64, 64)
+	pngData := sampleCoverPNG(t)
 	img, err := decodeCoverImage(pngData)
 	if err != nil {
 		t.Fatal(err)

@@ -54,7 +54,7 @@ func ParseLocale(lcAll, lcMessages, lang, language string) Lang {
 	if base != "" && isPOSIXLocale(base) {
 		return EN
 	}
-	for _, entry := range strings.Split(language, ":") {
+	for entry := range strings.SplitSeq(language, ":") {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
 			continue

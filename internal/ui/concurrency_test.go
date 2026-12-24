@@ -59,12 +59,12 @@ func TestQueueShowsDefaultLimitAndLiveParallelConnections(t *testing.T) {
 		case strings.HasPrefix(req.URL.Path, "/audio/") || req.URL.Path == "/cdn":
 			reached <- req.URL.Hostname()
 			return &http.Response{
-				StatusCode: 200, ContentLength: 64, Body: pendingAudio{req.Context()},
+				StatusCode: http.StatusOK, ContentLength: 64, Body: pendingAudio{req.Context()},
 			}, nil
 		default:
 			return nil, fmt.Errorf("unexpected request to %s", req.URL)
 		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(result))}, nil
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(result))}, nil
 	})
 	m.client = site.New(&http.Client{Transport: transport}, 0)
 	m.Update(key(tea.KeyTab))
@@ -157,7 +157,7 @@ func TestParallelWorkersShareRefreshedGrantWithoutCfgRace(t *testing.T) {
 		switch req.URL.String() {
 		case "https://bypass.example/turnstile":
 			turnstiles.Add(1)
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"token":"cf","user_agent":"ua"}`))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"token":"cf","user_agent":"ua"}`))}, nil
 		case "https://flacdownloader.com/prepare":
 			defer func() { _ = req.Body.Close() }()
 			var payload map[string]any
@@ -166,14 +166,14 @@ func TestParallelWorkersShareRefreshedGrantWithoutCfgRace(t *testing.T) {
 			}
 			if payload["renovar"] == true {
 				renews.Add(1)
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"sp":%q}`, fresh)))}, nil
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"sp":%q}`, fresh)))}, nil
 			}
 			if payload["sp"] != fresh {
-				return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_sp"}`))}, nil
+				return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_sp"}`))}, nil
 			}
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"t":"permit","quedan":7}`))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"t":"permit","quedan":7}`))}, nil
 		case "https://flacdownloader.com/qobuz-asset", "https://flacdownloader.com/tidal-asset":
-			return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+			return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
 		default:
 			return nil, fmt.Errorf("unexpected request %s", req.URL)
 		}

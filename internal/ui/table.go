@@ -426,11 +426,10 @@ func (m *Model) animateTable() tea.Cmd {
 }
 
 func (t table) lines(cursor, rows, width int, scroll tableScroll) []string {
-	lines, _ := t.render(cursor, rows, width, 0, scroll, defaultTheme())
-	return lines
+	return t.render(cursor, rows, width, 0, scroll, defaultTheme())
 }
 
-func (t table) render(cursor, rows, width, scrollOff int, scroll tableScroll, th theme) ([]string, int) {
+func (t table) render(cursor, rows, width, scrollOff int, scroll tableScroll, th theme) []string {
 	bodyWidth := max(1, width)
 	visWidth := min(max(0, t.width), bodyWidth)
 
@@ -498,7 +497,7 @@ func (t table) render(cursor, rows, width, scrollOff int, scroll tableScroll, th
 			lines = append(lines, styledLine(t.rows[i], rowTones))
 		}
 	}
-	return lines, start
+	return lines
 }
 
 // textWindow keeps later cells aligned when the edge cuts through a wide grapheme.

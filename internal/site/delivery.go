@@ -172,8 +172,7 @@ func (c *Client) Queue(ctx context.Context, permit Permit, track Track, format F
 	}
 	err := protectedError(c.json(ctx, mainURL, http.MethodPost, path, path, nil, permit.Token, params, &out))
 	if err != nil {
-		var unsent unsentError
-		if errors.As(err, &unsent) {
+		if unsent, ok := errors.AsType[unsentError](err); ok {
 			return "", unsent.err
 		}
 		var h *HTTPError
@@ -285,6 +284,7 @@ func (c *Client) PreviewCover(ctx context.Context, location string) ([]byte, err
 			c.rateLimited(host, resp.Header.Get("Retry-After"))
 		}
 		body, readErr := readValidCoverBody(resp)
+		_ = resp.Body.Close()
 		if readErr == nil {
 			return body, nil
 		}
@@ -300,7 +300,6 @@ func (c *Client) PreviewCover(ctx context.Context, location string) ([]byte, err
 }
 
 func readValidCoverBody(resp *http.Response) ([]byte, error) {
-	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16384))
 		return nil, &HTTPError{Status: resp.StatusCode, Endpoint: "/cover"}
@@ -323,5 +322,6 @@ func (c *Client) Cover(ctx context.Context, location string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = resp.Body.Close() }()
 	return readValidCoverBody(resp)
 }

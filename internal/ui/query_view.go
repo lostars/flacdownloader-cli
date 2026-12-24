@@ -99,7 +99,8 @@ func (m *Model) queryIntent(raw string) (string, cellTone) {
 func (m *Model) queryInputLine(innerW int) string {
 	th := m.theme
 	var inputLine string
-	if len(m.input.value) == 0 {
+	switch {
+	case len(m.input.value) == 0:
 		prompt := th.prompt("> ")
 		cursor := ansiReverse + " " + ansiReset
 		if m.queryPick {
@@ -108,11 +109,11 @@ func (m *Model) queryInputLine(innerW int) string {
 		phBudget := max(0, innerW-3)
 		ph := ansi.Truncate(m.queryPlaceholder(), phBudget, "…")
 		inputLine = prompt + cursor + th.mutedText(ph)
-	} else if m.queryPick {
+	case m.queryPick:
 		plain := safe(string(m.input.value))
 		avail := max(1, innerW-2)
 		inputLine = th.prompt("> ") + ansi.Truncate(plain, avail, "…")
-	} else {
+	default:
 		inputLine = m.renderInputLine("> ", m.input, innerW)
 	}
 	return ansi.Truncate(inputLine, innerW, "")
@@ -130,11 +131,12 @@ func (m *Model) queryCueLine(maxW int) modalLine {
 		return modalLine{styled: text, width: w}
 	}
 	var cue string
-	if m.queryPick {
+	switch {
+	case m.queryPick:
 		cue = i18n.T("Choose a target below · Esc to return to input", "在下方选择目标 · 按 Esc 返回输入")
-	} else if m.isHomeQuery() {
+	case m.isHomeQuery():
 		cue = i18n.T("Ctrl+S switch source · Ctrl+T Top Charts", "Ctrl+S 切换来源 · Ctrl+T 站点榜单")
-	} else {
+	default:
 		cue = i18n.T("Ctrl+S switch source · Ctrl+T Top Charts · Esc back", "Ctrl+S 切换来源 · Ctrl+T 站点榜单 · Esc 返回")
 	}
 	cue = ansi.Truncate(cue, maxW, "…")

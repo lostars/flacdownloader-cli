@@ -315,8 +315,8 @@ type modalLine struct {
 }
 
 // buildModalBox builds a unified popup box matching the `?` keybindings modal style
-// (`╭─╮` / `│ │` / `├─┤` / `╰─╯` subtle accented borders, bold accent title, optional right hint & subtitle).
-func buildModalBox(title, titleRight, subtitle string, rows []modalLine, innerW, maxH int, th theme) ([]string, int) {
+// (`╭─╮` / `│ │` / `├─┤` / `╰─╯` subtle accented borders, bold accent title, optional subtitle).
+func buildModalBox(title, subtitle string, rows []modalLine, innerW, maxH int, th theme) ([]string, int) {
 	innerW = max(1, innerW)
 	topRule := "╭" + strings.Repeat("─", innerW+2) + "╮"
 	botRule := "╰" + strings.Repeat("─", innerW+2) + "╯"
@@ -329,14 +329,8 @@ func buildModalBox(title, titleRight, subtitle string, rows []modalLine, innerW,
 
 	box := make([]string, 0, len(rows)+5)
 	box = append(box, th.modalBorderText(topRule))
-	if titleRight != "" && ansi.StringWidth(title)+2+ansi.StringWidth(titleRight) <= innerW {
-		gap := innerW - ansi.StringWidth(title) - ansi.StringWidth(titleRight)
-		line := th.title(title) + strings.Repeat(" ", gap) + th.mutedText(titleRight)
-		box = append(box, padLine(line, innerW))
-	} else {
-		tText := ansi.Truncate(title, innerW, "…")
-		box = append(box, padLine(th.title(tText), ansi.StringWidth(tText)))
-	}
+	tText := ansi.Truncate(title, innerW, "…")
+	box = append(box, padLine(th.title(tText), ansi.StringWidth(tText)))
 	if subtitle != "" && maxH >= 6 {
 		sub := ansi.Truncate(subtitle, innerW, "…")
 		box = append(box, padLine(th.mutedText(sub), ansi.StringWidth(sub)))
@@ -352,9 +346,8 @@ func buildModalBox(title, titleRight, subtitle string, rows []modalLine, innerW,
 	return box, innerW + 4
 }
 
-// overlayModal composites a modal box over base lines (leaving the underlying page visible around it).
-// Pass topRow < 0 to vertically center the box.
-func overlayModal(base, modal []string, boxW, padX, innerW, height, topRow int, noColor bool) []string {
+// overlayModal composites a modal box centered over base lines (leaving the underlying page visible around it).
+func overlayModal(base, modal []string, boxW, padX, innerW, height int, noColor bool) []string {
 	out := make([]string, height)
 	for i := range height {
 		if i < len(base) {
@@ -365,9 +358,7 @@ func overlayModal(base, modal []string, boxW, padX, innerW, height, topRow int, 
 		return out
 	}
 	leftCol := padX + max(0, (innerW-boxW)/2)
-	if topRow < 0 {
-		topRow = max(0, (height-len(modal))/2)
-	}
+	topRow := max(0, (height-len(modal))/2)
 	if topRow+len(modal) > height {
 		topRow = max(0, height-len(modal))
 	}
@@ -399,7 +390,8 @@ func (m *Model) formatModalBox(maxW, maxH int) ([]string, int) {
 	modalTitle := i18n.T("Select Quality (Esc to cancel)", "选择音质（按 Esc 取消）")
 
 	var subtitle string
-	if m.formatFromAlbum {
+	switch {
+	case m.formatFromAlbum:
 		subtitle = safe(albumTitle(m.album))
 		if m.album.Artist != "" {
 			subtitle += " · " + safe(m.album.Artist)
@@ -410,7 +402,7 @@ func (m *Model) formatModalBox(maxW, maxH int) ([]string, int) {
 		} else {
 			subtitle = countLabel
 		}
-	} else if len(m.candidates) == 1 {
+	case len(m.candidates) == 1:
 		t := m.candidates[0]
 		subtitle = safe(t.Title)
 		if t.Artist != "" {
@@ -419,7 +411,7 @@ func (m *Model) formatModalBox(maxW, maxH int) ([]string, int) {
 		if t.Source != "" {
 			subtitle += " · " + t.Source.String()
 		}
-	} else if len(m.candidates) > 1 {
+	case len(m.candidates) > 1:
 		subtitle = i18n.Tf("%d tracks selected", "已选择 %d 首曲目", len(m.candidates))
 	}
 
@@ -468,7 +460,7 @@ func (m *Model) formatModalBox(maxW, maxH int) ([]string, int) {
 		}
 	}
 
-	return buildModalBox(modalTitle, "", subtitle, rows, innerW, maxH, th)
+	return buildModalBox(modalTitle, subtitle, rows, innerW, maxH, th)
 }
 
 func (m *Model) quitModalBox(maxW, maxH int) ([]string, int) {
@@ -505,8 +497,7 @@ func (m *Model) quitModalBox(maxW, maxH int) ([]string, int) {
 	rows = append(rows, modalLine{styled: th.warnText(sumText), width: ansi.StringWidth(sumText)})
 	if maxH >= 8 {
 		noteText := ansi.Truncate(note, innerW, "…")
-		rows = append(rows, modalLine{styled: th.mutedText(noteText), width: ansi.StringWidth(noteText)})
-		rows = append(rows, modalLine{})
+		rows = append(rows, modalLine{styled: th.mutedText(noteText), width: ansi.StringWidth(noteText)}, modalLine{})
 	}
 	for i, opt := range options {
 		num := fmt.Sprintf("%d  ", i+1)
@@ -523,7 +514,7 @@ func (m *Model) quitModalBox(maxW, maxH int) ([]string, int) {
 			rows = append(rows, modalLine{styled: styled, width: ansi.StringWidth(num) + ansi.StringWidth(truncOpt)})
 		}
 	}
-	return buildModalBox(modalTitle, "", "", rows, innerW, maxH, th)
+	return buildModalBox(modalTitle, "", rows, innerW, maxH, th)
 }
 
 func (m *Model) conflictModalBox(maxW, maxH int) ([]string, int) {
@@ -580,7 +571,7 @@ func (m *Model) conflictModalBox(maxW, maxH int) ([]string, int) {
 			rows = append(rows, modalLine{styled: styled, width: keyW + 3 + ansi.StringWidth(truncDesc)})
 		}
 	}
-	return buildModalBox(modalTitle, "", conflictPath, rows, innerW, maxH, th)
+	return buildModalBox(modalTitle, conflictPath, rows, innerW, maxH, th)
 }
 
 func (m *Model) queueActionModalBox(maxW, maxH int) ([]string, int) {
@@ -633,8 +624,7 @@ func (m *Model) queueActionModalBox(maxW, maxH int) ([]string, int) {
 	rows = append(rows, modalLine{styled: th.warnText(sumText), width: ansi.StringWidth(sumText)})
 	if maxH >= 8 {
 		noteText := ansi.Truncate(note, innerW, "…")
-		rows = append(rows, modalLine{styled: th.mutedText(noteText), width: ansi.StringWidth(noteText)})
-		rows = append(rows, modalLine{})
+		rows = append(rows, modalLine{styled: th.mutedText(noteText), width: ansi.StringWidth(noteText)}, modalLine{})
 	}
 	for i, opt := range options {
 		num := fmt.Sprintf("%d  ", i+1)
@@ -651,7 +641,7 @@ func (m *Model) queueActionModalBox(maxW, maxH int) ([]string, int) {
 			rows = append(rows, modalLine{styled: styled, width: ansi.StringWidth(num) + ansi.StringWidth(truncOpt)})
 		}
 	}
-	return buildModalBox(modalTitle, "", subtitle, rows, innerW, maxH, th)
+	return buildModalBox(modalTitle, subtitle, rows, innerW, maxH, th)
 }
 
 func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
@@ -739,5 +729,5 @@ func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
 		line := th.prompt(kPad) + "   " + desc
 		rows = append(rows, modalLine{styled: line, width: keyW + 3 + ansi.StringWidth(desc)})
 	}
-	return buildModalBox(title, "", "", rows, innerW, maxH, th)
+	return buildModalBox(title, "", rows, innerW, maxH, th)
 }

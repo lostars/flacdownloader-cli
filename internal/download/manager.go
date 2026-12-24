@@ -342,8 +342,7 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 			if ctx.Err() != nil {
 				return Result{}, ctx.Err()
 			}
-			var fileErr *os.PathError
-			if errors.As(tagErr, &fileErr) {
+			if _, ok := errors.AsType[*os.PathError](tagErr); ok {
 				return Result{}, tagErr
 			}
 			warnings = append(warnings, i18n.T("metadata write failed; kept original audio", "标签写入失败，保留原始音频"))
@@ -373,8 +372,7 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 			if ctx.Err() != nil {
 				return Result{}, ctx.Err()
 			}
-			var fileErr *os.PathError
-			if errors.As(tagErr, &fileErr) {
+			if _, ok := errors.AsType[*os.PathError](tagErr); ok {
 				return Result{}, tagErr
 			}
 			warnings = append(warnings, i18n.T("metadata write failed; kept original audio", "标签写入失败，保留原始音频"))
@@ -438,8 +436,7 @@ func tryQueue(ctx context.Context, err error) bool {
 	if ctx.Err() != nil || errors.Is(err, site.ErrCredential) {
 		return false
 	}
-	var failed *site.HTTPError
-	if errors.As(err, &failed) {
+	if failed, ok := errors.AsType[*site.HTTPError](err); ok {
 		return !failed.Challenged && failed.Status != 429 &&
 			!failed.IsRegionUnavailable() &&
 			failed.Code != "solo_aac" &&
@@ -698,7 +695,7 @@ func writeCheckpoint(path string, state checkpoint, syncDisk bool) error {
 	if err == nil && syncDisk {
 		err = file.Sync()
 	}
-	if err = errors.Join(err, file.Close()); err != nil {
+	if err := errors.Join(err, file.Close()); err != nil {
 		return err
 	}
 	return replace.File(file.Name(), path)

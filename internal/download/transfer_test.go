@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -149,7 +150,7 @@ func TestTransferRejectsWrongRange(t *testing.T) {
 
 func TestTransfer416RequiresProof(t *testing.T) {
 	for _, valid := range []bool{false, true} {
-		t.Run(fmt.Sprint(valid), func(t *testing.T) {
+		t.Run(strconv.FormatBool(valid), func(t *testing.T) {
 			hits := 0
 			payload := fixture(t)
 			length := int64(len(payload))
@@ -242,9 +243,7 @@ func TestCoverCacheDeduplicatesConcurrentFetches(t *testing.T) {
 	results := make([]metadata.Cover, 4)
 	errs := make([]error, 4)
 	for i := range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			results[i], errs[i] = cache.Get(t.Context(), "https://cover.example/1.jpg", func(context.Context) (metadata.Cover, error) {
 				if fetches.Add(1) == 1 {
 					close(started)
@@ -252,7 +251,7 @@ func TestCoverCacheDeduplicatesConcurrentFetches(t *testing.T) {
 				}
 				return metadata.Cover{Data: []byte("img"), MIME: "image/jpeg", Width: 10, Height: 10, Depth: 24}, nil
 			})
-		}()
+		})
 	}
 	<-started
 	close(release)

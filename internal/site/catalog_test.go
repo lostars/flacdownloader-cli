@@ -447,7 +447,7 @@ func TestSelectFormat(t *testing.T) {
 
 func TestAlbumWithFormats(t *testing.T) {
 	okJSON := func(body string) *http.Response {
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}
 	}
 	t.Run("TIDAL probes first available lossless track and propagates cancellation", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())

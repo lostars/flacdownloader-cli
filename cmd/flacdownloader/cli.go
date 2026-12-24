@@ -192,10 +192,7 @@ func formatCLIProgressBar(bytes, total int64, width int) string {
 	}
 	var filled int
 	if total > 0 && bytes > 0 {
-		filled = int((bytes * int64(width)) / total)
-		if filled > width {
-			filled = width
-		}
+		filled = min(int((bytes*int64(width))/total), width)
 		if filled == 0 {
 			filled = 1
 		}

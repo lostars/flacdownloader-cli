@@ -284,8 +284,7 @@ func (q *downloadQueue) body(width, height int, split bool, indices []int, filte
 
 	if split {
 		space := max(1, height-1)
-		lines, _ := grid.render(visCursor, space, width, q.scrollOff, scroll, th)
-		return lines
+		return grid.render(visCursor, space, width, q.scrollOff, scroll, th)
 	}
 
 	// Single-pane layout: job table above, unified detail block below.
@@ -299,11 +298,11 @@ func (q *downloadQueue) body(width, height int, split bool, indices []int, filte
 		details = append([]string{""}, details...)
 	}
 	space := max(1, height-len(details)-1)
-	lines, _ := grid.render(visCursor, space, width, q.scrollOff, scroll, th)
+	lines := grid.render(visCursor, space, width, q.scrollOff, scroll, th)
 	return append(lines, details...)
 }
 
-func (q *downloadQueue) syncScroll(width, height int, split bool, indices []int, filter string, th theme) {
+func (q *downloadQueue) syncScroll(width, height int, split bool, indices []int, th theme) {
 	if len(q.sched.Jobs) == 0 {
 		q.scrollOff = 0
 		return
@@ -435,7 +434,7 @@ func jobPreviewLines(j queueItem, width, height int, th theme) []string {
 	state := j.State()
 	for _, track := range j.Tracks {
 		if track.State == state && track.Issue != "" && state != canceled {
-			for _, part := range strings.Split(ansi.Hardwrap(safe(track.Issue), width, true), "\n") {
+			for part := range strings.SplitSeq(ansi.Hardwrap(safe(track.Issue), width, true), "\n") {
 				extra = append(extra, th.warnText(part))
 			}
 			break
@@ -446,8 +445,10 @@ func jobPreviewLines(j queueItem, width, height int, th theme) []string {
 			progress := track.Progress
 			if progress.Total > 0 {
 				barW := min(12, max(6, width/3))
-				extra = append(extra, th.progressBar(progress.Bytes, progress.Total, barW)+" "+progressLine(progress.Bytes, progress.Total))
-				extra = append(extra, th.mutedText(safe(track.Task.Track.Title)))
+				extra = append(extra,
+					th.progressBar(progress.Bytes, progress.Total, barW)+" "+progressLine(progress.Bytes, progress.Total),
+					th.mutedText(safe(track.Task.Track.Title)),
+				)
 			} else {
 				label := safe(progress.Phase)
 				if progress.Bytes > 0 {
@@ -462,7 +463,7 @@ func jobPreviewLines(j queueItem, width, height int, th theme) []string {
 		extra = append(extra, strings.Split(ansi.Hardwrap(safe(j.Last.Path), width, true), "\n")...)
 	}
 	if done > 0 && j.Last.Warning != "" {
-		for _, part := range strings.Split(ansi.Hardwrap(safe(j.Last.Warning), width, true), "\n") {
+		for part := range strings.SplitSeq(ansi.Hardwrap(safe(j.Last.Warning), width, true), "\n") {
 			extra = append(extra, th.warnText(part))
 		}
 	}

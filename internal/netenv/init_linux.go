@@ -41,7 +41,10 @@ func initAndroid() {
 func probeDNSProxy(socketPath string) bool {
 	// Do not use os.Stat: Android SELinux denies getattr on /dev/socket/dnsproxyd
 	// for untrusted apps while allowing connectto.
-	probe, err := net.DialTimeout("unix", socketPath, dnsProxyProbeTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), dnsProxyProbeTimeout)
+	defer cancel()
+	var dialer net.Dialer
+	probe, err := dialer.DialContext(ctx, "unix", socketPath)
 	if err != nil {
 		return false
 	}

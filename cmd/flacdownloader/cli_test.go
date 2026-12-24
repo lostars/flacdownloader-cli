@@ -88,12 +88,12 @@ func TestRunDirectDownloadDefaultsOverridesAndConflict(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/qobuz/track":
 			body := `{"id":"123","url":"https://open.qobuz.com/track/123","title":"Hello","artist":"Adele"}`
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 		case "/api/qobuz/formats":
 			body := `{"formats":[{"id":"27","label":"FLAC 24-bit / 192 kHz"},{"id":"7","label":"FLAC 24-bit / 96 kHz"},{"id":"6","label":"FLAC CD"},{"id":"5","label":"MP3 320"}]}`
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 		case "/prepare":
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"t":"permit","quedan":5}`))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"t":"permit","quedan":5}`))}, nil
 		case "/qobuz-asset":
 			raw, _ := io.ReadAll(r.Body)
 			switch {
@@ -105,11 +105,11 @@ func TestRunDirectDownloadDefaultsOverridesAndConflict(t *testing.T) {
 				gotFormatID = "27"
 			}
 			body := fmt.Sprintf(`{"u":"https://media.example/audio.flac","n":"Adele - Hello.flac","q":"FLAC CD","s":%d}`, len(sample))
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 		case "/audio.flac":
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(sample)), ContentLength: int64(len(sample))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(sample)), ContentLength: int64(len(sample))}, nil
 		case "/qobuz-asset-done":
-			return &http.Response{StatusCode: 204, Body: io.NopCloser(strings.NewReader(""))}, nil
+			return &http.Response{StatusCode: http.StatusNoContent, Body: io.NopCloser(strings.NewReader(""))}, nil
 		default:
 			t.Fatalf("unexpected request %s %s", r.Method, r.URL)
 			return nil, nil
@@ -187,12 +187,12 @@ func TestRunDirectDownloadAlbumConcurrency(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/qobuz/album/alb99":
 			body := `{"album":{"id":"alb99","title":"Duo","artist":"Artist"},"tracks":[{"id":"1","title":"One","artist":"Artist","trackNumber":1},{"id":"2","title":"Two","artist":"Artist","trackNumber":2}]}`
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 		case "/prepare":
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"t":"permit","quedan":5}`))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"t":"permit","quedan":5}`))}, nil
 		case "/qobuz-asset":
 			body := fmt.Sprintf(`{"u":"https://media.example/audio.flac","n":"track.flac","q":"FLAC CD","s":%d}`, len(sample))
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 		case "/audio.flac":
 			cur := inFlight.Add(1)
 			for {
@@ -213,9 +213,9 @@ func TestRunDirectDownloadAlbumConcurrency(t *testing.T) {
 			case <-time.After(2 * time.Second):
 			}
 			inFlight.Add(-1)
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(sample)), ContentLength: int64(len(sample))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(sample)), ContentLength: int64(len(sample))}, nil
 		case "/qobuz-asset-done":
-			return &http.Response{StatusCode: 204, Body: io.NopCloser(strings.NewReader(""))}, nil
+			return &http.Response{StatusCode: http.StatusNoContent, Body: io.NopCloser(strings.NewReader(""))}, nil
 		default:
 			t.Fatalf("unexpected request %s %s", r.Method, r.URL)
 			return nil, nil
@@ -292,9 +292,9 @@ func TestDirectDownload429WithExpiredRetryAtRequeues(t *testing.T) {
 	client := site.NewWithDownloadLimit(&http.Client{Transport: testTransport(func(r *http.Request) (*http.Response, error) {
 		switch r.URL.Path {
 		case "/api/qobuz/track":
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":"1","url":"https://open.qobuz.com/track/1","title":"Song","artist":"Art"}`))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"id":"1","url":"https://open.qobuz.com/track/1","title":"Song","artist":"Art"}`))}, nil
 		case "/api/qobuz/formats":
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"formats":[{"id":"6","label":"FLAC CD"}]}`))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"formats":[{"id":"6","label":"FLAC CD"}]}`))}, nil
 		case "/prepare":
 			if prepareCalls.Add(1) == 1 {
 				return &http.Response{
@@ -303,14 +303,14 @@ func TestDirectDownload429WithExpiredRetryAtRequeues(t *testing.T) {
 					Body:       io.NopCloser(strings.NewReader("")),
 				}, nil
 			}
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"t":"permit"}`))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"t":"permit"}`))}, nil
 		case "/qobuz-asset":
 			body := fmt.Sprintf(`{"u":"https://media.example/1.flac","n":"Art - Song.flac","q":"FLAC CD","s":%d}`, len(sample))
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 		case "/1.flac":
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(sample)), ContentLength: int64(len(sample))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(sample)), ContentLength: int64(len(sample))}, nil
 		case "/qobuz-asset-done":
-			return &http.Response{StatusCode: 204, Body: io.NopCloser(strings.NewReader(""))}, nil
+			return &http.Response{StatusCode: http.StatusNoContent, Body: io.NopCloser(strings.NewReader(""))}, nil
 		default:
 			t.Fatalf("unexpected request %s %s", r.Method, r.URL)
 			return nil, nil
@@ -338,7 +338,7 @@ func TestResolveDirectTasksSkipsUnavailableAlbumTracks(t *testing.T) {
 			body := `{"album":{"id":"0825646284535","title":"x","artist":"Ed Sheeran"},"tracks":[` +
 				`{"id":1,"title":"One","artist":"Ed Sheeran","trackNumber":1,"streamable":true},` +
 				`{"id":2,"title":"I See Fire","artist":"Ed Sheeran","trackNumber":2,"streamable":false}]}`
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 		}
 		t.Fatalf("unexpected request %s %s", r.Method, r.URL)
 		return nil, nil

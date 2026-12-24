@@ -95,16 +95,17 @@ func (m *Model) historyDown() {
 	if len(m.searchHistory) == 0 {
 		return
 	}
-	if m.historyPos == 0 {
+	switch {
+	case m.historyPos == 0:
 		m.historyDraft = slices.Clone(m.input.value)
 		if len(m.searchHistory) > 1 && strings.TrimSpace(string(m.input.value)) == m.searchHistory[0] {
 			m.historyPos = 2
 		} else {
 			m.historyPos = 1
 		}
-	} else if m.historyPos < len(m.searchHistory) {
+	case m.historyPos < len(m.searchHistory):
 		m.historyPos++
-	} else {
+	default:
 		draft := slices.Clone(m.historyDraft)
 		m.input = textInput{value: draft, at: len(draft)}
 		m.resetHistoryBrowse()
@@ -118,12 +119,13 @@ func (m *Model) historyUp() {
 	if len(m.searchHistory) == 0 {
 		return
 	}
-	if m.historyPos == 0 {
+	switch {
+	case m.historyPos == 0:
 		m.historyDraft = slices.Clone(m.input.value)
 		m.historyPos = len(m.searchHistory)
-	} else if m.historyPos > 1 {
+	case m.historyPos > 1:
 		m.historyPos--
-	} else {
+	default:
 		draft := slices.Clone(m.historyDraft)
 		m.input = textInput{value: draft, at: len(draft)}
 		m.resetHistoryBrowse()
@@ -493,13 +495,14 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "esc":
 		if m.queue.open {
-			if m.queue.actionConfirm != queueActionNone {
+			switch {
+			case m.queue.actionConfirm != queueActionNone:
 				m.queue.actionConfirm = queueActionNone
-			} else if m.queue.confirming {
+			case m.queue.confirming:
 				m.queue.confirming = false
-			} else if m.filterQuery != "" {
+			case m.filterQuery != "":
 				m.clearFilter()
-			} else {
+			default:
 				m.queue.open = false
 			}
 			return nil

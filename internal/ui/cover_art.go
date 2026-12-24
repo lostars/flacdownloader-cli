@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 
@@ -86,12 +87,7 @@ func isTermuxEnv(lookup func(string) (string, bool)) bool {
 }
 
 func hasSixelAttribute(attrs []int) bool {
-	for _, attr := range attrs {
-		if attr == 4 {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(attrs, 4)
 }
 
 func isTrueColorTerminalVersion(name string) bool {
@@ -372,12 +368,12 @@ func previewCoverURLs(location string) []string {
 	if location == "" {
 		return nil
 	}
-	if strings.HasSuffix(location, "_org.jpg") {
-		base := strings.TrimSuffix(location, "_org.jpg")
+	if before, ok := strings.CutSuffix(location, "_org.jpg"); ok {
+		base := before
 		return []string{base + "_300.jpg", base + "_600.jpg", location}
 	}
-	if strings.HasSuffix(location, "_600.jpg") {
-		base := strings.TrimSuffix(location, "_600.jpg")
+	if before, ok := strings.CutSuffix(location, "_600.jpg"); ok {
+		base := before
 		return []string{base + "_300.jpg", location}
 	}
 	if u, err := url.Parse(location); err == nil && strings.EqualFold(u.Scheme, "https") && u.RawQuery == "" && u.Fragment == "" {

@@ -70,6 +70,7 @@ func (c *CoverCache) Get(ctx context.Context, location string, fetch func(contex
 	if c == nil {
 		return fetch(ctx)
 	}
+	var call *coverCall
 	for {
 		c.mu.Lock()
 		if idx, ok := c.index[location]; ok {
@@ -77,49 +78,50 @@ func (c *CoverCache) Get(ctx context.Context, location string, fetch func(contex
 			c.mu.Unlock()
 			return cover, nil
 		}
-		if call, ok := c.inflight[location]; ok {
+		if existing, ok := c.inflight[location]; ok {
 			c.mu.Unlock()
 			select {
-			case <-call.done:
-				if call.err != nil && ctx.Err() == nil &&
-					(errors.Is(call.err, context.Canceled) || errors.Is(call.err, context.DeadlineExceeded)) {
+			case <-existing.done:
+				if existing.err != nil && ctx.Err() == nil &&
+					(errors.Is(existing.err, context.Canceled) || errors.Is(existing.err, context.DeadlineExceeded)) {
 					continue
 				}
-				return call.cover, call.err
+				return existing.cover, existing.err
 			case <-ctx.Done():
 				return metadata.Cover{}, ctx.Err()
 			}
 		}
-		call := &coverCall{done: make(chan struct{})}
+		call = &coverCall{done: make(chan struct{})}
 		c.inflight[location] = call
 		c.mu.Unlock()
+		break
+	}
 
-		var cover metadata.Cover
-		var err error
-		done := false
-		defer func() {
-			if done {
-				return
-			}
-			// Ensure waiting goroutines are always unblocked if fetch panics.
-			c.mu.Lock()
-			call.err = errors.New("cover fetch panicked")
-			delete(c.inflight, location)
-			close(call.done)
-			c.mu.Unlock()
-		}()
-		cover, err = fetch(ctx)
-		c.mu.Lock()
-		call.cover, call.err = cover, err
-		delete(c.inflight, location)
-		if err == nil && len(cover.Data) > 0 && int64(len(cover.Data)) <= c.maxBytes {
-			c.putLocked(location, cover)
+	var cover metadata.Cover
+	var err error
+	done := false
+	defer func() {
+		if done {
+			return
 		}
-		done = true
+		// Ensure waiting goroutines are always unblocked if fetch panics.
+		c.mu.Lock()
+		call.err = errors.New("cover fetch panicked")
+		delete(c.inflight, location)
 		close(call.done)
 		c.mu.Unlock()
-		return cover, err
+	}()
+	cover, err = fetch(ctx)
+	c.mu.Lock()
+	call.cover, call.err = cover, err
+	delete(c.inflight, location)
+	if err == nil && len(cover.Data) > 0 && int64(len(cover.Data)) <= c.maxBytes {
+		c.putLocked(location, cover)
 	}
+	done = true
+	close(call.done)
+	c.mu.Unlock()
+	return cover, err
 }
 
 func (c *CoverCache) putLocked(location string, cover metadata.Cover) {

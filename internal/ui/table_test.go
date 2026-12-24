@@ -157,7 +157,7 @@ func TestResponsiveWideAndShortViewports(t *testing.T) {
 	if !strings.Contains(std, longTitle) {
 		t.Fatalf("standard viewport truncated title:\n%s", std)
 	}
-	for _, line := range strings.Split(std, "\n") {
+	for line := range strings.SplitSeq(std, "\n") {
 		if ansi.StringWidth(line) > 105 {
 			t.Fatalf("standard line exceeded 105: %q", line)
 		}
@@ -174,7 +174,7 @@ func TestResponsiveWideAndShortViewports(t *testing.T) {
 			t.Fatalf("wide preview pane missing %q:\n%s", want, wide)
 		}
 	}
-	for _, line := range strings.Split(wide, "\n") {
+	for line := range strings.SplitSeq(wide, "\n") {
 		if ansi.StringWidth(line) > 150 {
 			t.Fatalf("wide line exceeded 150: %q", line)
 		}
@@ -200,7 +200,7 @@ func TestResponsiveWideAndShortViewports(t *testing.T) {
 	if !strings.Contains(short, "Qobuz 曲目") || !strings.Contains(short, "曲名") {
 		t.Fatalf("short viewport dropped title or table header:\n%s", short)
 	}
-	for _, line := range strings.Split(short, "\n") {
+	for line := range strings.SplitSeq(short, "\n") {
 		if ansi.StringWidth(line) > 140 {
 			t.Fatalf("short line wider than 140: %q", line)
 		}
@@ -286,8 +286,8 @@ func TestUniformListStyleAcrossPages(t *testing.T) {
 	checkUnified(t, "albums", albumsView, 140, true)
 	// Header, selected row, and unselected row must all align flush with the outer left border (same column as Flac Downloader).
 	brandCol, headerCol, selCol, unselCol := -1, -1, -1, -1
-	for _, line := range strings.Split(ansi.Strip(albumsView), "\n") {
-		leftPane := strings.Split(line, " │ ")[0]
+	for line := range strings.SplitSeq(ansi.Strip(albumsView), "\n") {
+		leftPane, _, _ := strings.Cut(line, " │ ")
 		if idx := strings.Index(line, "Flac Downloader"); idx >= 0 && brandCol < 0 {
 			brandCol = idx
 		}

@@ -276,7 +276,7 @@ func TestDirectAndProxy(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode != 302 {
+		if resp.StatusCode != http.StatusFound {
 			t.Fatal(resp.StatusCode)
 		}
 	})
@@ -306,7 +306,7 @@ func TestPreviewCoverDirectCDNAndFallback(t *testing.T) {
 				t.Fatalf("expected direct CDN request %s, got %s", directURL, req.URL.String())
 			}
 			hits++
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("jpeg"))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("jpeg"))}, nil
 		})}, 5*time.Second)
 
 		start := time.Now()
@@ -344,10 +344,10 @@ func TestPreviewCoverDirectCDNAndFallback(t *testing.T) {
 		c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			if r.URL.Hostname() == "static.qobuz.com" {
 				directHits++
-				return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"60"}}, Body: io.NopCloser(strings.NewReader(""))}, nil
+				return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"60"}}, Body: io.NopCloser(strings.NewReader(""))}, nil
 			}
 			proxyHits++
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("proxy-img"))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("proxy-img"))}, nil
 		})}, 0)
 		if got, err := c.PreviewCover(t.Context(), directURL); err != nil || string(got) != "proxy-img" {
 			t.Fatalf("first PreviewCover = (%q, %v)", got, err)

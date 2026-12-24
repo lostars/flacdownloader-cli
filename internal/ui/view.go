@@ -32,8 +32,8 @@ func shortPath(p string) string {
 		return "~"
 	}
 	prefix := home + string(filepath.Separator)
-	if strings.HasPrefix(p, prefix) {
-		return "~" + string(filepath.Separator) + strings.TrimPrefix(p, prefix)
+	if after, ok := strings.CutPrefix(p, prefix); ok {
+		return "~" + string(filepath.Separator) + after
 	}
 	return p
 }
@@ -224,7 +224,7 @@ func (m *Model) syncViewState() {
 	case queuePage:
 		indices := m.visibleIndices(queuePage)
 		m.queue.syncTableCache(l.leftWidth, indices, m.filterQuery)
-		m.queue.syncScroll(l.leftWidth, bodyHeight, l.split, indices, m.filterQuery, m.theme)
+		m.queue.syncScroll(l.leftWidth, bodyHeight, l.split, indices, m.theme)
 	case tracks, albums, albumTracks:
 		m.syncCatalogTableCache()
 		headerLines := 0
@@ -285,23 +285,23 @@ func (m *Model) View() tea.View {
 
 	if m.formatOpen && active != queuePage {
 		modal, boxW := m.formatModalBox(l.innerWidth, bodyHeight)
-		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, -1, m.theme.noColor)
+		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, m.theme.noColor)
 	}
 	if m.queue.open && m.queue.confirming {
 		modal, boxW := m.conflictModalBox(l.innerWidth, bodyHeight)
-		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, -1, m.theme.noColor)
+		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, m.theme.noColor)
 	}
 	if m.queue.open && m.queue.actionConfirm != queueActionNone {
 		modal, boxW := m.queueActionModalBox(l.innerWidth, bodyHeight)
-		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, -1, m.theme.noColor)
+		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, m.theme.noColor)
 	}
 	if m.helpOpen {
 		modal, boxW := m.helpModalBox(active, l.innerWidth, bodyHeight)
-		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, -1, m.theme.noColor)
+		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, m.theme.noColor)
 	}
 	if m.quitConfirm {
 		modal, boxW := m.quitModalBox(l.innerWidth, bodyHeight)
-		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, -1, m.theme.noColor)
+		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, m.theme.noColor)
 	}
 
 	lines := make([]string, 0, l.height)
@@ -762,13 +762,14 @@ func (m *Model) leftBodyView(active page, width, height int, split bool) []strin
 
 	space := max(1, height-len(lines))
 	if active == tracks || active == albums || active == albumTracks {
-		if len(grid.rows) > 0 {
+		switch {
+		case len(grid.rows) > 0:
 			rowsSpace := max(1, space-1)
-			rendered, _ := grid.render(m.cursor, rowsSpace, width, m.scrollOff, m.tableScroll, th)
+			rendered := grid.render(m.cursor, rowsSpace, width, m.scrollOff, m.tableScroll, th)
 			lines = append(lines, rendered...)
-		} else if m.filterQuery != "" {
+		case m.filterQuery != "":
 			lines = append(lines, th.mutedText(i18n.T("No matching results", "没有匹配的结果")))
-		} else if active == albums || active == tracks {
+		case active == albums || active == tracks:
 			lines = append(lines, th.mutedText(i18n.T("No results found", "没有找到结果")))
 		}
 	}
@@ -815,17 +816,18 @@ func (m *Model) shortcutBar(active page, width int) string {
 	}
 	switch active {
 	case query:
-		if m.queryPick {
+		switch {
+		case m.queryPick:
 			add("Enter", "Select", "确认", true)
 			add("1-6", "Quick", "直选", true)
 			add("Esc", "Cancel", "取消", true)
 			add("Tab", "Queue", "队列", true)
-		} else if m.isHomeQuery() {
+		case m.isHomeQuery():
 			add("Enter", "Search", "搜索", true)
 			add("Ctrl+S", "Source", "切换来源", true)
 			add("Ctrl+T", "Charts", "榜单", true)
 			add("Tab", "Queue", "队列", true)
-		} else {
+		default:
 			add("Enter", "Search", "搜索", true)
 			add("Ctrl+S", "Source", "切换来源", true)
 			add("Esc", "Back", "返回", true)
@@ -839,15 +841,16 @@ func (m *Model) shortcutBar(active page, width int) string {
 		if m.canOpenDetail() {
 			add("i", "Info", "详情", true)
 		}
-		if active == tracks && m.topMode && len(m.topTabs) > 1 {
+		switch {
+		case active == tracks && m.topMode && len(m.topTabs) > 1:
 			add("←/→", "Chart", "切榜", true)
-		} else if m.filterQuery == "" && m.hasPrevPage() && m.hasNextPage() {
+		case m.filterQuery == "" && m.hasPrevPage() && m.hasNextPage():
 			add("←/→", "Page", "翻页", true)
-		} else if m.filterQuery == "" && m.hasNextPage() {
+		case m.filterQuery == "" && m.hasNextPage():
 			add("→", "Next", "下一页", true)
-		} else if m.filterQuery == "" && m.hasPrevPage() {
+		case m.filterQuery == "" && m.hasPrevPage():
 			add("←", "Prev", "上一页", true)
-		} else {
+		default:
 			add("/", "Filter", "筛选", true)
 		}
 		add("Tab", "Queue", "队列", true)

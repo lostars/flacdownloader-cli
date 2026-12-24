@@ -29,9 +29,11 @@ func component(name, fallback string, limit int) string {
 	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
 		name = "_" + name
 	default:
-		if len(stem) > 3 && (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT")) &&
-			strings.Contains("1 2 3 4 5 6 7 8 9 ¹ ² ³", stem[3:]) && !strings.ContainsAny(stem[3:], " ") {
-			name = "_" + name
+		if len(stem) > 3 && (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT")) {
+			switch stem[3:] {
+			case "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³":
+				name = "_" + name
+			}
 		}
 	}
 	// Keep each name portable to both 255-byte and 255-UTF-16-unit filesystems.

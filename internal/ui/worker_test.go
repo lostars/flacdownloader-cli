@@ -411,7 +411,7 @@ func TestQueueSeparatesDetailsAndShowsAbsoluteCompletedPaths(t *testing.T) {
 	}
 	rightPaneJoined := func(view string) string {
 		var b strings.Builder
-		for _, line := range strings.Split(ansi.Strip(view), "\n") {
+		for line := range strings.SplitSeq(ansi.Strip(view), "\n") {
 			if _, right, ok := strings.Cut(line, " │ "); ok {
 				b.WriteString(strings.TrimSpace(right))
 			}

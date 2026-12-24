@@ -78,11 +78,12 @@ func (m *Manager) transfer(ctx context.Context, d delivery, root *os.Root, part,
 	last := errMedia
 	for _, location := range d.locations {
 		emit(Event{Phase: PhaseWaitConn()})
-		if d.origin == "server" {
+		switch {
+		case d.origin == "server":
 			state.Transport = ""
-		} else if site.IsProxy(location) {
+		case site.IsProxy(location):
 			state.Transport = "proxy"
-		} else {
+		default:
 			state.Transport = "direct"
 		}
 		failures := 0
@@ -169,8 +170,7 @@ func (m *Manager) transferOnce(ctx context.Context, location string, expected in
 	defer cancel()
 	resp, err := m.Site.Media(reqCtx, location, requestHeaders)
 	if err != nil {
-		var httpErr *site.HTTPError
-		if errors.As(err, &httpErr) {
+		if _, ok := errors.AsType[*site.HTTPError](err); ok {
 			return err
 		}
 		return fmt.Errorf("%w: %w", errMedia, err)
@@ -208,7 +208,7 @@ func (m *Manager) transferOnce(ctx context.Context, location string, expected in
 			return writeCheckpoint(statePath, *state, false)
 		}
 		return resetPart(root, part, statePath, state)
-	case 401, 403, 404, 410:
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
 		return errForbidden
 	default:
 		return fmt.Errorf("%w (HTTP %d)", errMedia, resp.StatusCode)

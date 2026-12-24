@@ -214,19 +214,19 @@ func TestPrepareWithByPassServerSerializesRefreshAndSharesGrant(t *testing.T) {
 		switch r.URL.String() {
 		case "https://bypass.example/turnstile":
 			turnstileCalls.Add(1)
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"token":"cf-tok","user_agent":"ua"}`))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"token":"cf-tok","user_agent":"ua"}`))}, nil
 		case mainURL + "/prepare":
 			payload := body(t, r)
 			if payload["renovar"] == true {
 				renewCalls.Add(1)
 				reply := fmt.Sprintf(`{"sp":%q}`, fresh)
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(reply))}, nil
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(reply))}, nil
 			}
 			if payload["sp"] != fresh {
-				return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_sp"}`))}, nil
+				return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_sp"}`))}, nil
 			}
 			prepareCalls.Add(1)
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"t":"permit","quedan":5}`))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"t":"permit","quedan":5}`))}, nil
 		default:
 			t.Fatalf("unexpected request %s %s", r.Method, r.URL)
 			return nil, nil
@@ -245,12 +245,10 @@ func TestPrepareWithByPassServerSerializesRefreshAndSharesGrant(t *testing.T) {
 	results := make([]Permit, workers)
 	errs := make([]error, workers)
 	for i := range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			<-start
 			results[i], errs[i] = c.PrepareWithByPassServer(t.Context(), staleCfg)
-		}()
+		})
 	}
 	close(start)
 	wg.Wait()
@@ -290,7 +288,7 @@ func TestPrepareWithByPassServerHandlesEmptyTokenAndRejectedUnexpiredGrant(t *te
 			if r.URL.String() != "https://bypass.example/turnstile" {
 				t.Fatalf("unexpected request %s", r.URL)
 			}
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"token":""}`))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"token":""}`))}, nil
 		})}, 0)
 		c.now = func() time.Time { return testNow }
 		cfg := config.Defaults()
@@ -308,17 +306,17 @@ func TestPrepareWithByPassServerHandlesEmptyTokenAndRejectedUnexpiredGrant(t *te
 			switch r.URL.String() {
 			case "https://bypass.example/turnstile":
 				turnstileCalls.Add(1)
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"token":"cf-tok","user_agent":"ua"}`))}, nil
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"token":"cf-tok","user_agent":"ua"}`))}, nil
 			case mainURL + "/prepare":
 				payload := body(t, r)
 				if payload["renovar"] == true {
-					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"sp":%q}`, fresh)))}, nil
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"sp":%q}`, fresh)))}, nil
 				}
 				if payload["sp"] == revoked {
-					return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_sp"}`))}, nil
+					return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_sp"}`))}, nil
 				}
 				if payload["sp"] == fresh {
-					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"t":"ok-permit","quedan":9}`))}, nil
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"t":"ok-permit","quedan":9}`))}, nil
 				}
 				t.Fatalf("unexpected sp %v", payload["sp"])
 				return nil, nil
@@ -345,18 +343,18 @@ func TestPrepareWithByPassServerHandlesEmptyTokenAndRejectedUnexpiredGrant(t *te
 			switch r.URL.String() {
 			case "https://bypass.example/turnstile":
 				turnstileCalls.Add(1)
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"token":"cf-tok","user_agent":"ua"}`))}, nil
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"token":"cf-tok","user_agent":"ua"}`))}, nil
 			case mainURL + "/prepare":
 				payload := body(t, r)
 				if payload["renovar"] == true {
-					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"sp":%q}`, fresh)))}, nil
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"sp":%q}`, fresh)))}, nil
 				}
 				if payload["sp"] == initial {
 					oldPrepareCalls.Add(1)
-					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"t":"last-permit","quedan":0}`))}, nil
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"t":"last-permit","quedan":0}`))}, nil
 				}
 				if payload["sp"] == fresh {
-					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"t":"fresh-permit","quedan":99}`))}, nil
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"t":"fresh-permit","quedan":99}`))}, nil
 				}
 				t.Fatalf("unexpected sp %v", payload["sp"])
 				return nil, nil
@@ -391,17 +389,17 @@ func TestPrepareWithByPassServerHandlesEmptyTokenAndRejectedUnexpiredGrant(t *te
 			switch r.URL.String() {
 			case "https://bypass.example/turnstile":
 				turnstileCalls.Add(1)
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"token":"cf-tok","user_agent":"ua"}`))}, nil
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"token":"cf-tok","user_agent":"ua"}`))}, nil
 			case mainURL + "/prepare":
 				payload := body(t, r)
 				if payload["renovar"] == true {
-					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"sp":%q}`, fresh)))}, nil
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"sp":%q}`, fresh)))}, nil
 				}
 				if payload["sp"] == exhausted {
-					return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(`{"error":"quota_exhausted"}`))}, nil
+					return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(`{"error":"quota_exhausted"}`))}, nil
 				}
 				if payload["sp"] == fresh {
-					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"t":"fresh-permit","quedan":99}`))}, nil
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"t":"fresh-permit","quedan":99}`))}, nil
 				}
 				t.Fatalf("unexpected sp %v", payload["sp"])
 				return nil, nil
@@ -527,7 +525,7 @@ func TestRejectedGrantsDoNotResurrectStaleConfigFDSP(t *testing.T) {
 		switch r.URL.String() {
 		case "https://bypass.example/turnstile":
 			turnstileCalls++
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"token":"tok","user_agent":"ua"}`))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"token":"tok","user_agent":"ua"}`))}, nil
 		case mainURL + "/prepare":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -536,17 +534,17 @@ func TestRejectedGrantsDoNotResurrectStaleConfigFDSP(t *testing.T) {
 				if turnstileCalls >= 2 {
 					sp = g3
 				}
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"sp":%q}`, sp)))}, nil
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"sp":%q}`, sp)))}, nil
 			}
 			sp, _ := body["sp"].(string)
 			switch sp {
 			case g1:
-				return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_sp"}`))}, nil
+				return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_sp"}`))}, nil
 			case g2:
 				// G2 works once with remaining=0, so client invalidates G2 after this call.
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"t":"p2","quedan":0}`))}, nil
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"t":"p2","quedan":0}`))}, nil
 			case g3:
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"t":"p3","quedan":5}`))}, nil
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"t":"p3","quedan":5}`))}, nil
 			default:
 				t.Fatalf("unexpected sp %q", sp)
 			}
@@ -654,7 +652,7 @@ func TestQueueAndJSONPreserveContextCanceledAndDrainBodies(t *testing.T) {
 		var turnstileHits int
 		c := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			turnstileHits++
-			return &http.Response{StatusCode: 500, Body: io.NopCloser(strings.NewReader(`{"error":"boom"}`))}, nil
+			return &http.Response{StatusCode: http.StatusInternalServerError, Body: io.NopCloser(strings.NewReader(`{"error":"boom"}`))}, nil
 		})}, 0)
 		c.now = func() time.Time { return now }
 		cfg := config.Config{CFBypassForScrapingServer: "https://bypass.example"}

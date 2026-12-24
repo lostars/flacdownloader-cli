@@ -122,7 +122,7 @@ func isDeezerAlbumURL(raw string) bool {
 	if err != nil {
 		return false
 	}
-	for _, seg := range strings.Split(strings.Trim(u.Path, "/"), "/") {
+	for seg := range strings.SplitSeq(strings.Trim(u.Path, "/"), "/") {
 		if strings.EqualFold(seg, "album") {
 			return true
 		}

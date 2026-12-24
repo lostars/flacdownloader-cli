@@ -240,7 +240,7 @@ func writePrivateExclusive(path, content string) (bool, error) {
 	}
 	tmpName := tmp.Name()
 	defer func() { _ = os.Remove(tmpName) }()
-	if _, err := io.WriteString(tmp, content); err != nil {
+	if _, err := tmp.WriteString(content); err != nil {
 		_ = tmp.Close()
 		return false, err
 	}
@@ -259,7 +259,7 @@ func writePrivateExclusive(path, content string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if _, err := io.WriteString(f, content); err != nil {
+	if _, err := f.WriteString(content); err != nil {
 		_ = f.Close()
 		_ = os.Remove(path)
 		return false, err
@@ -296,7 +296,7 @@ func writePrivate(path string, encode func(io.Writer) error) error {
 	if err == nil {
 		err = file.Sync()
 	}
-	if err = errors.Join(err, file.Close()); err != nil {
+	if err := errors.Join(err, file.Close()); err != nil {
 		return err
 	}
 	return replace.File(file.Name(), path)

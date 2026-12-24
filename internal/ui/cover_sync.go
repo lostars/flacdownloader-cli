@@ -457,14 +457,8 @@ func (m *Model) syncCoverRender() tea.Cmd {
 				return coverRendered{url: u, mode: coverKitty, cols: c, rows: r, pngData: data, err: err}
 			})
 		}
-		id := m.cover.nextID
-		if id < 16 {
-			id = 16
-		}
-		next := id + 1
-		if next < 16 {
-			next = 16
-		}
+		id := max(m.cover.nextID, 16)
+		next := max(id+1, 16)
 		m.cover.nextID = next
 		var seq strings.Builder
 		if m.cover.kittyID != 0 {

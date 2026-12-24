@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -64,12 +65,13 @@ func (c *Client) SearchWithLimit(ctx context.Context, source Source, query strin
 		}
 		err := c.json(ctx, deezerURL, http.MethodGet, "Deezer /search", "/search",
 			url.Values{"q": {query}, "index": {index}, "limit": {strconv.Itoa(pageLimit)}}, "", nil, &direct)
-		if err == nil && direct.Error == nil {
+		switch {
+		case err == nil && direct.Error == nil:
 			for _, track := range direct.Data {
 				out.Tracks = append(out.Tracks, track.track())
 			}
 			out.HasMore = direct.Next != ""
-		} else if err == nil || mayFallback(ctx, err) {
+		case err == nil || mayFallback(ctx, err):
 			var fallback struct {
 				Tracks  []flatDeezer `json:"tracks"`
 				HasMore bool         `json:"has_more"`
@@ -83,14 +85,14 @@ func (c *Client) SearchWithLimit(ctx context.Context, source Source, query strin
 				out.Tracks = append(out.Tracks, track.track())
 			}
 			out.HasMore = fallback.HasMore
-		} else {
+		default:
 			return out, err
 		}
 	default:
 		return out, i18n.Error("unrecognized music source", "无法识别音乐来源")
 	}
 	for i := range out.Tracks {
-		out.Tracks[i].setSource(source)
+		setTrackSource(&out.Tracks[i], source)
 	}
 	return out, nil
 }
@@ -100,7 +102,7 @@ func mayFallback(ctx context.Context, err error) bool {
 	return ctx.Err() == nil && (!errors.As(err, &h) || h.Status != 429)
 }
 
-func (t *Track) setSource(source Source) {
+func setTrackSource(t *Track, source Source) {
 	t.Source = source
 	if t.Artist == "" {
 		t.Artist = strings.Join(t.Artists, ", ")
@@ -200,7 +202,7 @@ func (c *Client) Resolve(ctx context.Context, source Source, location string) (T
 	if out.ID == "" || out.Title == "" {
 		return Track{}, i18n.Error("track not found on site", "站点未找到曲目")
 	}
-	out.setSource(source)
+	setTrackSource(&out, source)
 	return out, nil
 }
 
@@ -374,7 +376,7 @@ func (c *Client) Album(ctx context.Context, id ID) (Album, error) {
 	}
 	for i := range out.Tracks {
 		t := &out.Tracks[i]
-		t.setSource(Qobuz)
+		setTrackSource(t, Qobuz)
 		t.Album = first(t.Album, out.Album.Title)
 		t.AlbumArtist = first(t.AlbumArtist, out.Album.Artist)
 		t.Cover = first(t.Cover, out.Album.Cover)
@@ -445,9 +447,7 @@ func (c *Client) tidalAPI(ctx context.Context, endpoint, route string, params ur
 			return err
 		}
 		q := make(url.Values, len(params)+1)
-		for k, v := range params {
-			q[k] = v
-		}
+		maps.Copy(q, params)
 		q.Set("countryCode", country)
 		err = c.json(ctx, tidalAPIURL, http.MethodGet, endpoint, route, q, "", nil, output,
 			map[string]string{"Authorization": "Bearer " + token})
@@ -605,7 +605,7 @@ func (r tidalTrackRaw) track(album Album, albumCopyright string) Track {
 		Lossless:    lossless,
 		Streamable:  r.AllowStreaming,
 	}
-	t.setSource(Tidal)
+	setTrackSource(&t, Tidal)
 	return t
 }
 
@@ -950,7 +950,7 @@ func normalizeTopTracks(raw []Track, fallbackSource Source) []Track {
 		if src != Deezer && src != Qobuz && src != Tidal {
 			continue
 		}
-		track.setSource(src)
+		setTrackSource(&track, src)
 		tracks = append(tracks, track)
 	}
 	return tracks

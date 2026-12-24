@@ -112,9 +112,10 @@ func RunBatch(ctx context.Context, sched *Scheduler, overwrite bool, hooks Batch
 						hooks.OnTrackDone(out.Key.Track, track)
 					}
 				}
-				if ctx.Err() != nil {
+				switch {
+				case ctx.Err() != nil:
 					failRemaining(ctx.Err())
-				} else if sched.GrantRejected && len(sched.Runs) == 0 {
+				case sched.GrantRejected && len(sched.Runs) == 0:
 					// No active worker remains to refresh the credential in non-interactive mode.
 					credErr := lastCredErr
 					if credErr == nil {
@@ -124,7 +125,7 @@ func RunBatch(ctx context.Context, sched *Scheduler, overwrite bool, hooks Batch
 						failRemaining(credErr)
 					}
 					resetWake(time.Time{})
-				} else {
+				default:
 					dispatch()
 				}
 				render(false)

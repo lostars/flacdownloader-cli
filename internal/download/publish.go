@@ -36,7 +36,7 @@ func confirm(ctx context.Context, observer observer, root *os.Root, output, targ
 }
 
 func publish(ctx context.Context, observer observer, root *os.Root, output, stage, target string, prior os.FileInfo) error {
-	for attempt := 0; attempt < 3; attempt++ {
+	for range 3 {
 		err := publishChecked(ctx, root, stage, target, prior)
 		if errors.Is(err, os.ErrExist) {
 			continue
