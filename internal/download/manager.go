@@ -67,6 +67,8 @@ type checkpoint struct {
 	Origin       string         `json:"origin,omitempty"`
 	Transport    string         `json:"transport,omitempty"`
 	Key          string         `json:"key,omitempty"`
+	OutputDir    string         `json:"output_dir,omitempty"`
+	PartRel      string         `json:"part_rel,omitempty"`
 	Tags         *site.Metadata `json:"tags,omitempty"`
 }
 
@@ -141,6 +143,8 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 	if state.QueuePending && state.Job == "" {
 		return Result{}, i18n.Errorf("%w. After confirming the site did not accept it, remove %s and retry", "%w。确认站点未接收后，可手动移除恢复记录 %s 再提交", site.ErrUncertain, statePath)
 	}
+	state.OutputDir = output
+	state.PartRel = part
 
 	var target string
 	var prior os.FileInfo
@@ -156,8 +160,8 @@ func (m *Manager) Download(ctx context.Context, task Task, observer observer) (R
 		}
 		return err
 	}
-	if task.Album != nil {
-		// The queue can report a different format, which will be checked separately.
+	if task.Album != nil || (strings.TrimSpace(m.Cfg.TrackTemplate) != "" && strings.TrimSpace(task.Track.Title) != "") {
+		// The actual format may differ and will be checked again after download.
 		if err := ensureTarget("", task.Format.Extension()); err != nil {
 			return skipped(output, target, err)
 		}

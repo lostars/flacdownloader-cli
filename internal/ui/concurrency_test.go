@@ -274,3 +274,172 @@ func TestTaskRunningNormalizesEquivalentOutputPaths(t *testing.T) {
 		t.Fatal("equivalent output paths were not deduplicated by taskRunning")
 	}
 }
+
+func TestRateLimitCoolingIsolatesNonSiteHostsBySource(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.DownloadConcurrency = 2
+	m := testModel(t, cfg)
+	m.queue = downloadQueue{
+		items: []queueItem{
+			{id: 1, tracks: []queueTrack{{state: downloading, task: download.Task{Track: site.Track{Source: site.Tidal, ID: "t1"}}}}},
+			{id: 2, tracks: []queueTrack{{state: queued, task: download.Task{Track: site.Track{Source: site.Tidal, ID: "t2"}}}}},
+			{id: 3, tracks: []queueTrack{{state: queued, task: download.Task{Track: site.Track{Source: site.Qobuz, ID: "q1"}}}}},
+		},
+		runs:  map[trackKey]downloadRun{{job: 1}: {id: 1}},
+		runID: 1,
+	}
+	retry := time.Now().Add(time.Minute)
+	m.handleWorker(workerEvent{
+		key: trackKey{job: 1},
+		id:  1,
+		err: &site.HTTPError{Status: http.StatusTooManyRequests, Endpoint: "media", Host: "api.tidal.com", RetryAt: retry},
+	})
+	if m.queue.items[0].tracks[0].state != rateLimited {
+		t.Fatalf("tidal track 1 state = %v, want rateLimited", m.queue.items[0].tracks[0].state)
+	}
+	if m.queue.items[1].tracks[0].state != queued {
+		t.Fatalf("tidal track 2 should stay cooled, got state=%v", m.queue.items[1].tracks[0].state)
+	}
+	if m.queue.items[2].tracks[0].state != downloading {
+		t.Fatalf("healthy qobuz track should start immediately despite tidal host cooldown, got state=%v", m.queue.items[2].tracks[0].state)
+	}
+	if m.queue.wakeAt.IsZero() {
+		t.Fatal("expected wake timer scheduled for cooled tidal track")
+	}
+	for _, run := range m.queue.runs {
+		if run.cancel != nil {
+			run.cancel()
+		}
+		if run.events != nil {
+			for range run.events {
+			}
+		}
+	}
+}
+
+func TestRestoredNeedsGrantDoesNotDeadlockNewDownloads(t *testing.T) {
+	stopRuns := func(m *Model) {
+		for _, run := range m.queue.runs {
+			if run.cancel != nil {
+				run.cancel()
+			}
+			if run.events != nil {
+				for range run.events {
+				}
+			}
+		}
+	}
+	saveNeedsGrantState := func(t *testing.T, statePath string) {
+		t.Helper()
+		raw := encodeQueueState([]queueItem{
+			{
+				id:     1,
+				title:  "Old Track",
+				output: t.TempDir(),
+				tracks: []queueTrack{{
+					task:  download.Task{Track: site.Track{Source: site.Qobuz, ID: "old1", Title: "Old Track"}, Format: site.Format{ID: "6", Label: "FLAC"}},
+					state: needsGrant,
+					issue: "expired",
+				}},
+			},
+		})
+		if err := config.SaveState(statePath, config.AppState{
+			Version:   config.AppStateVersion,
+			QueueJobs: raw,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("updated config normalizes restored needs_grant and allows new downloads", func(t *testing.T) {
+		root := t.TempDir()
+		paths := config.Paths{
+			Config: filepath.Join(root, "config.yaml"),
+			State:  filepath.Join(root, "state"),
+		}
+		saveNeedsGrantState(t, paths.StateFile())
+
+		cfg := config.Defaults()
+		cfg.OutputDir = filepath.Join(root, "out")
+		cfg.CFBypassForScrapingServer = "http://127.0.0.1:8080"
+		client := site.New(&http.Client{Transport: audioTestTransport(func(req *http.Request) (*http.Response, error) {
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		})}, 0)
+		m := New(t.Context(), client, cfg, paths)
+		if len(m.queue.items) != 1 || m.queue.items[0].tracks[0].state != downloadFailed {
+			t.Fatalf("restored needs_grant with bypass should normalize to downloadFailed, got %+v", m.queue.items)
+		}
+
+		m.enqueue([]download.Task{{
+			Track:  site.Track{Source: site.Qobuz, ID: "new1", Title: "New Track"},
+			Format: site.Format{ID: "6", Label: "FLAC"},
+		}}, "New Track")
+		if m.queue.items[0].tracks[0].state != downloading {
+			t.Fatalf("new track should start immediately, got state=%v", m.queue.items[0].tracks[0].state)
+		}
+		stopRuns(m)
+	})
+
+	t.Run("unchanged config keeps needs_grant visible without deadlocking new downloads", func(t *testing.T) {
+		root := t.TempDir()
+		paths := config.Paths{
+			Config: filepath.Join(root, "config.yaml"),
+			State:  filepath.Join(root, "state"),
+		}
+		saveNeedsGrantState(t, paths.StateFile())
+
+		cfg := config.Defaults()
+		cfg.OutputDir = filepath.Join(root, "out")
+		client := site.New(&http.Client{Transport: audioTestTransport(func(req *http.Request) (*http.Response, error) {
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		})}, 0)
+		m := New(t.Context(), client, cfg, paths)
+		if len(m.queue.items) != 1 || m.queue.items[0].tracks[0].state != needsGrant {
+			t.Fatalf("restored needs_grant without valid grant should remain needsGrant, got %+v", m.queue.items)
+		}
+		if m.grantRejected {
+			t.Fatal("fresh session should start with grantRejected=false")
+		}
+
+		m.enqueue([]download.Task{{
+			Track:  site.Track{Source: site.Qobuz, ID: "new2", Title: "New Track 2"},
+			Format: site.Format{ID: "6", Label: "FLAC"},
+		}}, "New Track 2")
+		if m.queue.items[0].tracks[0].state != downloading {
+			t.Fatalf("new track should not be silently deadlocked by historical needs_grant, got state=%v", m.queue.items[0].tracks[0].state)
+		}
+		stopRuns(m)
+	})
+
+	t.Run("same-session rejection still pauses queued siblings until explicit retry", func(t *testing.T) {
+		cfg := config.Defaults()
+		cfg.DownloadConcurrency = 2
+		m := testModel(t, cfg)
+		m.queue = downloadQueue{
+			items: []queueItem{
+				{id: 1, tracks: []queueTrack{
+					{state: downloading, task: download.Task{Track: site.Track{Source: site.Qobuz, ID: "1"}}},
+					{state: queued, task: download.Task{Track: site.Track{Source: site.Qobuz, ID: "2"}}},
+				}},
+			},
+			runs:  map[trackKey]downloadRun{{job: 1, track: 0}: {id: 1, grant: cfg.FDSP}},
+			runID: 1,
+		}
+		m.handleWorker(workerEvent{
+			key: trackKey{job: 1, track: 0},
+			id:  1,
+			err: &site.HTTPError{Status: http.StatusForbidden, Code: "invalid_token", Endpoint: "/prepare"},
+		})
+		if !m.grantRejected || m.queue.items[0].tracks[1].state != queued || len(m.queue.runs) != 0 {
+			t.Fatalf("same-session credential rejection should pause siblings: rejected=%v sibling=%v runs=%d",
+				m.grantRejected, m.queue.items[0].tracks[1].state, len(m.queue.runs))
+		}
+		m.retryJob(0)
+		if m.grantRejected || len(m.queue.runs) == 0 {
+			t.Fatalf("explicit retryJob should clear grantRejected and restart: rejected=%v runs=%d", m.grantRejected, len(m.queue.runs))
+		}
+		stopRuns(m)
+	})
+}

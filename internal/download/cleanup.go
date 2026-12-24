@@ -161,7 +161,11 @@ func CleanStaleCheckpoints(stateDir string, maxAge time.Duration) (int, error) {
 			continue
 		}
 		if isJSON {
-			if err := os.Remove(filepath.Join(dir, name)); err == nil {
+			jsonPath := filepath.Join(dir, name)
+			if state, readErr := readCheckpoint(jsonPath); readErr == nil {
+				removeStalePart(key, state)
+			}
+			if err := os.Remove(jsonPath); err == nil {
 				removed++
 			}
 		} else {
@@ -170,4 +174,21 @@ func CleanStaleCheckpoints(stateDir string, maxAge time.Duration) (int, error) {
 		removeLockedFile(lf, lockPath)
 	}
 	return removed, nil
+}
+
+func removeStalePart(key string, state checkpoint) {
+	outDir := strings.TrimSpace(state.OutputDir)
+	partRel := filepath.Clean(strings.TrimSpace(state.PartRel))
+	if outDir == "" || partRel == "" || partRel == "." || filepath.IsAbs(partRel) {
+		return
+	}
+	if filepath.Base(partRel) != ".flacdownloader-"+key+".part" {
+		return
+	}
+	root, err := os.OpenRoot(outDir)
+	if err != nil {
+		return
+	}
+	defer func() { _ = root.Close() }()
+	_ = root.Remove(partRel)
 }

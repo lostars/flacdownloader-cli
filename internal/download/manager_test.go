@@ -631,6 +631,88 @@ func TestCleanStaleCheckpoints(t *testing.T) {
 	}
 }
 
+func TestCleanStaleCheckpointsRemovesOrphanPartSafely(t *testing.T) {
+	base := t.TempDir()
+	stateDir := filepath.Join(base, "state")
+	outDir := filepath.Join(base, "out")
+	dlDir := filepath.Join(stateDir, "downloads")
+	if err := os.MkdirAll(dlDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	albumDir := filepath.Join(outDir, "Artist - Album")
+	if err := os.MkdirAll(albumDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Legitimate stale checkpoint pointing to its own .part file inside outDir.
+	orphanPartRel := filepath.Join("Artist - Album", ".flacdownloader-orphan1.part")
+	orphanPartAbs := filepath.Join(outDir, orphanPartRel)
+	if err := os.WriteFile(orphanPartAbs, []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	orphanJSON := filepath.Join(dlDir, "orphan1.json")
+	if err := writeCheckpoint(orphanJSON, checkpoint{OutputDir: outDir, PartRel: orphanPartRel}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Tampered stale checkpoint pointing to a real user audio file must NOT delete it.
+	userAudio := filepath.Join(outDir, "keep.flac")
+	if err := os.WriteFile(userAudio, []byte("precious"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	tamperedJSON := filepath.Join(dlDir, "tampered.json")
+	if err := writeCheckpoint(tamperedJSON, checkpoint{OutputDir: outDir, PartRel: "keep.flac"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	oldTime := time.Now().Add(-40 * 24 * time.Hour)
+	for _, p := range []string{orphanJSON, tamperedJSON} {
+		if err := os.Chtimes(p, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	removed, err := CleanStaleCheckpoints(stateDir, DefaultStaleCheckpointAge)
+	if err != nil || removed != 2 {
+		t.Fatalf("CleanStaleCheckpoints = (%d, %v), want (2, nil)", removed, err)
+	}
+	if _, err := os.Stat(orphanPartAbs); !os.IsNotExist(err) {
+		t.Fatalf("orphan .part should be removed, err=%v", err)
+	}
+	if _, err := os.Stat(userAudio); err != nil {
+		t.Fatalf("user audio file must not be removed: %v", err)
+	}
+}
+
+func TestSingleTrackPreCheckSkipsWithoutPrepareOrAsset(t *testing.T) {
+	hits := 0
+	m := testManager(t, func(r *http.Request) (*http.Response, error) {
+		hits++
+		return response(500, nil, nil, 0), nil
+	})
+	m.Cfg = config.Defaults()
+	existing := filepath.Join(m.OutputDir, "Daft Punk - One More Time.flac")
+	if err := os.MkdirAll(m.OutputDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(existing, []byte("existing"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	task := Task{
+		Track:  site.Track{Source: site.Qobuz, ID: "1", Title: "One More Time", Artist: "Daft Punk"},
+		Format: site.Format{ID: "6", Label: "FLAC"},
+	}
+	obs := &listener{yes: false}
+	res, err := m.Download(t.Context(), task, obs)
+	if err != nil {
+		t.Fatalf("Download error = %v", err)
+	}
+	if !res.Skipped || hits != 0 {
+		t.Fatalf("expected zero-network skip, got skipped=%v hits=%d", res.Skipped, hits)
+	}
+}
+
 func TestCleanupTasksTempFilesPreservesUserAudio(t *testing.T) {
 	base := t.TempDir()
 	stateDir := filepath.Join(base, "state")

@@ -59,6 +59,7 @@ type queueTrack struct {
 	state        jobState
 	issue        string
 	retryAt      time.Time
+	retryHost    string
 	progress     download.Event
 	conflictPath string
 	reply        chan bool
@@ -377,8 +378,8 @@ func (m *Model) startQueued() tea.Cmd {
 			wakeAt = at
 		}
 	}
-	var cooling bool
-	var waitingForGrant bool
+	var siteCooling bool
+	var cooledSources map[site.Source]bool
 	for i := range q.items {
 		job := &q.items[i]
 		if job.deleting {
@@ -386,15 +387,19 @@ func (m *Model) startQueued() tea.Cmd {
 		}
 		for j := range job.tracks {
 			track := &job.tracks[j]
-			switch track.state {
-			case needsGrant:
-				waitingForGrant = true
-			case rateLimited:
+			if track.state == rateLimited {
 				if track.retryAt.After(now) {
-					cooling = true
 					wakeBy(track.retryAt)
+					if track.retryHost == "" || site.IsSiteHost(track.retryHost) {
+						siteCooling = true
+					} else {
+						if cooledSources == nil {
+							cooledSources = make(map[site.Source]bool)
+						}
+						cooledSources[track.task.Track.Source] = true
+					}
 				} else {
-					track.state, track.issue = queued, ""
+					track.state, track.issue, track.retryHost = queued, "", ""
 					q.rev++
 				}
 			}
@@ -402,7 +407,7 @@ func (m *Model) startQueued() tea.Cmd {
 	}
 
 	var commands []tea.Cmd
-	if !waitingForGrant && !cooling {
+	if !m.grantRejected && !siteCooling {
 	jobs:
 		for i := range q.items {
 			job := &q.items[i]
@@ -416,7 +421,7 @@ func (m *Model) startQueued() tea.Cmd {
 				}
 				track := &job.tracks[j]
 				key := trackKey{job: jk, track: j}
-				if track.state != queued || q.taskRunning(key) {
+				if track.state != queued || cooledSources[track.task.Track.Source] || q.taskRunning(key) {
 					continue
 				}
 				commands = append(commands, m.startTrack(i, key))
@@ -595,9 +600,9 @@ func (m *Model) handleWorker(msg workerEvent) tea.Cmd {
 			m.grantRejected = true
 		case errors.As(msg.err, &response) && response.Status == http.StatusTooManyRequests && !response.RetryAt.IsZero():
 			if response.RetryAt.After(time.Now()) {
-				track.state, track.issue, track.retryAt = rateLimited, msg.err.Error(), response.RetryAt
+				track.state, track.issue, track.retryAt, track.retryHost = rateLimited, msg.err.Error(), response.RetryAt, response.Host
 			} else {
-				track.state = queued
+				track.state, track.retryHost = queued, ""
 			}
 		default:
 			track.state, track.issue = downloadFailed, msg.err.Error()
@@ -635,6 +640,7 @@ func (m *Model) wakeQueue(msg queueWake) tea.Cmd {
 }
 
 func (m *Model) resumeWithGrant() tea.Cmd {
+	m.grantRejected = false
 	for i := range m.queue.items {
 		if m.queue.items[i].deleting {
 			continue
@@ -661,7 +667,7 @@ func (m *Model) cancelJob(index int) tea.Cmd {
 			key := trackKey{job: jk, track: i}
 			q.cancelRun(key, q.runs[key])
 		case queued, needsGrant, rateLimited:
-			track.state = canceled
+			track.state, track.retryHost = canceled, ""
 		}
 	}
 	q.rev++
@@ -696,7 +702,10 @@ func (m *Model) retryJob(index int) tea.Cmd {
 	for i := range job.tracks {
 		track := &job.tracks[i]
 		if track.state == canceled || track.state == downloadFailed || track.state == needsGrant {
-			track.state, track.issue = queued, ""
+			if track.state == needsGrant {
+				m.grantRejected = false
+			}
+			track.state, track.issue, track.retryHost = queued, "", ""
 		}
 	}
 	job.conflictPolicy = conflictAsk
@@ -718,7 +727,10 @@ func (m *Model) retryAllJobs() tea.Cmd {
 		for i := range job.tracks {
 			track := &job.tracks[i]
 			if track.state == canceled || track.state == downloadFailed || track.state == needsGrant {
-				track.state, track.issue = queued, ""
+				if track.state == needsGrant {
+					m.grantRejected = false
+				}
+				track.state, track.issue, track.retryHost = queued, "", ""
 				changed = true
 			}
 		}
@@ -776,7 +788,7 @@ func (m *Model) deleteJobByKey(jobKey int) tea.Cmd {
 				key := trackKey{job: jk, track: i}
 				q.cancelRun(key, q.runs[key])
 			case queued, needsGrant, rateLimited:
-				track.state = canceled
+				track.state, track.retryHost = canceled, ""
 			}
 		}
 		q.rev++

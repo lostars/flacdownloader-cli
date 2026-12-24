@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"os"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -140,6 +141,15 @@ func New(ctx context.Context, client *site.Client, cfg config.Config, paths conf
 	if st, err := config.LoadState(paths.StateFile()); err == nil {
 		history = st.SearchHistory
 		jobs, maxJobID = decodeQueueState(st.QueueJobs)
+		if strings.TrimSpace(cfg.CFBypassForScrapingServer) != "" || expiry.After(now) {
+			for i := range jobs {
+				for j := range jobs[i].tracks {
+					if jobs[i].tracks[j].state == needsGrant {
+						jobs[i].tracks[j].state = downloadFailed
+					}
+				}
+			}
+		}
 	}
 	return &Model{
 		ctx: ctx, client: client, cfg: cfg, paths: paths,

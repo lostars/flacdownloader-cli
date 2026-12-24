@@ -67,6 +67,48 @@ func TestTransferRestartsWhenObjectOrValidatorChanges(t *testing.T) {
 	}
 }
 
+func TestResetPartPreservesDecryptionKey(t *testing.T) {
+	calls := 0
+	payload := []byte("0123456789")
+	m := testManager(t, func(r *http.Request) (*http.Response, error) {
+		calls++
+		switch calls {
+		case 1:
+			// Short read writes partial file + ETag.
+			return response(200, http.Header{"Etag": {`"v1"`}}, payload[:4], int64(len(payload))), nil
+		case 2:
+			// Mismatched 206 ETag triggers resetPart and retry inside transfer().
+			return response(206, http.Header{
+				"Etag":          {`"v2"`},
+				"Content-Range": {"bytes 4-9/10"},
+			}, payload[4:], 6), nil
+		default:
+			return response(200, http.Header{"Etag": {`"v2"`}}, payload, int64(len(payload))), nil
+		}
+	})
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+
+	const wantKey = "0123456789abcdef0123456789abcdef"
+	statePath := filepath.Join(dir, "checkpoint.json")
+	state := checkpoint{Key: wantKey}
+	d := delivery{locations: []string{"https://media.example/deezer"}, size: int64(len(payload)), key: wantKey}
+	if err := m.transfer(t.Context(), d, root, ".part", statePath, &state, func(Event) {}); err != nil {
+		t.Fatalf("transfer failed: %v", err)
+	}
+	saved, err := readCheckpoint(statePath)
+	if err != nil {
+		t.Fatalf("readCheckpoint failed: %v", err)
+	}
+	if !saved.Complete || saved.Key != wantKey {
+		t.Fatalf("checkpoint after resetPart retry = %+v, want Complete=true Key=%q", saved, wantKey)
+	}
+}
+
 func TestTransferRejectsWrongRange(t *testing.T) {
 	for _, tc := range []struct{ name, rangeHeader, etag string }{
 		{"wrong offset", "bytes 3-9/10", `"same"`},

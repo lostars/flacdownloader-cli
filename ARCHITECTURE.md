@@ -6,7 +6,7 @@
 
 ## 1. 代码结构
 
-项目采用 Go 标准 `cmd/` + `internal/` 纯 CLI 工程结构，除命令行入口外所有模块均收口在 `internal/` 下，不对外暴露公共库 API。依赖方向为严格的有向无环图（DAG），总计 9 个内部包 + 1 个命令行入口包。
+项目采用 Go 标准 `cmd/` + `internal/` 纯 CLI 工程结构，除命令行入口外所有模块均收口在 `internal/` 下，不对外暴露公共库 API。依赖方向为严格的有向无环图（DAG），总计 8 个内部包 + 1 个命令行入口包。
 
 ### 1.1 目录树
 
@@ -54,7 +54,7 @@ flacdownloader/
 │   ├── metadata/                # 纯 Go 无外部依赖的音频标签与封面写入器
 │   │   ├── tag.go               # 音频格式魔数探测、JPEG/PNG 完整性校验、统一 Tag 入口
 │   │   ├── flac.go              # FLAC Vorbis Comments 与 PICTURE block 重写
-│   │   └── mp3.go               # MP3 ID3v2.3 标签与 APIC 封面重写
+│   │   └── mp3.go               # MP3 ID3v2.3 / ID3v2.4 标签与 APIC 封面重写
 │   ├── config/                  # 配置与可扩展状态持久化
 │   │   ├── config.go            # XDG 路径定位、配置校验、~ 路径展开、fd_sp 过期解析、默认模板自动生成
 │   │   ├── config.example.yaml  # 默认配置单一真相源（由 config.go 通过 //go:embed 私有嵌入）
