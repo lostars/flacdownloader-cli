@@ -852,4 +852,41 @@ func TestQueueJobFailureDetail(t *testing.T) {
 	if !isRegionUnavailableJob(site.Job{Status: "error", Error: "La pista no está en el catálogo de Qobuz para esta región"}) {
 		t.Fatal("Spanish Qobuz catalog region error should be recognized as region unavailable")
 	}
+	if !isRegionUnavailableJob(site.Job{Status: "error", Error: " no_disponible "}) {
+		t.Fatal("TIDAL no_disponible error should be recognized as region unavailable")
+	}
+}
+
+func TestQobuzAssetRegionUnavailableSkipsQueueFallback(t *testing.T) {
+	var queueHits int
+	m := testManager(t, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/prepare":
+			return jsonResponse(200, `{"t":"permit","quedan":10}`), nil
+		case "/qobuz-asset":
+			return jsonResponse(404, `{"error":"not_found","motivo":"region"}`), nil
+		case "/api/qobuz/queue":
+			queueHits++
+			return jsonResponse(200, `{"id":"job1"}`), nil
+		default:
+			t.Fatalf("unexpected request %s", r.URL)
+			return nil, nil
+		}
+	})
+	m.Cfg = config.Defaults()
+	m.Cfg.FDSP = testGrantToken(time.Now().Add(time.Hour))
+
+	task := Task{
+		Track:  site.Track{Source: site.Qobuz, ID: "1", URL: "https://open.qobuz.com/track/1", Title: "Blocked", Artist: "Artist"},
+		Format: site.Format{ID: "6", Label: "FLAC"},
+		Album:  &site.Album{ID: "alb1", Source: site.Qobuz, Title: "Album", Artist: "Artist"},
+	}
+	_, err := m.Download(t.Context(), task, &listener{})
+	var h *site.HTTPError
+	if !errors.As(err, &h) || !h.IsRegionUnavailable() {
+		t.Fatalf("expected region unavailable HTTPError, got %v", err)
+	}
+	if queueHits != 0 {
+		t.Fatalf("404 motivo=region must not fall back to /api/qobuz/queue, got %d hits", queueHits)
+	}
 }

@@ -83,6 +83,14 @@ func TestAsset(t *testing.T) {
 			t.Fatalf("got %v", err)
 		}
 	})
+	t.Run("Qobuz 404 region unavailable", func(t *testing.T) {
+		c := script(t, exchange{method: "POST", address: mainURL + "/qobuz-asset", status: 404, reply: `{"error":"not_found","motivo":"region"}`})
+		_, err := c.Asset(t.Context(), Permit{}, Track{Source: Qobuz}, Format{ID: "6"}, true)
+		var h *HTTPError
+		if !errors.As(err, &h) || !h.IsRegionUnavailable() || h.Reason != "region" {
+			t.Fatalf("got %v", err)
+		}
+	})
 	t.Run("missing asset", func(t *testing.T) {
 		c := script(t, exchange{method: "POST", address: mainURL + "/qobuz-asset", reply: `{"n":"Track.flac"}`})
 		if _, err := c.Asset(t.Context(), Permit{}, Track{Source: Qobuz}, Format{}, false); !errors.Is(err, ErrDelivery) {

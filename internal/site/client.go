@@ -35,12 +35,17 @@ var (
 type HTTPError struct {
 	Status     int
 	Code       string
+	Reason     string
 	Asked      string
 	Available  string
 	Endpoint   string
 	Host       string
 	RetryAt    time.Time
 	Challenged bool
+}
+
+func (e *HTTPError) IsRegionUnavailable() bool {
+	return e.Status == http.StatusNotFound && strings.EqualFold(strings.TrimSpace(e.Reason), "region")
 }
 
 func deezerQualityLabel(code string) string {
@@ -62,6 +67,9 @@ func (e *HTTPError) Error() string {
 	}
 	if e.Status == http.StatusTooManyRequests {
 		return i18n.Tf("site rate limited; retry after %s", "站点限流，可在 %s 后重试", e.RetryAt.Local().Format("15:04:05"))
+	}
+	if e.IsRegionUnavailable() {
+		return i18n.T("this track is unavailable in the server region", "此曲在当前服务区域不可用")
 	}
 	switch e.Code {
 	case "solo_aac":
@@ -390,6 +398,7 @@ func (c *Client) jsonOnce(ctx context.Context, timeout time.Duration, base, meth
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var body struct {
 			Error     string
+			Motivo    string
 			Asked     string
 			Available string
 		}
@@ -398,6 +407,7 @@ func (c *Client) jsonOnce(ctx context.Context, timeout time.Duration, base, meth
 		return resp.StatusCode >= 500, &HTTPError{
 			Status:    resp.StatusCode,
 			Code:      body.Error,
+			Reason:    body.Motivo,
 			Asked:     body.Asked,
 			Available: body.Available,
 			Endpoint:  endpoint,

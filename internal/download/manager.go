@@ -441,6 +441,7 @@ func tryQueue(ctx context.Context, err error) bool {
 	var failed *site.HTTPError
 	if errors.As(err, &failed) {
 		return !failed.Challenged && failed.Status != 429 &&
+			!failed.IsRegionUnavailable() &&
 			failed.Code != "solo_aac" &&
 			failed.Code != "flac_unavailable" &&
 			failed.Code != "quality_unavailable"
@@ -546,9 +547,13 @@ func (m *Manager) queue(ctx context.Context, task Task, statePath string, state 
 		case "error", "failed", "cancelled", "expired":
 			if task.Track.Source == site.Tidal {
 				ackCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				errCode := strings.TrimSpace(job.Error)
+				if errCode == "" {
+					errCode = "queue_failed"
+				}
 				_ = m.Site.Done(ackCtx, task.Track.Source, state.Job, site.Receipt{
 					URL: task.Track.URL, Title: task.Track.Title, Artist: task.Track.Artist,
-					Quality: string(task.Format.ID), Origin: "server", Error: "queue_failed",
+					Quality: string(task.Format.ID), Origin: "server", Error: errCode,
 				})
 				cancel()
 			}
@@ -577,7 +582,7 @@ func (m *Manager) queue(ctx context.Context, task Task, statePath string, state 
 }
 
 func isRegionUnavailableJob(job site.Job) bool {
-	if job.ErrorType == "structural" || job.Error == "no_disponible" {
+	if job.ErrorType == "structural" || strings.EqualFold(strings.TrimSpace(job.Error), "no_disponible") {
 		return true
 	}
 	text := strings.ToLower(strings.TrimSpace(job.Error + " " + job.Message))
