@@ -182,3 +182,96 @@ func TestRunBatchGrantRejectedFailsPromptlyAndCancelDrains(t *testing.T) {
 		}
 	})
 }
+
+func TestGrantRejectedResetsWhenNoNeedsGrantRemains(t *testing.T) {
+	newSched := func() (*Scheduler, func()) {
+		cfg := config.Defaults()
+		cfg.FDSP = testGrantToken(time.Now().Add(time.Minute))
+		client := site.New(&http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})}, 0)
+		sched := NewScheduler(client, t.TempDir(), cfg, nil)
+		cleanup := func() {
+			sched.CancelAll()
+			for _, run := range sched.Runs {
+				for range run.Events {
+				}
+			}
+		}
+		return sched, cleanup
+	}
+
+	t.Run("deleting last needs_grant job unblocks subsequent queued jobs", func(t *testing.T) {
+		sched, cleanup := newSched()
+		defer cleanup()
+
+		idA := sched.AddJob(Job{
+			Title:     "A",
+			OutputDir: t.TempDir(),
+			Tracks:    []TrackState{{State: StateNeedsGrant, Task: Task{Track: site.Track{ID: "1", Source: site.Qobuz}, Format: site.Format{ID: "6", Label: "FLAC"}}}},
+		}, false)
+		sched.GrantRejected = true
+
+		removed, _, _ := sched.DeleteJob(idA)
+		if !removed || sched.GrantRejected {
+			t.Fatalf("DeleteJob should remove job and clear GrantRejected: removed=%v rejected=%v", removed, sched.GrantRejected)
+		}
+
+		sched.AddJob(Job{
+			Title:     "B",
+			OutputDir: t.TempDir(),
+			Tracks:    []TrackState{{State: StateQueued, Task: Task{Track: site.Track{ID: "2", Source: site.Qobuz}, Format: site.Format{ID: "6", Label: "FLAC"}}}},
+		}, false)
+		started, _, _ := sched.Dispatch(t.Context(), DispatchOptions{})
+		if len(started) != 1 {
+			t.Fatalf("expected new queued job to dispatch after deleting needs_grant job, started=%d", len(started))
+		}
+	})
+
+	t.Run("canceling needs_grant job then retrying dispatches immediately", func(t *testing.T) {
+		sched, cleanup := newSched()
+		defer cleanup()
+
+		sched.AddJob(Job{
+			Title:     "A",
+			OutputDir: t.TempDir(),
+			Tracks:    []TrackState{{State: StateNeedsGrant, Task: Task{Track: site.Track{ID: "1", Source: site.Qobuz}, Format: site.Format{ID: "6", Label: "FLAC"}}}},
+		}, false)
+		sched.GrantRejected = true
+
+		sched.CancelJob(0)
+		if sched.GrantRejected {
+			t.Fatal("CancelJob should clear GrantRejected when no needs_grant track remains")
+		}
+		if !sched.RetryJob(0) {
+			t.Fatal("RetryJob should re-queue canceled job")
+		}
+		started, _, _ := sched.Dispatch(t.Context(), DispatchOptions{})
+		if len(started) != 1 {
+			t.Fatalf("expected canceled-then-retried job to dispatch, started=%d", len(started))
+		}
+	})
+
+	t.Run("deleting one needs_grant job keeps GrantRejected while another needs_grant remains", func(t *testing.T) {
+		sched, cleanup := newSched()
+		defer cleanup()
+
+		idA := sched.AddJob(Job{
+			Title:     "A",
+			OutputDir: t.TempDir(),
+			Tracks:    []TrackState{{State: StateNeedsGrant, Task: Task{Track: site.Track{ID: "1", Source: site.Qobuz}, Format: site.Format{ID: "6", Label: "FLAC"}}}},
+		}, false)
+		sched.AddJob(Job{
+			Title:     "B",
+			OutputDir: t.TempDir(),
+			Tracks:    []TrackState{{State: StateNeedsGrant, Task: Task{Track: site.Track{ID: "2", Source: site.Qobuz}, Format: site.Format{ID: "6", Label: "FLAC"}}}},
+		}, false)
+		sched.GrantRejected = true
+
+		sched.DeleteJob(idA)
+		if !sched.GrantRejected {
+			t.Fatal("GrantRejected should stay true while another job still has StateNeedsGrant")
+		}
+	})
+}

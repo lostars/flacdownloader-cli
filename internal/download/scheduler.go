@@ -528,6 +528,7 @@ func (s *Scheduler) Dispatch(ctx context.Context, opts DispatchOptions) ([]Start
 		}
 	}
 
+	s.reconcileGrantRejected()
 	var started []StartedRun
 	if !s.GrantRejected && !siteCooling {
 	jobs:
@@ -751,6 +752,23 @@ func (s *Scheduler) CancelRun(key TrackKey) {
 	}
 }
 
+func (s *Scheduler) reconcileGrantRejected() {
+	if !s.GrantRejected {
+		return
+	}
+	for i := range s.Jobs {
+		if s.Jobs[i].Deleting {
+			continue
+		}
+		for j := range s.Jobs[i].Tracks {
+			if s.Jobs[i].Tracks[j].State == StateNeedsGrant {
+				return
+			}
+		}
+	}
+	s.GrantRejected = false
+}
+
 func (s *Scheduler) CancelJob(index int) {
 	if index < 0 || index >= len(s.Jobs) {
 		return
@@ -766,6 +784,7 @@ func (s *Scheduler) CancelJob(index int) {
 			track.State, track.RetryHost = StateCanceled, ""
 		}
 	}
+	s.reconcileGrantRejected()
 }
 
 func (s *Scheduler) CancelAll() {
@@ -842,6 +861,7 @@ func (s *Scheduler) DeleteJob(jobKey int) (removed bool, unfinished []Task, outp
 				track.State, track.RetryHost = StateCanceled, ""
 			}
 		}
+		s.reconcileGrantRejected()
 		return false, nil, ""
 	}
 	unfinished, outputDir = s.RemoveJob(idx)
@@ -860,6 +880,7 @@ func (s *Scheduler) RemoveJob(idx int) (unfinished []Task, outputDir string) {
 		}
 	}
 	s.Jobs = append(s.Jobs[:idx], s.Jobs[idx+1:]...)
+	s.reconcileGrantRejected()
 	return unfinished, outputDir
 }
 

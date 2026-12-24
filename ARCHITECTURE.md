@@ -216,10 +216,13 @@ sequenceDiagram
     Mgr->>FS: ExpandPath -> MkdirAll -> os.OpenRoot(output)
     Mgr->>FS: 打开 stateDir/<sha256>.lock 并加非阻塞文件锁
     Mgr->>FS: readCheckpoint(<sha256>.json)
+    opt 专辑或带模板单曲
+        Mgr->>FS: confirm() 同名冲突预检（跳过已存在文件，零配额消耗）
+    end
     Mgr->>Site: PrepareWithByPassServer(ctx, cfg)<br/>(串行 gate 刷新失效/耗尽的 fd_sp)
     alt 直链模式 (Qobuz / TIDAL / Deezer Direct)
         Mgr->>Site: Asset(permit, track, format)
-        Mgr->>FS: confirm() 同名冲突预检
+        Mgr->>FS: ensureTarget() 实际格式/文件名变更时复检冲突
         Mgr->>Mgr: downloadToStage() Range 断点续传 (+ Deezer 流解密)
     else 回退队列模式 (直链失败且可重试)
         Mgr->>Site: Queue() -> 轮询 Status() -> 下载产物
@@ -271,7 +274,7 @@ sequenceDiagram
 - **状态机与副作用严格分离**：遵循 Bubble Tea（Elm）范式，所有网络 I/O、磁盘写入、封面解码和后台下载均封装为异步 `tea.Cmd` / goroutine，UI 状态修改只发生在单线程 `Update()` 中，天然消除数据竞争（全套单测通过 `go test -race` 验证）。
 - **安全优先与原子性落盘**：
   - 使用 Go `os.Root` 将所有写入严格限制在目标下载目录子树内，杜绝路径穿越；
-  - 下载、解密、标签重写全部在同目录 `.part`/临时文件中完成，最后通过 OS 级防覆盖重命名原语（`RENAME_EXCL` / `RENAME_NOREPLACE` / `NtSetInformationFile`）原子发布，并在发布阶段进行 `os.SameFile`/大小/修改时间 TOCTOU 二次校验；
+  - 下载、解密、标签重写全部在同目录 `.part`/临时文件中完成，最后通过 OS 级防覆盖重命名原语（`RENAME_EXCL` / `RENAME_NOREPLACE` / `MoveFileEx`）原子发布，并在发布阶段进行 `os.SameFile`/大小/修改时间 TOCTOU 二次校验；
   - 配置文件与状态文件以 `0600` 权限临时文件 `Sync` 后原子替换写入，保护 `fd_sp` 与 bypass token；
   - HTTP 重定向禁止跨主机携带 `X-DL-Token`/`Authorization`，Bypass 探针禁止跟随重定向防止泄露 `x-auth-token`。
 - **渐进增强的终端适配**：
