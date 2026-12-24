@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"flacdownloader/internal/config"
+	"flacdownloader/internal/download"
 	"flacdownloader/internal/i18n"
 	"flacdownloader/internal/site"
 )
@@ -313,8 +314,10 @@ func TestUniformListStyleAcrossPages(t *testing.T) {
 	m.closeFormatModal()
 
 	m.queue = downloadQueue{
-		open:  true,
-		items: []queueItem{{title: "Hi", tracks: []queueTrack{{state: completed}}}},
+		open: true,
+		sched: download.Scheduler{
+			Jobs: []queueItem{{Title: "Hi", Tracks: []queueTrack{{State: completed}}}},
+		},
 	}
 	m.bodyCache = nil
 	checkUnified(t, "queue", m.View().Content, 140, true)

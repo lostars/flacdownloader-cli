@@ -398,7 +398,7 @@ func (m *Model) animateTable() tea.Cmd {
 		row = m.cursor
 		t = m.catalogTable()
 	case queuePage:
-		if m.queue.confirming || m.queue.actionConfirm != queueActionNone || len(m.queue.items) == 0 {
+		if m.queue.confirming || m.queue.actionConfirm != queueActionNone || len(m.queue.sched.Jobs) == 0 {
 			return nil
 		}
 		row = m.queue.cursor

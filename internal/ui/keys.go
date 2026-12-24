@@ -247,7 +247,7 @@ func (m *Model) rawCount(p page) int {
 	case albumTracks:
 		return len(m.album.Tracks)
 	case queuePage:
-		return len(m.queue.items)
+		return len(m.queue.sched.Jobs)
 	default:
 		return 0
 	}
@@ -275,8 +275,8 @@ func (m *Model) computeVisibleIndices(p page, q string) []int {
 			}
 		}
 	case queuePage:
-		for i, j := range m.queue.items {
-			if matchesFilter(q, j.displayName(), j.displayArtist(), j.displaySource(), j.displayQuality(), j.title, j.label()) {
+		for i, j := range m.queue.sched.Jobs {
+			if matchesFilter(q, jobDisplayName(j), jobDisplayArtist(j), jobDisplaySource(j), jobDisplayQuality(j), j.Title, jobLabel(j)) {
 				out = append(out, i)
 			}
 		}

@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"flacdownloader/internal/config"
+	"flacdownloader/internal/download"
 	"flacdownloader/internal/site"
 )
 
@@ -315,11 +316,11 @@ func TestResolveDirectTasksSkipsUnavailableAlbumTracks(t *testing.T) {
 		return nil, nil
 	})}, 0, 1)
 
-	tasks, _, _, skipped, err := resolveDirectTasks(t.Context(), client, "https://open.qobuz.com/album/0825646284535", "flac_cd")
+	target, err := download.ResolveDirectURL(t.Context(), client, "https://open.qobuz.com/album/0825646284535", "flac_cd")
 	if err != nil {
-		t.Fatalf("resolveDirectTasks failed: %v", err)
+		t.Fatalf("ResolveDirectURL failed: %v", err)
 	}
-	if len(tasks) != 1 || tasks[0].Track.Title != "One" || skipped != 1 {
-		t.Fatalf("got tasks=%+v skipped=%d, want 1 task ('One') and skipped=1", tasks, skipped)
+	if len(target.Tasks) != 1 || target.Tasks[0].Track.Title != "One" || target.SkippedUnavailable != 1 {
+		t.Fatalf("got tasks=%+v skipped=%d, want 1 task ('One') and skipped=1", target.Tasks, target.SkippedUnavailable)
 	}
 }

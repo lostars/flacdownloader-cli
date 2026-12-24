@@ -877,11 +877,11 @@ func (m *Model) shortcutBar(active page, width int) string {
 		add("?", "Help", "帮助", false)
 	case queuePage:
 		q := &m.queue
-		if len(q.items) > 0 {
+		if len(q.sched.Jobs) > 0 {
 			real := m.realIndex(queuePage, q.cursor)
-			if real >= 0 && real < len(q.items) {
-				job := &q.items[real]
-				if job.pendingConflict() >= 0 {
+			if real >= 0 && real < len(q.sched.Jobs) {
+				job := &q.sched.Jobs[real]
+				if job.PendingConflict() >= 0 {
 					add("Enter", "Resolve", "处理同名", true)
 				} else {
 					add("r", "Retry", "重试", false)

@@ -2,8 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -52,37 +50,37 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 	}
 	if q.confirming {
 		jobIdx := q.findJobIndex(q.confirmJobKey)
-		if jobIdx < 0 || jobIdx >= len(q.items) {
+		if jobIdx < 0 || jobIdx >= len(q.sched.Jobs) {
 			jobIdx = real
 		}
-		if jobIdx < 0 || jobIdx >= len(q.items) {
+		if jobIdx < 0 || jobIdx >= len(q.sched.Jobs) {
 			q.confirming = false
 			return nil
 		}
-		job := &q.items[jobIdx]
+		job := &q.sched.Jobs[jobIdx]
 		resolve := func(overwrite, applyAll bool) {
 			if applyAll {
 				if overwrite {
-					job.conflictPolicy = conflictOverwriteAll
+					job.ConflictPolicy = conflictOverwriteAll
 				} else {
-					job.conflictPolicy = conflictSkipAll
+					job.ConflictPolicy = conflictSkipAll
 				}
-				for i := range job.tracks {
-					t := &job.tracks[i]
-					if t.reply != nil {
-						t.reply <- overwrite
-						t.reply, t.conflictPath = nil, ""
+				for i := range job.Tracks {
+					t := &job.Tracks[i]
+					if t.Reply != nil {
+						t.Reply <- overwrite
+						t.Reply, t.ConflictPath = nil, ""
 						q.rev++
 					}
 				}
 				q.confirming = false
 				return
 			}
-			if q.confirmTrack >= 0 && q.confirmTrack < len(job.tracks) {
-				track := &job.tracks[q.confirmTrack]
-				if track.reply != nil {
-					track.reply <- overwrite
-					track.reply, track.conflictPath = nil, ""
+			if q.confirmTrack >= 0 && q.confirmTrack < len(job.Tracks) {
+				track := &job.Tracks[q.confirmTrack]
+				if track.Reply != nil {
+					track.Reply <- overwrite
+					track.Reply, track.ConflictPath = nil, ""
 					q.rev++
 				}
 			}
@@ -129,7 +127,7 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 	}
 	switch k {
 	case "/":
-		if len(q.items) > 0 {
+		if len(q.sched.Jobs) > 0 {
 			m.filterActive = true
 			runes := []rune(m.filterQuery)
 			m.filterInput = textInput{value: runes, at: len(runes)}
@@ -162,19 +160,19 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 	case "end":
 		move(count - 1)
 	case "enter":
-		if real >= 0 && real < len(q.items) {
-			if i := q.items[real].pendingConflict(); i >= 0 {
+		if real >= 0 && real < len(q.sched.Jobs) {
+			if i := q.sched.Jobs[real].PendingConflict(); i >= 0 {
 				q.confirming, q.choice = true, 0
-				q.confirmJobKey = q.items[real].jobKey(real)
+				q.confirmJobKey = q.sched.Jobs[real].JobKey(real)
 				q.confirmTrack = i
 			}
 		}
 	case "x":
-		if real >= 0 && real < len(q.items) {
+		if real >= 0 && real < len(q.sched.Jobs) {
 			return m.cancelJob(real)
 		}
 	case "r":
-		if real >= 0 && real < len(q.items) {
+		if real >= 0 && real < len(q.sched.Jobs) {
 			return m.retryJob(real)
 		}
 	case "R":
@@ -187,10 +185,10 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 		q.actionChoice = 0
 		q.actionJobKey = 0
 	case "backspace", "delete":
-		if real >= 0 && real < len(q.items) && !q.items[real].deleting {
+		if real >= 0 && real < len(q.sched.Jobs) && !q.sched.Jobs[real].Deleting {
 			q.actionConfirm = queueActionDeleteJob
 			q.actionChoice = 0
-			q.actionJobKey = q.items[real].jobKey(real)
+			q.actionJobKey = q.sched.Jobs[real].JobKey(real)
 		}
 	}
 	return nil
@@ -200,18 +198,18 @@ func (q *downloadQueue) syncTableCache(width int, indices []int, filter string) 
 	viewWidth := max(1, width)
 	c := &q.tableCache
 	lang := i18n.Current()
-	if c.valid && c.lang == lang && c.width == viewWidth && c.rev == q.rev && c.filter == filter && c.count == len(q.items) {
+	if c.valid && c.lang == lang && c.width == viewWidth && c.rev == q.rev && c.filter == filter && c.count == len(q.sched.Jobs) {
 		return
 	}
 	grid := q.buildTable(viewWidth, indices)
-	*c = queueTableCache{valid: true, lang: lang, width: viewWidth, rev: q.rev, filter: filter, count: len(q.items), grid: grid}
+	*c = queueTableCache{valid: true, lang: lang, width: viewWidth, rev: q.rev, filter: filter, count: len(q.sched.Jobs), grid: grid}
 }
 
 func (q *downloadQueue) table(width int, indices []int, filter string) table {
 	viewWidth := max(1, width)
 	c := &q.tableCache
 	lang := i18n.Current()
-	if c.valid && c.lang == lang && c.width == viewWidth && c.rev == q.rev && c.filter == filter && c.count == len(q.items) {
+	if c.valid && c.lang == lang && c.width == viewWidth && c.rev == q.rev && c.filter == filter && c.count == len(q.sched.Jobs) {
 		return c.grid
 	}
 	return q.buildTable(viewWidth, indices)
@@ -228,7 +226,7 @@ func (q *downloadQueue) buildTable(viewWidth int, indices []int) table {
 		{label: i18n.T("Status", "状态")},
 		{label: i18n.T("Tracks", "曲目"), right: true},
 	}
-	count := len(q.items)
+	count := len(q.sched.Jobs)
 	if indices != nil {
 		count = len(indices)
 	}
@@ -239,16 +237,16 @@ func (q *downloadQueue) buildTable(viewWidth int, indices []int) table {
 		if indices != nil {
 			idx = indices[pos]
 		}
-		job := q.items[idx]
+		job := q.sched.Jobs[idx]
 		rows = append(rows, []string{
-			job.displayName(),
-			job.displayArtist(),
-			job.displaySource(),
-			job.displayQuality(),
-			job.label(),
-			fmt.Sprintf("%d/%d", job.finished(), len(job.tracks)),
+			jobDisplayName(job),
+			jobDisplayArtist(job),
+			jobDisplaySource(job),
+			jobDisplayQuality(job),
+			jobLabel(job),
+			fmt.Sprintf("%d/%d", job.Finished(), len(job.Tracks)),
 		})
-		tones = append(tones, []cellTone{toneDefault, toneDefault, toneMuted, toneDefault, job.tone(), toneMuted})
+		tones = append(tones, []cellTone{toneDefault, toneDefault, toneMuted, toneDefault, jobTone(job), toneMuted})
 	}
 	return newTable(viewWidth, columns, rows, tones)
 }
@@ -270,7 +268,7 @@ func (m *Model) queueHeading(width int) string {
 }
 
 func (q *downloadQueue) body(width, height int, split bool, indices []int, filter string, scroll tableScroll, th theme) []string {
-	if len(q.items) == 0 {
+	if len(q.sched.Jobs) == 0 {
 		return []string{th.mutedText(i18n.T("No download jobs", "暂无下载任务"))}
 	}
 	grid := q.table(width, indices, filter)
@@ -282,7 +280,7 @@ func (q *downloadQueue) body(width, height int, split bool, indices []int, filte
 	if indices != nil {
 		real = indices[visCursor]
 	}
-	job := &q.items[real]
+	job := &q.sched.Jobs[real]
 
 	if split {
 		space := max(1, height-1)
@@ -296,7 +294,7 @@ func (q *downloadQueue) body(width, height int, split bool, indices []int, filte
 	if detailBudget == 0 && height >= 6 {
 		detailBudget = 2
 	}
-	details := job.details(width, detailBudget, th)
+	details := jobDetails(*job, width, detailBudget, th)
 	if len(details) != 0 {
 		details = append([]string{""}, details...)
 	}
@@ -306,11 +304,11 @@ func (q *downloadQueue) body(width, height int, split bool, indices []int, filte
 }
 
 func (q *downloadQueue) syncScroll(width, height int, split bool, indices []int, filter string, th theme) {
-	if len(q.items) == 0 {
+	if len(q.sched.Jobs) == 0 {
 		q.scrollOff = 0
 		return
 	}
-	rowCount := len(q.items)
+	rowCount := len(q.sched.Jobs)
 	if indices != nil {
 		rowCount = len(indices)
 	}
@@ -333,7 +331,7 @@ func (q *downloadQueue) syncScroll(width, height int, split bool, indices []int,
 	if detailBudget == 0 && height >= 6 {
 		detailBudget = 2
 	}
-	details := q.items[real].details(width, detailBudget, th)
+	details := jobDetails(q.sched.Jobs[real], width, detailBudget, th)
 	detailLines := len(details)
 	if detailLines != 0 {
 		detailLines++
@@ -342,55 +340,20 @@ func (q *downloadQueue) syncScroll(width, height int, split bool, indices []int,
 	q.scrollOff = scrollWindow(visCursor, rowCount, space, q.scrollOff)
 }
 
-func (j queueItem) pathForDisplay(path string) string {
-	if j.output == "" || !filepath.IsAbs(path) {
-		return path
-	}
-	root, err := filepath.Abs(j.output)
-	if err != nil {
-		return path
-	}
-	relative, err := filepath.Rel(root, path)
-	if err != nil || !filepath.IsLocal(relative) {
-		// The downloader uses the resolved directory for file operations and checkpoints.
-		root, err = filepath.EvalSymlinks(root)
-		if err != nil {
-			return path
-		}
-		relative, err = filepath.Rel(root, path)
-		if err != nil || !filepath.IsLocal(relative) {
-			return path
-		}
-	}
-	if os.IsPathSeparator(j.output[len(j.output)-1]) {
-		return j.output + relative
-	}
-	return j.output + string(filepath.Separator) + relative
-}
-
-func (j queueItem) pendingConflict() int {
-	for i, track := range j.tracks {
-		if track.reply != nil {
-			return i
-		}
-	}
-	return -1
-}
-
-func (j queueItem) label() string {
-	if j.pendingConflict() >= 0 {
+func jobLabel(j queueItem) string {
+	if j.PendingConflict() >= 0 {
 		return "! " + i18n.T("Conflict", "待确认")
 	}
-	switch j.state() {
+	switch j.State() {
 	case queued:
 		return "· " + i18n.T("Queued", "等待中")
 	case downloading:
 		var active int
 		var phase string
-		for _, track := range j.tracks {
-			if track.state == downloading {
+		for _, track := range j.Tracks {
+			if track.State == downloading {
 				active++
-				phase = track.progress.Phase
+				phase = track.Progress.Phase
 			}
 		}
 		if active > 1 {
@@ -421,11 +384,11 @@ func (j queueItem) label() string {
 	}
 }
 
-func (j queueItem) tone() cellTone {
-	if j.pendingConflict() >= 0 {
+func jobTone(j queueItem) cellTone {
+	if j.PendingConflict() >= 0 {
 		return toneWarn
 	}
-	switch j.state() {
+	switch j.State() {
 	case completed:
 		return toneOK
 	case downloading:
@@ -439,22 +402,22 @@ func (j queueItem) tone() cellTone {
 	}
 }
 
-func (j queueItem) previewLines(width, height int, th theme) []string {
+func jobPreviewLines(j queueItem, width, height int, th theme) []string {
 	var formatLabel string
-	if len(j.tracks) > 0 {
-		formatLabel = j.tracks[0].task.Format.Label
+	if len(j.Tracks) > 0 {
+		formatLabel = j.Tracks[0].Task.Format.Label
 	}
 	var skipped int
-	for _, track := range j.tracks {
-		if track.skipped {
+	for _, track := range j.Tracks {
+		if track.Skipped {
 			skipped++
 		}
 	}
-	done := j.finished()
+	done := j.Finished()
 	fields := []previewField{
-		{label: i18n.T("Status", "状态"), value: j.label(), tone: j.tone()},
+		{label: i18n.T("Status", "状态"), value: jobLabel(j), tone: jobTone(j)},
 		{label: i18n.T("Quality", "音质"), value: formatLabel},
-		{label: i18n.T("Tracks", "曲目"), value: fmt.Sprintf("%d/%d", done, len(j.tracks))},
+		{label: i18n.T("Tracks", "曲目"), value: fmt.Sprintf("%d/%d", done, len(j.Tracks))},
 	}
 	if done > 0 {
 		fields = append(fields, previewField{
@@ -463,55 +426,55 @@ func (j queueItem) previewLines(width, height int, th theme) []string {
 		})
 	}
 	var extra []string
-	if ci := j.pendingConflict(); ci >= 0 {
+	if ci := j.PendingConflict(); ci >= 0 {
 		extra = append(extra, th.warnText(i18n.T("File already exists", "文件已存在")))
-		if p := j.tracks[ci].conflictPath; p != "" {
+		if p := j.Tracks[ci].ConflictPath; p != "" {
 			extra = append(extra, strings.Split(ansi.Hardwrap(safe(p), width, true), "\n")...)
 		}
 	}
-	state := j.state()
-	for _, track := range j.tracks {
-		if track.state == state && track.issue != "" && state != canceled {
-			for _, part := range strings.Split(ansi.Hardwrap(safe(track.issue), width, true), "\n") {
+	state := j.State()
+	for _, track := range j.Tracks {
+		if track.State == state && track.Issue != "" && state != canceled {
+			for _, part := range strings.Split(ansi.Hardwrap(safe(track.Issue), width, true), "\n") {
 				extra = append(extra, th.warnText(part))
 			}
 			break
 		}
 	}
-	for _, track := range j.tracks {
-		if track.state == downloading {
-			progress := track.progress
+	for _, track := range j.Tracks {
+		if track.State == downloading {
+			progress := track.Progress
 			if progress.Total > 0 {
 				barW := min(12, max(6, width/3))
 				extra = append(extra, th.progressBar(progress.Bytes, progress.Total, barW)+" "+progressLine(progress.Bytes, progress.Total))
-				extra = append(extra, th.mutedText(safe(track.task.Track.Title)))
+				extra = append(extra, th.mutedText(safe(track.Task.Track.Title)))
 			} else {
 				label := safe(progress.Phase)
 				if progress.Bytes > 0 {
 					label = progressLine(progress.Bytes, progress.Total)
 				}
-				extra = append(extra, label+" · "+safe(track.task.Track.Title))
+				extra = append(extra, label+" · "+safe(track.Task.Track.Title))
 			}
 		}
 	}
-	if done > 0 && j.last.Path != "" {
+	if done > 0 && j.Last.Path != "" {
 		extra = append(extra, th.mutedText(i18n.T("Saved Path", "保存路径")))
-		extra = append(extra, strings.Split(ansi.Hardwrap(safe(j.last.Path), width, true), "\n")...)
+		extra = append(extra, strings.Split(ansi.Hardwrap(safe(j.Last.Path), width, true), "\n")...)
 	}
-	if done > 0 && j.last.Warning != "" {
-		for _, part := range strings.Split(ansi.Hardwrap(safe(j.last.Warning), width, true), "\n") {
+	if done > 0 && j.Last.Warning != "" {
+		for _, part := range strings.Split(ansi.Hardwrap(safe(j.Last.Warning), width, true), "\n") {
 			extra = append(extra, th.warnText(part))
 		}
 	}
 	var subParts []string
-	if artist := j.displayArtist(); artist != "" && artist != "—" {
+	if artist := jobDisplayArtist(j); artist != "" && artist != "—" {
 		subParts = append(subParts, artist)
 	}
-	if src := j.displaySource(); src != "" && src != "—" {
+	if src := jobDisplaySource(j); src != "" && src != "—" {
 		subParts = append(subParts, src)
 	}
 	card := previewCard{
-		title:    j.displayName(),
+		title:    jobDisplayName(j),
 		subtitle: strings.Join(subParts, " · "),
 		subTone:  toneMuted,
 		fields:   fields,
@@ -520,77 +483,77 @@ func (j queueItem) previewLines(width, height int, th theme) []string {
 	return renderPreviewCard(card, width, height, th)
 }
 
-func (j queueItem) details(width, height int, th theme) []string {
+func jobDetails(j queueItem, width, height int, th theme) []string {
 	if height == 0 {
 		return nil
 	}
-	formatLabel := j.displayQuality()
-	heading := safe(j.displayName())
-	if artist := j.displayArtist(); artist != "" && artist != "—" {
+	formatLabel := jobDisplayQuality(j)
+	heading := safe(jobDisplayName(j))
+	if artist := jobDisplayArtist(j); artist != "" && artist != "—" {
 		heading += " · " + safe(artist)
 	}
 	if formatLabel != "" && formatLabel != "—" {
 		heading += " · " + safe(formatLabel)
 	}
 	lines := []string{th.heading(heading)}
-	if ci := j.pendingConflict(); ci >= 0 {
+	if ci := j.PendingConflict(); ci >= 0 {
 		if height > 1 {
 			lines = append(lines, th.warnText(i18n.T("File conflict requires confirmation", "有同名文件待确认")))
 		}
-		if p := j.tracks[ci].conflictPath; p != "" && len(lines) < height {
+		if p := j.Tracks[ci].ConflictPath; p != "" && len(lines) < height {
 			lines = append(lines, strings.Split(ansi.Hardwrap(safe(p), width, true), "\n")...)
 		}
 		return lines[:min(height, len(lines))]
 	}
-	state := j.state()
-	for _, track := range j.tracks {
-		if track.state == state && track.issue != "" && state != canceled {
-			lines = append(lines, th.warnText(safe(track.issue)))
+	state := j.State()
+	for _, track := range j.Tracks {
+		if track.State == state && track.Issue != "" && state != canceled {
+			lines = append(lines, th.warnText(safe(track.Issue)))
 			break
 		}
 	}
-	for _, track := range j.tracks {
-		if track.state == downloading && len(lines) < height {
-			progress := track.progress
+	for _, track := range j.Tracks {
+		if track.State == downloading && len(lines) < height {
+			progress := track.Progress
 			if progress.Total > 0 {
 				bar := th.progressBar(progress.Bytes, progress.Total, 12)
-				lines = append(lines, bar+" "+progressLine(progress.Bytes, progress.Total)+" · "+safe(track.task.Track.Title))
+				lines = append(lines, bar+" "+progressLine(progress.Bytes, progress.Total)+" · "+safe(track.Task.Track.Title))
 			} else {
 				label := safe(progress.Phase)
 				if progress.Bytes > 0 {
 					label = progressLine(progress.Bytes, progress.Total)
 				}
-				lines = append(lines, label+" · "+safe(track.task.Track.Title))
+				lines = append(lines, label+" · "+safe(track.Task.Track.Title))
 			}
 		}
 	}
-	if done := j.finished(); done > 0 && len(lines) < height {
+	if done := j.Finished(); done > 0 && len(lines) < height {
 		var skipped int
-		for _, track := range j.tracks {
-			if track.skipped {
+		for _, track := range j.Tracks {
+			if track.Skipped {
 				skipped++
 			}
 		}
 		lines = append(lines, th.mutedText(i18n.Tf("Saved %d · Skipped %d", "已保存 %d 首 · 跳过 %d 首", done-skipped, skipped)))
-		if j.last.Path != "" {
-			lines = append(lines, strings.Split(ansi.Hardwrap(safe(j.last.Path), width, true), "\n")...)
+		if j.Last.Path != "" {
+			lines = append(lines, strings.Split(ansi.Hardwrap(safe(j.Last.Path), width, true), "\n")...)
 		}
-		if j.last.Warning != "" {
-			lines = append(lines, th.warnText(safe(j.last.Warning)))
+		if j.Last.Warning != "" {
+			lines = append(lines, th.warnText(safe(j.Last.Warning)))
 		}
 	}
 	return lines[:min(height, len(lines))]
 }
 
 func (q *downloadQueue) summaryOnStatus(width int, now time.Time, th theme) string {
-	if len(q.items) == 0 {
+	if len(q.sched.Jobs) == 0 {
 		idle := i18n.T("Queue 0", "队列 0")
 		return th.statusText(toneMuted, ansi.Truncate(idle, width, "…"))
 	}
 	var done, failed int
 	var waiting string
-	for _, job := range q.items {
-		state := job.state()
+	for _, job := range q.sched.Jobs {
+		state := job.State()
 		switch {
 		case state == completed:
 			done++
@@ -598,7 +561,7 @@ func (q *downloadQueue) summaryOnStatus(width int, now time.Time, th theme) stri
 			failed++
 		case state == needsGrant:
 			waiting = i18n.T("Credential needed", "凭证待更新")
-		case job.pendingConflict() >= 0:
+		case job.PendingConflict() >= 0:
 			waiting = i18n.T("Conflict pending", "同名待确认")
 		}
 	}
@@ -606,7 +569,7 @@ func (q *downloadQueue) summaryOnStatus(width int, now time.Time, th theme) stri
 		left := (retry.Sub(now) + time.Second - 1) / time.Second
 		waiting = i18n.Tf("Cooldown %02d:%02d", "限流 %02d:%02d", left/60, left%60)
 	}
-	speed := speedLabel(q.speed)
+	speed := speedLabel(q.sched.Speed.Speed)
 	sep := th.statusText(toneMuted, " · ")
 	failTone := toneMuted
 	if failed > 0 {
@@ -626,7 +589,7 @@ func (q *downloadQueue) summaryOnStatus(width int, now time.Time, th theme) stri
 		return out, ansi.StringWidth(out)
 	}
 	if out, w := build(
-		i18n.Tf("Jobs %d", "总任务 %d", len(q.items)),
+		i18n.Tf("Jobs %d", "总任务 %d", len(q.sched.Jobs)),
 		i18n.Tf("Done %d", "已完成 %d", done),
 		i18n.Tf("Failed %d", "已失败 %d", failed),
 		true,
@@ -634,14 +597,14 @@ func (q *downloadQueue) summaryOnStatus(width int, now time.Time, th theme) stri
 		return out
 	}
 	if out, w := build(
-		i18n.Tf("Jobs %d", "总 %d", len(q.items)),
+		i18n.Tf("Jobs %d", "总 %d", len(q.sched.Jobs)),
 		i18n.Tf("Done %d", "完 %d", done),
 		i18n.Tf("Fail %d", "败 %d", failed),
 		true,
 	); w <= width {
 		return out
 	}
-	compact := i18n.Tf("%d/%d/%d %s", "总%d 完%d 败%d %s", len(q.items), done, failed, speed)
+	compact := i18n.Tf("%d/%d/%d %s", "总%d 完%d 败%d %s", len(q.sched.Jobs), done, failed, speed)
 	return th.statusText(toneMuted, ansi.Truncate(compact, width, "…"))
 }
 

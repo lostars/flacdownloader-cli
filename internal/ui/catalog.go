@@ -135,30 +135,7 @@ func (m *Model) albumOptions() []site.Format {
 }
 
 func (m *Model) fetchAlbum(ctx context.Context, source site.Source, id site.ID) (site.Album, []site.Format, error) {
-	if source == site.Tidal {
-		album, err := m.client.TidalAlbum(ctx, id)
-		if err != nil {
-			return site.Album{}, nil, err
-		}
-		var opts []site.Format
-		for _, t := range album.Tracks {
-			if !t.Available() {
-				continue
-			}
-			if t.Lossless == nil || *t.Lossless {
-				if fetched, err := m.client.Formats(ctx, t); err == nil {
-					opts = fetched
-				}
-				break
-			}
-		}
-		return album, opts, nil
-	}
-	album, err := m.client.Album(ctx, id)
-	if err != nil {
-		return site.Album{}, nil, err
-	}
-	return album, album.Formats(), nil
+	return m.client.AlbumWithFormats(ctx, source, id)
 }
 
 func (m *Model) desiredPageSize() int {

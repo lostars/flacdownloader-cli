@@ -1,0 +1,184 @@
+package download
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"flacdownloader/internal/config"
+	"flacdownloader/internal/site"
+)
+
+func testGrantToken(exp time.Time) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(exp.Unix(), 10)+":192.0.2.1:test")) + ".sig"
+}
+
+func TestSchedulerClassifyErrorAndGrantRefresh(t *testing.T) {
+	now := time.Now()
+	// Stale grant credential rejection requeues instead of blocking.
+	stale := ClassifyError(site.ErrCredential, "old-grant", "new-grant", false, now)
+	if stale.State != StateQueued || stale.GrantRejected {
+		t.Fatalf("stale grant ErrCredential = %+v, want StateQueued", stale)
+	}
+	// Current grant credential rejection pauses with StateNeedsGrant.
+	current := ClassifyError(site.ErrCredential, "cur", "cur", false, now)
+	if current.State != StateNeedsGrant || !current.GrantRejected {
+		t.Fatalf("current grant ErrCredential = %+v, want StateNeedsGrant+GrantRejected", current)
+	}
+	// Future 429 preserves host & RetryAt; expired 429 requeues.
+	future := now.Add(30 * time.Second)
+	rl := ClassifyError(&site.HTTPError{Status: http.StatusTooManyRequests, Host: "api.tidal.com", RetryAt: future}, "", "", false, now)
+	if rl.State != StateRateLimited || rl.RetryHost != "api.tidal.com" || !rl.RetryAt.Equal(future) {
+		t.Fatalf("future 429 = %+v", rl)
+	}
+	expired := ClassifyError(&site.HTTPError{Status: http.StatusTooManyRequests, Host: "api.tidal.com", RetryAt: now.Add(-time.Second)}, "", "", false, now)
+	if expired.State != StateQueued {
+		t.Fatalf("expired 429 = %+v, want StateQueued", expired)
+	}
+
+	// Progress event with refreshed grant updates scheduler config and resumes needs_grant tracks.
+	cfg := config.Defaults()
+	cfg.FDSP = testGrantToken(now.Add(-time.Minute))
+	fresh := testGrantToken(now.Add(time.Hour))
+	sched := NewScheduler(nil, t.TempDir(), cfg, nil)
+	sched.GrantRejected = true
+	sched.Jobs = []Job{{
+		ID: 1,
+		Tracks: []TrackState{
+			{State: StateDownloading, Task: Task{Track: site.Track{Source: site.Qobuz, ID: "1"}}},
+			{State: StateNeedsGrant, Issue: "expired", Task: Task{Track: site.Track{Source: site.Qobuz, ID: "2"}}},
+		},
+	}}
+	sched.Runs = map[TrackKey]Run{{Job: 1, Track: 0}: {ID: 1, Grant: cfg.FDSP}}
+	sched.RunID = 1
+
+	remain := 9
+	out := sched.HandleEvent(WorkerEvent{
+		Key:      TrackKey{Job: 1, Track: 0},
+		RunID:    1,
+		Progress: &Event{Phase: PhaseResolve(), Grant: fresh, Remaining: &remain, Received: 1024},
+	}, now)
+	if !out.GrantRefreshed || out.NewGrant != fresh || sched.Cfg.FDSP != fresh || sched.GrantRejected {
+		t.Fatalf("grant refresh failed: out=%+v cfg=%q rejected=%v", out, sched.Cfg.FDSP, sched.GrantRejected)
+	}
+	if sched.Jobs[0].Tracks[1].State != StateQueued {
+		t.Fatalf("needs_grant sibling was not resumed: state=%v", sched.Jobs[0].Tracks[1].State)
+	}
+	if out.Remaining == nil || *out.Remaining != 9 {
+		t.Fatalf("expected remaining=9, got %v", out.Remaining)
+	}
+	sched.Speed.SampledAt = now
+	if got := sched.Speed.Sample(true, now.Add(time.Second)); got != 1024 {
+		t.Fatalf("speed sample = %v, want 1024", got)
+	}
+}
+
+func TestSchedulerRestoreJobsNormalizationAndCooldownIsolation(t *testing.T) {
+	now := time.Now()
+	cfg := config.Defaults()
+	cfg.DownloadConcurrency = 2
+	cfg.FDSP = testGrantToken(now.Add(time.Hour))
+	client := site.New(&http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})}, 0)
+
+	sched := NewScheduler(client, t.TempDir(), cfg, nil)
+	sched.RestoreJobs([]Job{{
+		ID:        1,
+		OutputDir: t.TempDir(),
+		Tracks:    []TrackState{{State: StateNeedsGrant, Issue: "old"}},
+	}}, 1, now)
+	if sched.Jobs[0].Tracks[0].State != StateFailed {
+		t.Fatalf("expected restored needs_grant with valid fd_sp normalized to StateFailed, got %v", sched.Jobs[0].Tracks[0].State)
+	}
+
+	// Non-site 429 cooldown blocks only its source; another source dispatches freely.
+	sched.Jobs = []Job{
+		{ID: 1, OutputDir: t.TempDir(), Tracks: []TrackState{{State: StateRateLimited, RetryAt: now.Add(time.Minute), RetryHost: "api.tidal.com", Task: Task{Track: site.Track{Source: site.Tidal, ID: "t1"}}}}},
+		{ID: 2, OutputDir: t.TempDir(), Tracks: []TrackState{{State: StateQueued, Task: Task{Track: site.Track{Source: site.Tidal, ID: "t2"}, Format: site.Format{ID: "LOSSLESS", Label: "FLAC"}}}}},
+		{ID: 3, OutputDir: t.TempDir(), Tracks: []TrackState{{State: StateQueued, Task: Task{Track: site.Track{Source: site.Qobuz, ID: "q1"}, Format: site.Format{ID: "6", Label: "FLAC"}}}}},
+	}
+	started, wakeAt, _ := sched.Dispatch(t.Context(), DispatchOptions{})
+	defer func() {
+		sched.CancelAll()
+		for _, s := range started {
+			for range s.Run.Events {
+			}
+		}
+	}()
+	if len(started) != 1 || started[0].Key.Job != 3 {
+		t.Fatalf("expected only healthy Qobuz job 3 to start, got %+v", started)
+	}
+	if wakeAt.IsZero() {
+		t.Fatal("expected wakeAt set for cooled TIDAL job")
+	}
+}
+
+func TestRunBatchGrantRejectedFailsPromptlyAndCancelDrains(t *testing.T) {
+	t.Run("grant rejected fails remaining tracks without hanging", func(t *testing.T) {
+		cfg := config.Defaults()
+		cfg.DownloadConcurrency = 1
+		cfg.FDSP = testGrantToken(time.Now().Add(time.Minute))
+		client := site.New(&http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+			return jsonResponse(http.StatusForbidden, `{"error":"invalid_sp"}`), nil
+		})}, 0)
+		sched := NewScheduler(client, t.TempDir(), cfg, nil)
+		sched.AddJob(Job{
+			Title:     "Album",
+			OutputDir: filepath.Join(t.TempDir(), "out"),
+			Tracks: []TrackState{
+				{State: StateQueued, Task: Task{Track: site.Track{Source: site.Qobuz, ID: "1", Title: "One"}, Format: site.Format{ID: "6", Label: "FLAC"}}},
+				{State: StateQueued, Task: Task{Track: site.Track{Source: site.Qobuz, ID: "2", Title: "Two"}, Format: site.Format{ID: "6", Label: "FLAC"}}},
+			},
+		}, false)
+
+		err := RunBatch(t.Context(), sched, false, BatchHooks{})
+		if !errors.Is(err, site.ErrCredential) {
+			t.Fatalf("RunBatch err = %v, want ErrCredential", err)
+		}
+		if sched.Jobs[0].Tracks[1].State != StateFailed {
+			t.Fatalf("second queued track should be failed after unrecoverable credential rejection, got %v", sched.Jobs[0].Tracks[1].State)
+		}
+	})
+
+	t.Run("context cancel drains active workers cleanly", func(t *testing.T) {
+		startedCh := make(chan struct{}, 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		cfg := config.Defaults()
+		cfg.FDSP = testGrantToken(time.Now().Add(time.Minute))
+		client := site.New(&http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+			select {
+			case startedCh <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})}, 0)
+		sched := NewScheduler(client, t.TempDir(), cfg, nil)
+		sched.AddJob(Job{
+			Title:     "CancelTest",
+			OutputDir: filepath.Join(t.TempDir(), "out"),
+			Tracks: []TrackState{
+				{State: StateQueued, Task: Task{Track: site.Track{Source: site.Qobuz, ID: "1", Title: "One"}, Format: site.Format{ID: "6", Label: "FLAC"}}},
+			},
+		}, false)
+
+		go func() {
+			<-startedCh
+			cancel()
+		}()
+		err := RunBatch(ctx, sched, false, BatchHooks{})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("RunBatch err = %v, want context.Canceled", err)
+		}
+		if len(sched.Runs) != 0 {
+			t.Fatalf("expected all active runs drained before RunBatch returned, got %d", len(sched.Runs))
+		}
+	})
+}

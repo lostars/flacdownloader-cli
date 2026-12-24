@@ -1,7 +1,9 @@
 package site
 
 import (
+	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -441,4 +443,61 @@ func TestSelectFormat(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAlbumWithFormats(t *testing.T) {
+	okJSON := func(body string) *http.Response {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}
+	}
+	t.Run("TIDAL probes first available lossless track and propagates cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var formatsHits int
+		client := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/api/tidal/keys":
+				return okJSON(`{"token":"tok","countryCode":"US"}`), nil
+			case "/v1/albums/777":
+				return okJSON(`{"id":777,"title":"Album","artist":{"name":"Art"}}`), nil
+			case "/v1/albums/777/tracks":
+				body := `{"items":[` +
+					`{"id":1,"title":"Unavail","trackNumber":1,"volumeNumber":1,"audioQuality":"LOSSLESS","allowStreaming":false,"artist":{"name":"Art"}},` +
+					`{"id":2,"title":"Lossless","trackNumber":2,"volumeNumber":1,"audioQuality":"LOSSLESS","mediaMetadata":{"tags":["HIRES_LOSSLESS"]},"allowStreaming":true,"artist":{"name":"Art"}}` +
+					`],"totalNumberOfItems":2}`
+				return okJSON(body), nil
+			case "/api/tidal/formats":
+				formatsHits++
+				cancel()
+				return nil, context.Canceled
+			default:
+				t.Fatalf("unexpected request %s", r.URL)
+				return nil, nil
+			}
+		})}, 0)
+
+		if _, _, err := client.AlbumWithFormats(ctx, Tidal, "777"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from Formats probe, got %v", err)
+		}
+		if formatsHits != 1 {
+			t.Fatalf("expected 1 formats probe on first available lossless track, got %d", formatsHits)
+		}
+	})
+
+	t.Run("Qobuz returns album and derived formats", func(t *testing.T) {
+		client := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/api/qobuz/album/q1" {
+				body := `{"album":{"id":"q1","title":"QAlb","artist":"QArt","hires":true,"samplingRate":96},"tracks":[{"id":1,"title":"T1","artist":"QArt","trackNumber":1}]}`
+				return okJSON(body), nil
+			}
+			t.Fatalf("unexpected request %s", r.URL)
+			return nil, nil
+		})}, 0)
+		alb, opts, err := client.AlbumWithFormats(t.Context(), Qobuz, "q1")
+		if err != nil {
+			t.Fatalf("AlbumWithFormats Qobuz failed: %v", err)
+		}
+		if alb.Title != "QAlb" || len(opts) != 3 {
+			t.Fatalf("unexpected Qobuz result: alb=%+v opts=%+v", alb, opts)
+		}
+	})
 }

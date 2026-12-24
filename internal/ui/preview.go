@@ -187,13 +187,13 @@ func (m *Model) previewPane(active page, width, height int) []string {
 
 	case queuePage:
 		real := m.realIndex(queuePage, m.queue.cursor)
-		if real < 0 || real >= len(m.queue.items) {
+		if real < 0 || real >= len(m.queue.sched.Jobs) {
 			return renderPreviewCard(previewCard{
 				title:    i18n.T("Download Queue", "下载队列"),
 				subtitle: i18n.T("No download jobs", "暂无下载任务"),
 			}, width, height, th)
 		}
-		return m.queue.items[real].previewLines(width, height, th)
+		return jobPreviewLines(m.queue.sched.Jobs[real], width, height, th)
 	}
 	return nil
 }
@@ -535,10 +535,10 @@ func (m *Model) conflictModalBox(maxW, maxH int) ([]string, int) {
 		jobIdx = m.realIndex(queuePage, m.queue.cursor)
 	}
 	var conflictPath string
-	if jobIdx >= 0 && jobIdx < len(m.queue.items) {
-		job := &m.queue.items[jobIdx]
-		if m.queue.confirmTrack >= 0 && m.queue.confirmTrack < len(job.tracks) {
-			conflictPath = safe(job.tracks[m.queue.confirmTrack].conflictPath)
+	if jobIdx >= 0 && jobIdx < len(m.queue.sched.Jobs) {
+		job := &m.queue.sched.Jobs[jobIdx]
+		if m.queue.confirmTrack >= 0 && m.queue.confirmTrack < len(job.Tracks) {
+			conflictPath = safe(job.Tracks[m.queue.confirmTrack].ConflictPath)
 		}
 	}
 
@@ -601,10 +601,10 @@ func (m *Model) queueActionModalBox(maxW, maxH int) ([]string, int) {
 	case queueActionDeleteJob:
 		modalTitle = i18n.T("Delete Job (Esc to cancel)", "删除任务（按 Esc 取消）")
 		completedJob := false
-		if idx := m.queue.findJobIndex(m.queue.actionJobKey); idx >= 0 && idx < len(m.queue.items) {
-			job := m.queue.items[idx]
-			subtitle = safe(job.displayName())
-			completedJob = job.state() == completed
+		if idx := m.queue.findJobIndex(m.queue.actionJobKey); idx >= 0 && idx < len(m.queue.sched.Jobs) {
+			job := m.queue.sched.Jobs[idx]
+			subtitle = safe(jobDisplayName(job))
+			completedJob = job.State() == completed
 		}
 		if completedJob {
 			summary = i18n.T("Remove this completed job from the queue list.", "将从任务列表中删除此已完成任务。")

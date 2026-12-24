@@ -65,11 +65,11 @@ func TestCredentialFailurePausesJobInQueueWithoutTakingFocus(t *testing.T) {
 	cfg.FDSP = grant(time.Now().Add(-time.Minute))
 	m := testModel(t, cfg)
 	task := download.Task{Track: site.Track{Source: site.Qobuz, ID: "1", Title: "曲目"}}
-	m.queue.items = []queueItem{{title: "曲目", output: m.cfg.OutputDir, tracks: []queueTrack{{task: task, state: downloading}}}}
-	m.queue.runID = 1
-	m.queue.runs = map[trackKey]downloadRun{{job: 0}: {id: 1, grant: m.cfg.FDSP}}
-	m.handleWorker(workerEvent{id: 1, err: site.ErrCredential})
-	if m.displayPage() != query || m.queue.items[0].state() != needsGrant || !m.grantRejected {
+	m.queue.sched.Jobs = []queueItem{{Title: "曲目", OutputDir: m.cfg.OutputDir, Tracks: []queueTrack{{Task: task, State: downloading}}}}
+	m.queue.sched.RunID = 1
+	m.queue.sched.Runs = map[trackKey]downloadRun{{Job: 0}: {ID: 1, Grant: m.cfg.FDSP}}
+	m.handleWorker(workerEvent{RunID: 1, Err: site.ErrCredential})
+	if m.displayPage() != query || m.queue.sched.Jobs[0].State() != needsGrant || !m.queue.sched.GrantRejected {
 		t.Fatal("credential failure should pause the job in the queue and keep focus")
 	}
 }
@@ -257,11 +257,11 @@ func TestNarrowViewAndConflictDefault(t *testing.T) {
 			t.Fatalf("line too wide: %q", line)
 		}
 	}
-	m.queue.items = []queueItem{{tracks: []queueTrack{{state: downloading}}}}
-	m.queue.runID = 1
-	m.queue.runs = map[trackKey]downloadRun{{job: 0}: {id: 1, events: make(chan workerEvent, 1)}}
+	m.queue.sched.Jobs = []queueItem{{Tracks: []queueTrack{{State: downloading}}}}
+	m.queue.sched.RunID = 1
+	m.queue.sched.Runs = map[trackKey]downloadRun{{Job: 0}: {ID: 1, Events: make(chan workerEvent, 1)}}
 	answer := make(chan bool, 1)
-	m.Update(workerEvent{id: 1, path: "/path/曲.flac", reply: answer})
+	m.Update(workerEvent{RunID: 1, Path: "/path/曲.flac", Reply: answer})
 	if m.displayPage() != query {
 		t.Fatal("a file conflict took focus away from the foreground")
 	}
@@ -647,9 +647,9 @@ func TestGlobalSearchShortcutReturnsCleanly(t *testing.T) {
 
 	// Inside queue conflict confirmation, s still skips the file instead of opening global search.
 	reply := make(chan bool, 1)
-	m.queue.items = []queueItem{{
-		title:  "Song",
-		tracks: []queueTrack{{state: downloading, conflictPath: "/tmp/song.flac", reply: reply}},
+	m.queue.sched.Jobs = []queueItem{{
+		Title:  "Song",
+		Tracks: []queueTrack{{State: downloading, ConflictPath: "/tmp/song.flac", Reply: reply}},
 	}}
 	m.queue.confirming = true
 	m.queue.confirmTrack = 0
@@ -818,11 +818,13 @@ func TestQualityModalOverlayAndQuickSelect(t *testing.T) {
 	m := testModel(t, cfg)
 	// Keep download slot occupied so quick-select enqueues cleanly without spawning a background transfer.
 	m.queue = downloadQueue{
-		runs: map[trackKey]downloadRun{
-			{job: 0, track: 0}: {id: 1, cancel: func() {}},
+		sched: download.Scheduler{
+			Runs: map[trackKey]downloadRun{
+				{Job: 0, Track: 0}: {ID: 1, Cancel: func() {}},
+			},
+			RunID: 1,
+			Jobs:  []queueItem{{Title: "busy", Tracks: []queueTrack{{State: downloading}}}},
 		},
-		runID: 1,
-		items: []queueItem{{title: "busy", tracks: []queueTrack{{state: downloading}}}},
 	}
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 28})
 	m.page = tracks
@@ -883,15 +885,15 @@ func TestQualityModalOverlayAndQuickSelect(t *testing.T) {
 	m.Update(key('h'))
 	m.Update(key(tea.KeyLeft))
 	m.Update(key(tea.KeyRight))
-	if !m.formatOpen || m.cursor != 1 || m.formatCursor != 1 || len(m.queue.items) != 1 {
+	if !m.formatOpen || m.cursor != 1 || m.formatCursor != 1 || len(m.queue.sched.Jobs) != 1 {
 		t.Fatalf("modal navigation or ignored keys misbehaved: open=%v cursor=%d fcur=%d jobs=%d",
-			m.formatOpen, m.cursor, m.formatCursor, len(m.queue.items))
+			m.formatOpen, m.cursor, m.formatCursor, len(m.queue.sched.Jobs))
 	}
 
 	// Numeric quick-select 3 enqueues MP3 320 at top (newest first) and closes modal.
 	m.Update(key('3'))
-	if m.formatOpen || m.page != tracks || m.cursor != 1 || len(m.queue.items) != 2 || m.queue.items[0].tracks[0].task.Format.ID != "5" {
-		t.Fatalf("quick-select 3 failed: open=%v page=%d cursor=%d jobs=%+v", m.formatOpen, m.page, m.cursor, m.queue.items)
+	if m.formatOpen || m.page != tracks || m.cursor != 1 || len(m.queue.sched.Jobs) != 2 || m.queue.sched.Jobs[0].Tracks[0].Task.Format.ID != "5" {
+		t.Fatalf("quick-select 3 failed: open=%v page=%d cursor=%d jobs=%+v", m.formatOpen, m.page, m.cursor, m.queue.sched.Jobs)
 	}
 
 	// Narrow screen renders modal cleanly without overflowing terminal width.
@@ -1012,7 +1014,7 @@ func TestNarrowDetailPageShortcut(t *testing.T) {
 	// Does not trigger on queuePage.
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.queue.open = true
-	m.queue.items = []queueItem{{title: "Job 1", tracks: []queueTrack{{state: completed}}}}
+	m.queue.sched.Jobs = []queueItem{{Title: "Job 1", Tracks: []queueTrack{{State: completed}}}}
 	m.Update(key('i'))
 	if m.displayPage() != queuePage || m.page == detailPage {
 		t.Fatalf("i should not open detailPage on queue: display=%d page=%d", m.displayPage(), m.page)
@@ -1114,8 +1116,8 @@ func TestPreferPolicyHeaderAndQuickDownload(t *testing.T) {
 	cfg.DownloadConcurrency = 1
 	m := testModel(t, cfg)
 	// Occupy download slot so enqueue does not spawn background file workers into TempDir.
-	m.queue.runs = map[trackKey]downloadRun{
-		{job: 99, track: 0}: {id: 1, events: make(chan workerEvent)},
+	m.queue.sched.Runs = map[trackKey]downloadRun{
+		{Job: 99, Track: 0}: {ID: 1, Events: make(chan workerEvent)},
 	}
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 28})
 
@@ -1134,13 +1136,13 @@ func TestPreferPolicyHeaderAndQuickDownload(t *testing.T) {
 	if m.formatOpen {
 		t.Fatal("d with prefer_policy should not open quality modal")
 	}
-	if len(m.queue.items) != 1 || m.queue.items[0].tracks[0].task.Format.ID != "mp3_320" {
-		t.Fatalf("expected mp3_320 queued directly, got %+v", m.queue.items)
+	if len(m.queue.sched.Jobs) != 1 || m.queue.sched.Jobs[0].Tracks[0].Task.Format.ID != "mp3_320" {
+		t.Fatalf("expected mp3_320 queued directly, got %+v", m.queue.sched.Jobs)
 	}
 	// Shift+Enter also works (newest job prepended at index 0).
 	m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter, Mod: tea.ModShift}))
-	if m.formatOpen || len(m.queue.items) != 2 || m.queue.items[0].tracks[0].task.Format.ID != "mp3_320" {
-		t.Fatalf("expected Shift+Enter to enqueue directly, formatOpen=%v len=%d", m.formatOpen, len(m.queue.items))
+	if m.formatOpen || len(m.queue.sched.Jobs) != 2 || m.queue.sched.Jobs[0].Tracks[0].Task.Format.ID != "mp3_320" {
+		t.Fatalf("expected Shift+Enter to enqueue directly, formatOpen=%v len=%d", m.formatOpen, len(m.queue.sched.Jobs))
 	}
 	// Regular Enter still opens quality modal.
 	m.Update(key(tea.KeyEnter))
@@ -1155,19 +1157,19 @@ func TestConflictApplyAllScopedToCurrentJob(t *testing.T) {
 	reply0 := make(chan bool, 1)
 	reply1 := make(chan bool, 1)
 	replyOtherJob := make(chan bool, 1)
-	m.queue.items = []queueItem{
+	m.queue.sched.Jobs = []queueItem{
 		{
-			title: "Album A",
-			tracks: []queueTrack{
-				{state: downloading, conflictPath: "01.flac", reply: reply0},
-				{state: downloading, conflictPath: "02.flac", reply: reply1},
-				{state: downloading},
+			Title: "Album A",
+			Tracks: []queueTrack{
+				{State: downloading, ConflictPath: "01.flac", Reply: reply0},
+				{State: downloading, ConflictPath: "02.flac", Reply: reply1},
+				{State: downloading},
 			},
 		},
 		{
-			title: "Album B",
-			tracks: []queueTrack{
-				{state: downloading, conflictPath: "01.flac", reply: replyOtherJob},
+			Title: "Album B",
+			Tracks: []queueTrack{
+				{State: downloading, ConflictPath: "01.flac", Reply: replyOtherJob},
 			},
 		},
 	}
@@ -1178,8 +1180,8 @@ func TestConflictApplyAllScopedToCurrentJob(t *testing.T) {
 	}
 	// Press S (Skip All for current job).
 	m.Update(key('S'))
-	if m.queue.confirming || m.queue.items[0].conflictPolicy != conflictSkipAll {
-		t.Fatalf("expected conflictSkipAll on job 0, confirming=%v policy=%d", m.queue.confirming, m.queue.items[0].conflictPolicy)
+	if m.queue.confirming || m.queue.sched.Jobs[0].ConflictPolicy != conflictSkipAll {
+		t.Fatalf("expected conflictSkipAll on job 0, confirming=%v policy=%d", m.queue.confirming, m.queue.sched.Jobs[0].ConflictPolicy)
 	}
 	if v0, v1 := <-reply0, <-reply1; v0 || v1 {
 		t.Fatalf("expected both pending conflicts in job 0 to receive false (skip), got (%v, %v)", v0, v1)
@@ -1187,13 +1189,13 @@ func TestConflictApplyAllScopedToCurrentJob(t *testing.T) {
 	// A subsequent conflict arriving for track 2 of job 0 is auto-skipped immediately.
 	futureReply := make(chan bool, 1)
 	events := make(chan workerEvent, 1)
-	m.queue.runs = map[trackKey]downloadRun{{job: 0, track: 2}: {id: 1, events: events}}
-	m.handleWorker(workerEvent{key: trackKey{job: 0, track: 2}, id: 1, path: "03.flac", reply: futureReply})
+	m.queue.sched.Runs = map[trackKey]downloadRun{{Job: 0, Track: 2}: {ID: 1, Events: events}}
+	m.handleWorker(workerEvent{Key: trackKey{Job: 0, Track: 2}, RunID: 1, Path: "03.flac", Reply: futureReply})
 	if v := <-futureReply; v {
 		t.Fatal("expected subsequent conflict in job 0 to be auto-skipped")
 	}
 	// Job 1 is NOT affected by job 0's apply-all choice.
-	if m.queue.items[1].conflictPolicy != conflictAsk || m.queue.items[1].tracks[0].reply == nil {
+	if m.queue.sched.Jobs[1].ConflictPolicy != conflictAsk || m.queue.sched.Jobs[1].Tracks[0].Reply == nil {
 		t.Fatal("job 1 should still ask independently")
 	}
 }
@@ -1202,21 +1204,21 @@ func TestQueueRetryAllShortcut(t *testing.T) {
 	cfg := config.Defaults()
 	cfg.DownloadConcurrency = 1
 	m := testModel(t, cfg)
-	m.queue.runs = map[trackKey]downloadRun{
-		{job: 99, track: 0}: {id: 1, events: make(chan workerEvent)},
+	m.queue.sched.Runs = map[trackKey]downloadRun{
+		{Job: 99, Track: 0}: {ID: 1, Events: make(chan workerEvent)},
 	}
 	m.queue.open = true
-	m.queue.items = []queueItem{
-		{title: "Done", tracks: []queueTrack{{state: completed}}},
-		{title: "Failed", tracks: []queueTrack{{state: downloadFailed, issue: "boom"}}},
-		{title: "Canceled", tracks: []queueTrack{{state: canceled}}},
+	m.queue.sched.Jobs = []queueItem{
+		{Title: "Done", Tracks: []queueTrack{{State: completed}}},
+		{Title: "Failed", Tracks: []queueTrack{{State: downloadFailed, Issue: "boom"}}},
+		{Title: "Canceled", Tracks: []queueTrack{{State: canceled}}},
 	}
 	m.Update(key('R'))
-	if m.queue.items[0].tracks[0].state != completed {
-		t.Fatalf("completed job should stay completed, got %v", m.queue.items[0].tracks[0].state)
+	if m.queue.sched.Jobs[0].Tracks[0].State != completed {
+		t.Fatalf("completed job should stay completed, got %v", m.queue.sched.Jobs[0].Tracks[0].State)
 	}
 	for _, idx := range []int{1, 2} {
-		st := m.queue.items[idx].tracks[0].state
+		st := m.queue.sched.Jobs[idx].Tracks[0].State
 		if st != queued {
 			t.Fatalf("job %d should be queued for retry, got state=%v", idx, st)
 		}
@@ -1257,8 +1259,8 @@ func TestAlbumSearchQuickDownloadAndNarrowConflictModal(t *testing.T) {
 		cfg.DownloadConcurrency = 1
 		m := testModel(t, cfg)
 		m.client = client
-		m.queue.runs = map[trackKey]downloadRun{
-			{job: 99, track: 0}: {id: 1, events: make(chan workerEvent)},
+		m.queue.sched.Runs = map[trackKey]downloadRun{
+			{Job: 99, Track: 0}: {ID: 1, Events: make(chan workerEvent)},
 		}
 		m.page = albums
 		m.source = site.Qobuz
@@ -1272,8 +1274,8 @@ func TestAlbumSearchQuickDownloadAndNarrowConflictModal(t *testing.T) {
 		if m.page != albums {
 			t.Fatalf("quick album download should stay on albums list, got page=%d", m.page)
 		}
-		if len(m.queue.items) != 1 || len(m.queue.items[0].tracks) != 1 || m.queue.items[0].tracks[0].task.Format.ID != "7" {
-			t.Fatalf("expected flac_high (format 7) album queued, got %+v", m.queue.items)
+		if len(m.queue.sched.Jobs) != 1 || len(m.queue.sched.Jobs[0].Tracks) != 1 || m.queue.sched.Jobs[0].Tracks[0].Task.Format.ID != "7" {
+			t.Fatalf("expected flac_high (format 7) album queued, got %+v", m.queue.sched.Jobs)
 		}
 	})
 
@@ -1282,9 +1284,9 @@ func TestAlbumSearchQuickDownloadAndNarrowConflictModal(t *testing.T) {
 		m.Update(tea.WindowSizeMsg{Width: 42, Height: 20})
 		m.queue.open = true
 		reply := make(chan bool, 1)
-		m.queue.items = []queueItem{{
-			title:  "Album",
-			tracks: []queueTrack{{state: downloading, conflictPath: "very-long-filename-01.flac", reply: reply}},
+		m.queue.sched.Jobs = []queueItem{{
+			Title:  "Album",
+			Tracks: []queueTrack{{State: downloading, ConflictPath: "very-long-filename-01.flac", Reply: reply}},
 		}}
 		m.Update(key(tea.KeyEnter))
 		if !m.queue.confirming || m.queue.choice != 0 {
@@ -1302,8 +1304,8 @@ func TestAlbumSearchQuickDownloadAndNarrowConflictModal(t *testing.T) {
 			t.Fatalf("expected choice 4 (Esc), got %d", m.queue.choice)
 		}
 		m.Update(key(tea.KeyEnter))
-		if m.queue.confirming || m.queue.items[0].tracks[0].reply == nil {
-			t.Fatalf("selecting Esc option should cancel modal without answering conflict: confirming=%v reply=%v", m.queue.confirming, m.queue.items[0].tracks[0].reply)
+		if m.queue.confirming || m.queue.sched.Jobs[0].Tracks[0].Reply == nil {
+			t.Fatalf("selecting Esc option should cancel modal without answering conflict: confirming=%v reply=%v", m.queue.confirming, m.queue.sched.Jobs[0].Tracks[0].Reply)
 		}
 	})
 }
@@ -1313,8 +1315,8 @@ func TestQueueColumnsReverseOrderMarqueeAndPersistence(t *testing.T) {
 	cfg.DownloadConcurrency = 1
 	m := testModel(t, cfg)
 	// Occupy slot so enqueue does not spawn real network/file workers.
-	m.queue.runs = map[trackKey]downloadRun{
-		{job: 999, track: 0}: {id: 1, events: make(chan workerEvent)},
+	m.queue.sched.Runs = map[trackKey]downloadRun{
+		{Job: 999, Track: 0}: {ID: 1, Events: make(chan workerEvent)},
 	}
 	t1 := download.Task{
 		Track:  site.Track{ID: "1", Source: site.Qobuz, Title: "First Track", Artist: "Artist A"},
@@ -1327,11 +1329,11 @@ func TestQueueColumnsReverseOrderMarqueeAndPersistence(t *testing.T) {
 	m.enqueue([]download.Task{t1}, "First Track")
 	m.enqueue([]download.Task{t2}, "Second Track")
 	// Newest job is at index 0.
-	if len(m.queue.items) != 2 || m.queue.items[0].displayName() != t2.Track.Title || m.queue.items[1].displayName() != t1.Track.Title {
-		t.Fatalf("expected newest job first, got [%q, %q]", m.queue.items[0].displayName(), m.queue.items[1].displayName())
+	if len(m.queue.sched.Jobs) != 2 || jobDisplayName(m.queue.sched.Jobs[0]) != t2.Track.Title || jobDisplayName(m.queue.sched.Jobs[1]) != t1.Track.Title {
+		t.Fatalf("expected newest job first, got [%q, %q]", jobDisplayName(m.queue.sched.Jobs[0]), jobDisplayName(m.queue.sched.Jobs[1]))
 	}
 	// Mark older job completed and persist state synchronously.
-	m.queue.items[1].tracks[0].state = completed
+	m.queue.sched.Jobs[1].Tracks[0].State = completed
 	m.stateSavePending = false
 	if cmd := m.persistState(); cmd != nil {
 		m.Update(cmd())
@@ -1356,14 +1358,14 @@ func TestQueueColumnsReverseOrderMarqueeAndPersistence(t *testing.T) {
 
 	// Reload into a fresh Model: preserves newest-first order, completed stays completed, queued restores as canceled.
 	m2 := New(t.Context(), m.client, cfg, m.paths)
-	if len(m2.queue.items) != 2 {
-		t.Fatalf("expected 2 persisted jobs, got %d", len(m2.queue.items))
+	if len(m2.queue.sched.Jobs) != 2 {
+		t.Fatalf("expected 2 persisted jobs, got %d", len(m2.queue.sched.Jobs))
 	}
-	if m2.queue.items[0].displayName() != t2.Track.Title || m2.queue.items[0].state() != canceled {
-		t.Fatalf("job 0 restored = (%q, %v), want (%q, canceled)", m2.queue.items[0].displayName(), m2.queue.items[0].state(), t2.Track.Title)
+	if jobDisplayName(m2.queue.sched.Jobs[0]) != t2.Track.Title || m2.queue.sched.Jobs[0].State() != canceled {
+		t.Fatalf("job 0 restored = (%q, %v), want (%q, canceled)", jobDisplayName(m2.queue.sched.Jobs[0]), m2.queue.sched.Jobs[0].State(), t2.Track.Title)
 	}
-	if m2.queue.items[1].displayName() != t1.Track.Title || m2.queue.items[1].state() != completed {
-		t.Fatalf("job 1 restored = (%q, %v), want (%q, completed)", m2.queue.items[1].displayName(), m2.queue.items[1].state(), t1.Track.Title)
+	if jobDisplayName(m2.queue.sched.Jobs[1]) != t1.Track.Title || m2.queue.sched.Jobs[1].State() != completed {
+		t.Fatalf("job 1 restored = (%q, %v), want (%q, completed)", jobDisplayName(m2.queue.sched.Jobs[1]), m2.queue.sched.Jobs[1].State(), t1.Track.Title)
 	}
 }
 
@@ -1371,30 +1373,30 @@ func TestQueueClearCompletedAndDeleteWithConfirmModals(t *testing.T) {
 	cfg := config.Defaults()
 	m := testModel(t, cfg)
 	m.queue.open = true
-	m.queue.nextJobID = 3
-	m.queue.items = []queueItem{
+	m.queue.sched.NextJobID = 3
+	m.queue.sched.Jobs = []queueItem{
 		{
-			id: 3, name: "Done Job", artist: "A", source: site.Qobuz, quality: "FLAC CD",
-			output: m.cfg.OutputDir,
-			tracks: []queueTrack{{
-				task:  download.Task{Track: site.Track{ID: "3", Source: site.Qobuz, Title: "Done Job"}, Format: site.Format{ID: "6", Label: "FLAC CD"}},
-				state: completed,
+			ID: 3, Name: "Done Job", Artist: "A", Source: site.Qobuz, Quality: "FLAC CD",
+			OutputDir: m.cfg.OutputDir,
+			Tracks: []queueTrack{{
+				Task:  download.Task{Track: site.Track{ID: "3", Source: site.Qobuz, Title: "Done Job"}, Format: site.Format{ID: "6", Label: "FLAC CD"}},
+				State: completed,
 			}},
 		},
 		{
-			id: 2, name: "Pending Job", artist: "B", source: site.Deezer, quality: "MP3 320",
-			output: m.cfg.OutputDir,
-			tracks: []queueTrack{{
-				task:  download.Task{Track: site.Track{ID: "2", Source: site.Deezer, Title: "Pending Job"}, Format: site.Format{ID: "mp3_320", Label: "MP3 320"}},
-				state: canceled,
+			ID: 2, Name: "Pending Job", Artist: "B", Source: site.Deezer, Quality: "MP3 320",
+			OutputDir: m.cfg.OutputDir,
+			Tracks: []queueTrack{{
+				Task:  download.Task{Track: site.Track{ID: "2", Source: site.Deezer, Title: "Pending Job"}, Format: site.Format{ID: "mp3_320", Label: "MP3 320"}},
+				State: canceled,
 			}},
 		},
 		{
-			id: 1, name: "Another Done", artist: "C", source: site.Tidal, quality: "FLAC CD",
-			output: m.cfg.OutputDir,
-			tracks: []queueTrack{{
-				task:  download.Task{Track: site.Track{ID: "1", Source: site.Tidal, Title: "Another Done"}, Format: site.Format{ID: "LOSSLESS", Label: "FLAC CD"}},
-				state: completed,
+			ID: 1, Name: "Another Done", Artist: "C", Source: site.Tidal, Quality: "FLAC CD",
+			OutputDir: m.cfg.OutputDir,
+			Tracks: []queueTrack{{
+				Task:  download.Task{Track: site.Track{ID: "1", Source: site.Tidal, Title: "Another Done"}, Format: site.Format{ID: "LOSSLESS", Label: "FLAC CD"}},
+				State: completed,
 			}},
 		},
 	}
@@ -1409,15 +1411,15 @@ func TestQueueClearCompletedAndDeleteWithConfirmModals(t *testing.T) {
 		t.Fatalf("expected clear confirm modal box:\n%s", modalView)
 	}
 	m.Update(key(tea.KeyEsc))
-	if m.queue.actionConfirm != queueActionNone || len(m.queue.items) != 3 {
-		t.Fatalf("Esc should cancel clear modal, confirm=%v len=%d", m.queue.actionConfirm, len(m.queue.items))
+	if m.queue.actionConfirm != queueActionNone || len(m.queue.sched.Jobs) != 3 {
+		t.Fatalf("Esc should cancel clear modal, confirm=%v len=%d", m.queue.actionConfirm, len(m.queue.sched.Jobs))
 	}
 
 	// Press c then y -> removes both completed jobs, keeps Pending Job.
 	m.Update(key('c'))
 	m.Update(key('y'))
-	if m.queue.actionConfirm != queueActionNone || len(m.queue.items) != 1 || m.queue.items[0].id != 2 {
-		t.Fatalf("expected only Pending Job remaining, got %+v", m.queue.items)
+	if m.queue.actionConfirm != queueActionNone || len(m.queue.sched.Jobs) != 1 || m.queue.sched.Jobs[0].ID != 2 {
+		t.Fatalf("expected only Pending Job remaining, got %+v", m.queue.sched.Jobs)
 	}
 
 	// Pressing d on queuePage does NOT trigger delete (avoids ambiguity with quick-download d).
@@ -1436,8 +1438,8 @@ func TestQueueClearCompletedAndDeleteWithConfirmModals(t *testing.T) {
 		t.Fatalf("expected unfinished delete modal warning about temp files:\n%s", delView)
 	}
 	m.Update(key('2'))
-	if m.queue.actionConfirm != queueActionNone || len(m.queue.items) != 0 {
-		t.Fatalf("expected job deleted after confirm, confirm=%v len=%d", m.queue.actionConfirm, len(m.queue.items))
+	if m.queue.actionConfirm != queueActionNone || len(m.queue.sched.Jobs) != 0 {
+		t.Fatalf("expected job deleted after confirm, confirm=%v len=%d", m.queue.actionConfirm, len(m.queue.sched.Jobs))
 	}
 }
 
@@ -1504,19 +1506,19 @@ func TestVisualPolishHeaderSpinnerProgressAndIcons(t *testing.T) {
 
 	// 3. Queue status icons & chunky block progress bar (wide split preview + narrow details).
 	m.queue.open = true
-	m.queue.items = []queueItem{
+	m.queue.sched.Jobs = []queueItem{
 		{
-			id: 1, name: "Active Album", artist: "Artist", source: site.Qobuz, quality: "FLAC CD",
-			tracks: []queueTrack{{
-				task:     download.Task{Track: site.Track{ID: "1", Title: "Song A"}, Format: site.Format{ID: "6", Label: "FLAC CD"}},
-				state:    downloading,
-				progress: download.Event{Phase: download.PhaseDownload(), Bytes: 5 << 20, Total: 10 << 20},
+			ID: 1, Name: "Active Album", Artist: "Artist", Source: site.Qobuz, Quality: "FLAC CD",
+			Tracks: []queueTrack{{
+				Task:     download.Task{Track: site.Track{ID: "1", Title: "Song A"}, Format: site.Format{ID: "6", Label: "FLAC CD"}},
+				State:    downloading,
+				Progress: download.Event{Phase: download.PhaseDownload(), Bytes: 5 << 20, Total: 10 << 20},
 			}},
 		},
-		{id: 2, name: "Done Song", tracks: []queueTrack{{state: completed}}},
-		{id: 3, name: "Failed Song", tracks: []queueTrack{{state: downloadFailed}}},
-		{id: 4, name: "Queued Song", tracks: []queueTrack{{state: queued}}},
-		{id: 5, name: "Conflict Song", tracks: []queueTrack{{state: downloading, reply: make(chan bool, 1)}}},
+		{ID: 2, Name: "Done Song", Tracks: []queueTrack{{State: completed}}},
+		{ID: 3, Name: "Failed Song", Tracks: []queueTrack{{State: downloadFailed}}},
+		{ID: 4, Name: "Queued Song", Tracks: []queueTrack{{State: queued}}},
+		{ID: 5, Name: "Conflict Song", Tracks: []queueTrack{{State: downloading, Reply: make(chan bool, 1)}}},
 	}
 	wideQueue := ansi.Strip(m.View().Content)
 	for _, want := range []string{"› 传输中", "✓ 已完成", "✕ 已失败", "· 等待中", "! 待确认", "█", "░", "50%"} {
@@ -1579,14 +1581,14 @@ func TestEmptyFilterShowsNoMatchesAndBlocksAccidentalActions(t *testing.T) {
 	// Pressing Enter or d must NOT open format modal or enqueue hidden item.
 	m.Update(key(tea.KeyEnter))
 	m.Update(key('d'))
-	if m.formatOpen || len(m.queue.items) != 0 {
-		t.Fatalf("actions on empty filter operated on hidden items: formatOpen=%v jobs=%d", m.formatOpen, len(m.queue.items))
+	if m.formatOpen || len(m.queue.sched.Jobs) != 0 {
+		t.Fatalf("actions on empty filter operated on hidden items: formatOpen=%v jobs=%d", m.formatOpen, len(m.queue.sched.Jobs))
 	}
 
 	// Same check on queuePage: Backspace/x must NOT delete or cancel hidden jobs.
 	m.clearFilter()
 	m.queue.open = true
-	m.queue.items = []queueItem{{id: 1, name: "Visible Job", tracks: []queueTrack{{state: completed}}}}
+	m.queue.sched.Jobs = []queueItem{{ID: 1, Name: "Visible Job", Tracks: []queueTrack{{State: completed}}}}
 	m.queue.rev++
 	m.Update(key('/'))
 	m.Update(tea.PasteMsg{Content: "zzzz"})
@@ -1637,21 +1639,21 @@ func TestCodeReviewSecurityAndLifecycleRegressions(t *testing.T) {
 		m := testModel(t, config.Defaults())
 		canceledRun := false
 		reply := make(chan bool, 1)
-		key := trackKey{job: 999, track: 0}
-		m.queue.runs = map[trackKey]downloadRun{key: {id: 7, cancel: func() { canceledRun = true }}}
-		m.handleWorker(workerEvent{key: key, id: 7, reply: reply})
-		if !canceledRun || len(m.queue.runs) != 0 {
-			t.Fatalf("out-of-bounds workerEvent did not cancel/clean run: canceled=%v runs=%d", canceledRun, len(m.queue.runs))
+		key := trackKey{Job: 999, Track: 0}
+		m.queue.sched.Runs = map[trackKey]downloadRun{key: {ID: 7, Cancel: func() { canceledRun = true }}}
+		m.handleWorker(workerEvent{Key: key, RunID: 7, Reply: reply})
+		if !canceledRun || len(m.queue.sched.Runs) != 0 {
+			t.Fatalf("out-of-bounds workerEvent did not cancel/clean run: canceled=%v runs=%d", canceledRun, len(m.queue.sched.Runs))
 		}
 		if ans := <-reply; ans {
 			t.Fatal("out-of-bounds workerEvent reply should be false")
 		}
 
 		// Deleting active job while quitting must sequence cleanup before tea.Quit.
-		m.queue.items = []queueItem{{id: 1, deleting: true, tracks: []queueTrack{{state: canceling}}}}
-		m.queue.runs = map[trackKey]downloadRun{{job: 1, track: 0}: {id: 1}}
+		m.queue.sched.Jobs = []queueItem{{ID: 1, Deleting: true, Tracks: []queueTrack{{State: canceling}}}}
+		m.queue.sched.Runs = map[trackKey]downloadRun{{Job: 1, Track: 0}: {ID: 1}}
 		m.quitting = true
-		quitCmd := m.handleWorker(workerEvent{key: trackKey{job: 1, track: 0}, id: 1, err: context.Canceled})
+		quitCmd := m.handleWorker(workerEvent{Key: trackKey{Job: 1, Track: 0}, RunID: 1, Err: context.Canceled})
 		if quitCmd == nil {
 			t.Fatal("expected sequenced cleanup + quit command")
 		}
@@ -1663,7 +1665,7 @@ func TestCodeReviewSecurityAndLifecycleRegressions(t *testing.T) {
 	t.Run("M13 queuePage reuses bodyCache across idle statusTick", func(t *testing.T) {
 		m := testModel(t, config.Defaults())
 		m.queue.open = true
-		m.queue.items = []queueItem{{id: 1, name: "Cached Job", tracks: []queueTrack{{state: completed}}}}
+		m.queue.sched.Jobs = []queueItem{{ID: 1, Name: "Cached Job", Tracks: []queueTrack{{State: completed}}}}
 		m.Update(tea.WindowSizeMsg{Width: 120, Height: 28})
 		if len(m.bodyCache) == 0 {
 			t.Fatal("expected queuePage bodyCache populated on Update")
@@ -1685,7 +1687,7 @@ func TestUnavailableAlbumTracksHintedAndSkippedInQuickDownload(t *testing.T) {
 	m := testModel(t, cfg)
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 30})
 	// Occupy download slot so enqueue does not spawn real workers.
-	m.queue.runs = map[trackKey]downloadRun{{job: 999, track: 0}: {id: 1, events: make(chan workerEvent)}}
+	m.queue.sched.Runs = map[trackKey]downloadRun{{Job: 999, Track: 0}: {ID: 1, Events: make(chan workerEvent)}}
 
 	alb := site.Album{
 		ID: "0825646284535", Source: site.Qobuz, Title: "x", Artist: "Ed Sheeran",
@@ -1730,8 +1732,8 @@ func TestUnavailableAlbumTracksHintedAndSkippedInQuickDownload(t *testing.T) {
 	// and queue job tracks count reflects the actual 2 downloadable tracks (0/2, not 0/3).
 	m.loading = true
 	m.Update(loaded{enqueueAlbum: true, album: alb, formats: []site.Format{{ID: "6", Label: "FLAC CD"}}})
-	if len(m.queue.items) != 1 || len(m.queue.items[0].tracks) != 2 {
-		t.Fatalf("expected 1 job with 2 actual downloadable tracks, got %+v", m.queue.items)
+	if len(m.queue.sched.Jobs) != 1 || len(m.queue.sched.Jobs[0].Tracks) != 2 {
+		t.Fatalf("expected 1 job with 2 actual downloadable tracks, got %+v", m.queue.sched.Jobs)
 	}
 	m.queue.open = true
 	qView := ansi.Strip(m.View().Content)

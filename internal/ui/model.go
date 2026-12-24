@@ -3,7 +3,6 @@ package ui
 import (
 	"context"
 	"os"
-	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -91,7 +90,6 @@ type Model struct {
 	shortOutputDir        string
 
 	grantExpiry      time.Time
-	grantRejected    bool
 	remain           *int
 	statusNow        time.Time
 	statusPending    bool
@@ -135,21 +133,13 @@ type configSaved struct {
 func New(ctx context.Context, client *site.Client, cfg config.Config, paths config.Paths) *Model {
 	now := time.Now()
 	expiry, _ := config.Expiry(cfg.FDSP)
+	covers := download.NewCoverCache(0, 0)
+	sched := *download.NewScheduler(client, paths.State, cfg, covers)
 	var history []string
-	var jobs []queueItem
-	var maxJobID int
 	if st, err := config.LoadState(paths.StateFile()); err == nil {
 		history = st.SearchHistory
-		jobs, maxJobID = decodeQueueState(st.QueueJobs)
-		if strings.TrimSpace(cfg.CFBypassForScrapingServer) != "" || expiry.After(now) {
-			for i := range jobs {
-				for j := range jobs[i].tracks {
-					if jobs[i].tracks[j].state == needsGrant {
-						jobs[i].tracks[j].state = downloadFailed
-					}
-				}
-			}
-		}
+		jobs, maxJobID := decodeQueueState(st.QueueJobs)
+		sched.RestoreJobs(jobs, maxJobID, now)
 	}
 	return &Model{
 		ctx: ctx, client: client, cfg: cfg, paths: paths,
@@ -157,9 +147,9 @@ func New(ctx context.Context, client *site.Client, cfg config.Config, paths conf
 		width: 80, height: 24, theme: defaultTheme(), statusNow: now, grantExpiry: expiry,
 		shortOutputDir: shortPath(cfg.OutputDir),
 		searchHistory:  history,
-		covers:         download.NewCoverCache(0, 0),
+		covers:         covers,
 		cover:          coverPreview{cache: newPreviewArtCache(64)},
-		queue:          downloadQueue{items: jobs, nextJobID: maxJobID},
+		queue:          downloadQueue{sched: sched},
 	}
 }
 
@@ -496,22 +486,11 @@ func (m *Model) persistConfig() tea.Cmd {
 func (m *Model) applyGrant(value string, expiry time.Time) {
 	m.cfg.FDSP = value
 	m.remain = nil
-	m.grantExpiry, m.grantRejected, m.statusNow = expiry, false, time.Now()
+	m.grantExpiry, m.statusNow = expiry, time.Now()
+	m.queue.sched.SetGrant(value)
 	if m.client != nil {
 		m.client.SetGrant(value)
 	}
-}
-
-func (m *Model) savePreparedGrant(previous, value string) (bool, tea.Cmd) {
-	if value == "" || value == previous || value == m.cfg.FDSP {
-		return false, nil
-	}
-	expiry, err := config.Expiry(value)
-	if err != nil || !expiry.After(time.Now()) {
-		return false, nil
-	}
-	m.applyGrant(value, expiry)
-	return true, m.persistConfig()
 }
 
 func (m *Model) grantStatus() string {
@@ -521,7 +500,7 @@ func (m *Model) grantStatus() string {
 	if !m.grantExpiry.After(m.statusNow) {
 		return i18n.T("fd_sp expired", "fd_sp 已过期")
 	}
-	if m.grantRejected {
+	if m.queue.sched.GrantRejected {
 		return i18n.T("fd_sp needs renewal", "fd_sp 需更新")
 	}
 	left := (m.grantExpiry.Sub(m.statusNow) + time.Second - 1) / time.Second
@@ -550,12 +529,12 @@ func (m *Model) statusClock() tea.Cmd {
 	grantValid := m.debug && m.grantExpiry.After(m.statusNow)
 	toastActive := !m.toastUntil.IsZero() && m.toastUntil.After(m.statusNow)
 	addedActive := !m.addedUntil.IsZero() && m.addedUntil.After(m.statusNow)
-	if m.statusPending || m.quitting || (!grantValid && !toastActive && !addedActive && len(m.queue.runs) == 0 && m.queue.cooldown().IsZero()) {
+	if m.statusPending || m.quitting || (!grantValid && !toastActive && !addedActive && len(m.queue.sched.Runs) == 0 && m.queue.cooldown().IsZero()) {
 		return nil
 	}
 	m.statusPending = true
 	delay := time.Second
-	if len(m.queue.runs) == 0 {
+	if len(m.queue.sched.Runs) == 0 {
 		if grantValid {
 			delay = max(0, min(delay, time.Until(m.grantExpiry)))
 		}

@@ -94,18 +94,18 @@ func TestQueueShowsDefaultLimitAndLiveParallelConnections(t *testing.T) {
 			t.Fatal("parallel audio requests timed out")
 		}
 	}
-	if len(m.queue.items) != 1 || len(m.queue.runs) != 2 {
-		t.Fatalf("expected 1 album job with 2 active tracks, got items=%d runs=%d", len(m.queue.items), len(m.queue.runs))
+	if len(m.queue.sched.Jobs) != 1 || len(m.queue.sched.Runs) != 2 {
+		t.Fatalf("expected 1 album job with 2 active tracks, got items=%d runs=%d", len(m.queue.sched.Jobs), len(m.queue.sched.Runs))
 	}
-	qobuzID := m.queue.items[0].id
-	if m.queue.track(trackKey{job: qobuzID, track: 2}).state != queued {
+	qobuzID := m.queue.sched.Jobs[0].ID
+	if m.queue.track(trackKey{Job: qobuzID, Track: 2}).State != queued {
 		t.Fatal("third track should be awaiting a concurrency slot")
 	}
 	assertCounts("并发 2/2")
 
 	drain := func(key trackKey) {
 		t.Helper()
-		events := m.queue.runs[key].events
+		events := m.queue.sched.Runs[key].Events
 		for {
 			select {
 			case event, ok := <-events:
@@ -113,7 +113,7 @@ func TestQueueShowsDefaultLimitAndLiveParallelConnections(t *testing.T) {
 					t.Fatal("worker closed without reporting cancellation")
 				}
 				m.Update(event)
-				if _, active := m.queue.runs[key]; !active {
+				if _, active := m.queue.sched.Runs[key]; !active {
 					return
 				}
 			case <-ctx.Done():
@@ -122,8 +122,8 @@ func TestQueueShowsDefaultLimitAndLiveParallelConnections(t *testing.T) {
 		}
 	}
 	// Releasing one slot lets the third track start while the second is still streaming.
-	first := trackKey{job: qobuzID, track: 0}
-	m.queue.runs[first].cancel()
+	first := trackKey{Job: qobuzID, Track: 0}
+	m.queue.sched.Runs[first].Cancel()
 	drain(first)
 	select {
 	case <-reached:
@@ -133,10 +133,10 @@ func TestQueueShowsDefaultLimitAndLiveParallelConnections(t *testing.T) {
 	assertCounts("并发 2/2")
 
 	m.cancelJob(0)
-	for _, key := range []trackKey{{job: qobuzID, track: 1}, {job: qobuzID, track: 2}} {
+	for _, key := range []trackKey{{Job: qobuzID, Track: 1}, {Job: qobuzID, Track: 2}} {
 		drain(key)
 	}
-	if m.queue.items[0].state() != canceled {
+	if m.queue.sched.Jobs[0].State() != canceled {
 		t.Fatal("canceling the album left tracks in the queue")
 	}
 	assertCounts("并发 0/2")
@@ -206,9 +206,9 @@ func TestParallelWorkersShareRefreshedGrantWithoutCfgRace(t *testing.T) {
 		}
 	}
 
-	for len(m.queue.runs) > 0 {
-		for _, run := range m.queue.runs {
-			if msg := nextEvent(run.events)(); msg != nil {
+	for len(m.queue.sched.Runs) > 0 {
+		for _, run := range m.queue.sched.Runs {
+			if msg := nextEvent(run.Events)(); msg != nil {
 				_, cmd := m.Update(msg)
 				runCmd(cmd)
 			}
@@ -231,25 +231,27 @@ func TestRateLimitCoolingPausesQueuedDownloads(t *testing.T) {
 	cfg.DownloadConcurrency = 2
 	m := testModel(t, cfg)
 	m.queue = downloadQueue{
-		items: []queueItem{
-			{tracks: []queueTrack{{state: downloading, task: download.Task{Track: site.Track{Source: site.Qobuz, ID: "1"}}}}},
-			{tracks: []queueTrack{{state: queued, task: download.Task{Track: site.Track{Source: site.Tidal, ID: "2"}}}}},
-			{tracks: []queueTrack{{state: queued, task: download.Task{Track: site.Track{Source: site.Qobuz, ID: "3"}}}}},
+		sched: download.Scheduler{
+			Jobs: []queueItem{
+				{Tracks: []queueTrack{{State: downloading, Task: download.Task{Track: site.Track{Source: site.Qobuz, ID: "1"}}}}},
+				{Tracks: []queueTrack{{State: queued, Task: download.Task{Track: site.Track{Source: site.Tidal, ID: "2"}}}}},
+				{Tracks: []queueTrack{{State: queued, Task: download.Task{Track: site.Track{Source: site.Qobuz, ID: "3"}}}}},
+			},
+			Runs:  map[trackKey]downloadRun{{Job: 0}: {ID: 1}},
+			RunID: 1,
 		},
-		runs:  map[trackKey]downloadRun{{job: 0}: {id: 1}},
-		runID: 1,
 	}
 	retry := time.Now().Add(time.Minute)
 	m.handleWorker(workerEvent{
-		key: trackKey{job: 0},
-		id:  1,
-		err: &site.HTTPError{Status: http.StatusTooManyRequests, Endpoint: "/prepare", Host: "flacdownloader.com", RetryAt: retry},
+		Key:   trackKey{Job: 0},
+		RunID: 1,
+		Err:   &site.HTTPError{Status: http.StatusTooManyRequests, Endpoint: "/prepare", Host: "flacdownloader.com", RetryAt: retry},
 	})
-	if m.queue.items[0].tracks[0].state != rateLimited {
-		t.Fatalf("state = %v, want rateLimited", m.queue.items[0].tracks[0].state)
+	if m.queue.sched.Jobs[0].Tracks[0].State != rateLimited {
+		t.Fatalf("state = %v, want rateLimited", m.queue.sched.Jobs[0].Tracks[0].State)
 	}
-	if len(m.queue.runs) != 0 || m.queue.wakeAt.IsZero() {
-		t.Fatalf("queued jobs should stay cooled with wake timer scheduled, runs=%d wakeAt=%v", len(m.queue.runs), m.queue.wakeAt)
+	if len(m.queue.sched.Runs) != 0 || m.queue.sched.WakeAt.IsZero() {
+		t.Fatalf("queued jobs should stay cooled with wake timer scheduled, runs=%d wakeAt=%v", len(m.queue.sched.Runs), m.queue.sched.WakeAt)
 	}
 }
 
@@ -263,14 +265,16 @@ func TestTaskRunningNormalizesEquivalentOutputPaths(t *testing.T) {
 	}
 	task := download.Task{Track: site.Track{Source: site.Qobuz, ID: "dup"}, Format: site.Format{ID: "6", Label: "FLAC"}}
 	m.queue = downloadQueue{
-		items: []queueItem{
-			{output: "./downloads", resolvedOutput: resolveOutputDir("./downloads"), tracks: []queueTrack{{task: task, state: downloading}}},
-			{output: absOut, resolvedOutput: resolveOutputDir(absOut), tracks: []queueTrack{{task: task, state: queued}}},
+		sched: download.Scheduler{
+			Jobs: []queueItem{
+				{OutputDir: "./downloads", ResolvedOutput: download.ResolveOutputDir("./downloads"), Tracks: []queueTrack{{Task: task, State: downloading}}},
+				{OutputDir: absOut, ResolvedOutput: download.ResolveOutputDir(absOut), Tracks: []queueTrack{{Task: task, State: queued}}},
+			},
+			Runs:  map[trackKey]downloadRun{{Job: 0}: {ID: 1}},
+			RunID: 1,
 		},
-		runs:  map[trackKey]downloadRun{{job: 0}: {id: 1}},
-		runID: 1,
 	}
-	if !m.queue.taskRunning(trackKey{job: 1}) {
+	if !m.queue.taskRunning(trackKey{Job: 1}) {
 		t.Fatal("equivalent output paths were not deduplicated by taskRunning")
 	}
 }
@@ -280,38 +284,40 @@ func TestRateLimitCoolingIsolatesNonSiteHostsBySource(t *testing.T) {
 	cfg.DownloadConcurrency = 2
 	m := testModel(t, cfg)
 	m.queue = downloadQueue{
-		items: []queueItem{
-			{id: 1, tracks: []queueTrack{{state: downloading, task: download.Task{Track: site.Track{Source: site.Tidal, ID: "t1"}}}}},
-			{id: 2, tracks: []queueTrack{{state: queued, task: download.Task{Track: site.Track{Source: site.Tidal, ID: "t2"}}}}},
-			{id: 3, tracks: []queueTrack{{state: queued, task: download.Task{Track: site.Track{Source: site.Qobuz, ID: "q1"}}}}},
+		sched: download.Scheduler{
+			Jobs: []queueItem{
+				{ID: 1, Tracks: []queueTrack{{State: downloading, Task: download.Task{Track: site.Track{Source: site.Tidal, ID: "t1"}}}}},
+				{ID: 2, Tracks: []queueTrack{{State: queued, Task: download.Task{Track: site.Track{Source: site.Tidal, ID: "t2"}}}}},
+				{ID: 3, Tracks: []queueTrack{{State: queued, Task: download.Task{Track: site.Track{Source: site.Qobuz, ID: "q1"}}}}},
+			},
+			Runs:  map[trackKey]downloadRun{{Job: 1}: {ID: 1}},
+			RunID: 1,
 		},
-		runs:  map[trackKey]downloadRun{{job: 1}: {id: 1}},
-		runID: 1,
 	}
 	retry := time.Now().Add(time.Minute)
 	m.handleWorker(workerEvent{
-		key: trackKey{job: 1},
-		id:  1,
-		err: &site.HTTPError{Status: http.StatusTooManyRequests, Endpoint: "media", Host: "api.tidal.com", RetryAt: retry},
+		Key:   trackKey{Job: 1},
+		RunID: 1,
+		Err:   &site.HTTPError{Status: http.StatusTooManyRequests, Endpoint: "media", Host: "api.tidal.com", RetryAt: retry},
 	})
-	if m.queue.items[0].tracks[0].state != rateLimited {
-		t.Fatalf("tidal track 1 state = %v, want rateLimited", m.queue.items[0].tracks[0].state)
+	if m.queue.sched.Jobs[0].Tracks[0].State != rateLimited {
+		t.Fatalf("tidal track 1 state = %v, want rateLimited", m.queue.sched.Jobs[0].Tracks[0].State)
 	}
-	if m.queue.items[1].tracks[0].state != queued {
-		t.Fatalf("tidal track 2 should stay cooled, got state=%v", m.queue.items[1].tracks[0].state)
+	if m.queue.sched.Jobs[1].Tracks[0].State != queued {
+		t.Fatalf("tidal track 2 should stay cooled, got state=%v", m.queue.sched.Jobs[1].Tracks[0].State)
 	}
-	if m.queue.items[2].tracks[0].state != downloading {
-		t.Fatalf("healthy qobuz track should start immediately despite tidal host cooldown, got state=%v", m.queue.items[2].tracks[0].state)
+	if m.queue.sched.Jobs[2].Tracks[0].State != downloading {
+		t.Fatalf("healthy qobuz track should start immediately despite tidal host cooldown, got state=%v", m.queue.sched.Jobs[2].Tracks[0].State)
 	}
-	if m.queue.wakeAt.IsZero() {
+	if m.queue.sched.WakeAt.IsZero() {
 		t.Fatal("expected wake timer scheduled for cooled tidal track")
 	}
-	for _, run := range m.queue.runs {
-		if run.cancel != nil {
-			run.cancel()
+	for _, run := range m.queue.sched.Runs {
+		if run.Cancel != nil {
+			run.Cancel()
 		}
-		if run.events != nil {
-			for range run.events {
+		if run.Events != nil {
+			for range run.Events {
 			}
 		}
 	}
@@ -319,12 +325,12 @@ func TestRateLimitCoolingIsolatesNonSiteHostsBySource(t *testing.T) {
 
 func TestRestoredNeedsGrantDoesNotDeadlockNewDownloads(t *testing.T) {
 	stopRuns := func(m *Model) {
-		for _, run := range m.queue.runs {
-			if run.cancel != nil {
-				run.cancel()
+		for _, run := range m.queue.sched.Runs {
+			if run.Cancel != nil {
+				run.Cancel()
 			}
-			if run.events != nil {
-				for range run.events {
+			if run.Events != nil {
+				for range run.Events {
 				}
 			}
 		}
@@ -333,13 +339,13 @@ func TestRestoredNeedsGrantDoesNotDeadlockNewDownloads(t *testing.T) {
 		t.Helper()
 		raw := encodeQueueState([]queueItem{
 			{
-				id:     1,
-				title:  "Old Track",
-				output: t.TempDir(),
-				tracks: []queueTrack{{
-					task:  download.Task{Track: site.Track{Source: site.Qobuz, ID: "old1", Title: "Old Track"}, Format: site.Format{ID: "6", Label: "FLAC"}},
-					state: needsGrant,
-					issue: "expired",
+				ID:        1,
+				Title:     "Old Track",
+				OutputDir: t.TempDir(),
+				Tracks: []queueTrack{{
+					Task:  download.Task{Track: site.Track{Source: site.Qobuz, ID: "old1", Title: "Old Track"}, Format: site.Format{ID: "6", Label: "FLAC"}},
+					State: needsGrant,
+					Issue: "expired",
 				}},
 			},
 		})
@@ -367,16 +373,16 @@ func TestRestoredNeedsGrantDoesNotDeadlockNewDownloads(t *testing.T) {
 			return nil, req.Context().Err()
 		})}, 0)
 		m := New(t.Context(), client, cfg, paths)
-		if len(m.queue.items) != 1 || m.queue.items[0].tracks[0].state != downloadFailed {
-			t.Fatalf("restored needs_grant with bypass should normalize to downloadFailed, got %+v", m.queue.items)
+		if len(m.queue.sched.Jobs) != 1 || m.queue.sched.Jobs[0].Tracks[0].State != downloadFailed {
+			t.Fatalf("restored needs_grant with bypass should normalize to downloadFailed, got %+v", m.queue.sched.Jobs)
 		}
 
 		m.enqueue([]download.Task{{
 			Track:  site.Track{Source: site.Qobuz, ID: "new1", Title: "New Track"},
 			Format: site.Format{ID: "6", Label: "FLAC"},
 		}}, "New Track")
-		if m.queue.items[0].tracks[0].state != downloading {
-			t.Fatalf("new track should start immediately, got state=%v", m.queue.items[0].tracks[0].state)
+		if m.queue.sched.Jobs[0].Tracks[0].State != downloading {
+			t.Fatalf("new track should start immediately, got state=%v", m.queue.sched.Jobs[0].Tracks[0].State)
 		}
 		stopRuns(m)
 	})
@@ -396,10 +402,10 @@ func TestRestoredNeedsGrantDoesNotDeadlockNewDownloads(t *testing.T) {
 			return nil, req.Context().Err()
 		})}, 0)
 		m := New(t.Context(), client, cfg, paths)
-		if len(m.queue.items) != 1 || m.queue.items[0].tracks[0].state != needsGrant {
-			t.Fatalf("restored needs_grant without valid grant should remain needsGrant, got %+v", m.queue.items)
+		if len(m.queue.sched.Jobs) != 1 || m.queue.sched.Jobs[0].Tracks[0].State != needsGrant {
+			t.Fatalf("restored needs_grant without valid grant should remain needsGrant, got %+v", m.queue.sched.Jobs)
 		}
-		if m.grantRejected {
+		if m.queue.sched.GrantRejected {
 			t.Fatal("fresh session should start with grantRejected=false")
 		}
 
@@ -407,8 +413,8 @@ func TestRestoredNeedsGrantDoesNotDeadlockNewDownloads(t *testing.T) {
 			Track:  site.Track{Source: site.Qobuz, ID: "new2", Title: "New Track 2"},
 			Format: site.Format{ID: "6", Label: "FLAC"},
 		}}, "New Track 2")
-		if m.queue.items[0].tracks[0].state != downloading {
-			t.Fatalf("new track should not be silently deadlocked by historical needs_grant, got state=%v", m.queue.items[0].tracks[0].state)
+		if m.queue.sched.Jobs[0].Tracks[0].State != downloading {
+			t.Fatalf("new track should not be silently deadlocked by historical needs_grant, got state=%v", m.queue.sched.Jobs[0].Tracks[0].State)
 		}
 		stopRuns(m)
 	})
@@ -418,27 +424,29 @@ func TestRestoredNeedsGrantDoesNotDeadlockNewDownloads(t *testing.T) {
 		cfg.DownloadConcurrency = 2
 		m := testModel(t, cfg)
 		m.queue = downloadQueue{
-			items: []queueItem{
-				{id: 1, tracks: []queueTrack{
-					{state: downloading, task: download.Task{Track: site.Track{Source: site.Qobuz, ID: "1"}}},
-					{state: queued, task: download.Task{Track: site.Track{Source: site.Qobuz, ID: "2"}}},
-				}},
+			sched: download.Scheduler{
+				Jobs: []queueItem{
+					{ID: 1, Tracks: []queueTrack{
+						{State: downloading, Task: download.Task{Track: site.Track{Source: site.Qobuz, ID: "1"}}},
+						{State: queued, Task: download.Task{Track: site.Track{Source: site.Qobuz, ID: "2"}}},
+					}},
+				},
+				Runs:  map[trackKey]downloadRun{{Job: 1, Track: 0}: {ID: 1, Grant: cfg.FDSP}},
+				RunID: 1,
 			},
-			runs:  map[trackKey]downloadRun{{job: 1, track: 0}: {id: 1, grant: cfg.FDSP}},
-			runID: 1,
 		}
 		m.handleWorker(workerEvent{
-			key: trackKey{job: 1, track: 0},
-			id:  1,
-			err: &site.HTTPError{Status: http.StatusForbidden, Code: "invalid_token", Endpoint: "/prepare"},
+			Key:   trackKey{Job: 1, Track: 0},
+			RunID: 1,
+			Err:   &site.HTTPError{Status: http.StatusForbidden, Code: "invalid_token", Endpoint: "/prepare"},
 		})
-		if !m.grantRejected || m.queue.items[0].tracks[1].state != queued || len(m.queue.runs) != 0 {
+		if !m.queue.sched.GrantRejected || m.queue.sched.Jobs[0].Tracks[1].State != queued || len(m.queue.sched.Runs) != 0 {
 			t.Fatalf("same-session credential rejection should pause siblings: rejected=%v sibling=%v runs=%d",
-				m.grantRejected, m.queue.items[0].tracks[1].state, len(m.queue.runs))
+				m.queue.sched.GrantRejected, m.queue.sched.Jobs[0].Tracks[1].State, len(m.queue.sched.Runs))
 		}
 		m.retryJob(0)
-		if m.grantRejected || len(m.queue.runs) == 0 {
-			t.Fatalf("explicit retryJob should clear grantRejected and restart: rejected=%v runs=%d", m.grantRejected, len(m.queue.runs))
+		if m.queue.sched.GrantRejected || len(m.queue.sched.Runs) == 0 {
+			t.Fatalf("explicit retryJob should clear grantRejected and restart: rejected=%v runs=%d", m.queue.sched.GrantRejected, len(m.queue.sched.Runs))
 		}
 		stopRuns(m)
 	})

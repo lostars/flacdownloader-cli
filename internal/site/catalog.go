@@ -710,6 +710,37 @@ func (c *Client) TidalAlbum(ctx context.Context, id ID) (Album, error) {
 	return album, nil
 }
 
+// AlbumWithFormats fetches an album and its downloadable formats for Qobuz or TIDAL.
+// For TIDAL albums, it probes the first available lossless track via Formats (propagating
+// context cancellation) and leaves formats empty if none is lossless or probing fails.
+func (c *Client) AlbumWithFormats(ctx context.Context, source Source, id ID) (Album, []Format, error) {
+	if source == Tidal {
+		album, err := c.TidalAlbum(ctx, id)
+		if err != nil {
+			return Album{}, nil, err
+		}
+		var opts []Format
+		for _, t := range album.AvailableTracks() {
+			if t.Lossless == nil || *t.Lossless {
+				fetched, fmtErr := c.Formats(ctx, t)
+				if fmtErr != nil && ctx.Err() != nil {
+					return Album{}, nil, ctx.Err()
+				}
+				if fmtErr == nil {
+					opts = fetched
+				}
+				break
+			}
+		}
+		return album, opts, nil
+	}
+	album, err := c.Album(ctx, id)
+	if err != nil {
+		return Album{}, nil, err
+	}
+	return album, album.Formats(), nil
+}
+
 type TopRegion struct {
 	ISO  string `json:"iso"`
 	Name string `json:"name"`

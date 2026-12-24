@@ -35,7 +35,10 @@ flacdownloader/
 │   │   ├── theme.go             # 浅色/深色/NO_COLOR 终端主题与 ANSI 样式封装
 │   │   ├── winsize_unix.go      # Unix TIOCGWINSZ 像素尺寸探测（计算字符宽高比）
 │   │   └── winsize_windows.go   # Windows 字符宽高比回退实现
-│   ├── download/                # 下载引擎（传输、断点续传、解密、命名、安全发布）
+│   ├── download/                # 下载引擎（共享调度、直链解析、传输、断点续传、解密、命名、安全发布）
+│   │   ├── scheduler.go         # 无 UI 依赖单线程宿主驱动并发调度器（429 按站点/音源隔离、凭证刷新、错误分类、速率采样）
+│   │   ├── batch.go             # 非交互批处理驱动 RunBatch（CLI 复用同一调度器内核）
+│   │   ├── resolve.go           # 直链 URL 解析为下载任务集 ResolveDirectURL（Qobuz / TIDAL / Deezer）
 │   │   ├── manager.go           # 单曲下载生命周期编排、直链/队列回退、封面下载与保存
 │   │   ├── transfer.go          # Range 断点续传、ETag/If-Range 校验、checkpoint 持久化
 │   │   ├── names.go             # 模板变量替换（%artist/%title/%track/%album/%year）与跨平台文件名清洗
@@ -169,34 +172,31 @@ flowchart TD
                  └── 专辑搜索列表 -> fetchAlbum() -> loaded{enqueueAlbum: true} -> SelectFormat() -> enqueue()
    ```
 
-3. **后台下载队列调度调用链 (`internal/ui/worker.go`)**
+3. **后台下载队列调度调用链 (`internal/ui/worker.go` -> `internal/download/scheduler.go`)**
    ```text
-   Model.enqueue()
-     └── startQueued()
-           ├── 检查当前活跃任务数与 download_concurrency 上限
-           ├── 检查 429 冷却期并定时 queueWake 唤醒
-           └── startTrack() 启动 goroutine
-                 └── download.Manager.Download(ctx, task, reporter)
-                       ├── Progress 事件 -> workerEvent -> handleWorker()
-                       │     ├── 新 fd_sp -> savePreparedGrant() -> persistConfig() + resumeWithGrant()
-                       │     └── 实时累加 received 字节，由 statusTick 计算全局速率
-                       ├── Overwrite 冲突 -> 携带 reply channel 上报 UI -> conflictModalBox 弹窗
-                       │     ├── [s]/[o] 单条处理
-                       │     └── [S]/[O] 写入 job.conflictPolicy，批量并自动处理该任务后续冲突
-                       └── 完成/错误 -> 更新状态；429 进入 rateLimited 并定时 queueWake 自动重试
+   Model.enqueue() -> download.Scheduler.AddJob()
+     └── startQueued() -> download.Scheduler.Dispatch()
+           ├── 检查 GrantRejected、429 站点/音源隔离冷却与 download_concurrency 上限
+           ├── TaskRunning() 归一化输出目录并去重在途任务
+           └── 启动 goroutine -> download.Manager.Download(ctx, task, observer)
+                 ├── Progress 事件 -> workerEvent -> Scheduler.HandleEvent()
+                 │     ├── 新 fd_sp -> TryRefreshGrant() -> SetGrant() + ResumeWithGrant() -> TUI persistConfig()
+                 │     └── 实时累加 SpeedMeter 字节，由 statusTick 计算全局速率
+                 ├── Overwrite 冲突 -> 按 Job.ConflictPolicy 批量处理或携带 Reply channel 上报 UI 弹窗
+                 └── 完成/错误 -> ClassifyError() 统一流转终态 / 旧凭证重排 / 429 冷却（定时 queueWake 唤醒）
    ```
 
-### 2.3 命令行非交互直下调用链 (`cmd/flacdownloader/cli.go`)
+### 2.3 命令行非交互直下调用链 (`cmd/flacdownloader/cli.go` -> `internal/download/{resolve,batch,scheduler}.go`)
 
 ```text
 runDirectDownload(ctx, client, cfg, paths, opts, out)
   ├── 解析参数优先级：-o 覆盖 cfg.OutputDir；-q 覆盖 cfg.PreferPolicy（均空默认 max）
-  ├── resolveDirectTasks()
-  │     ├── Qobuz / TIDAL 专辑 URL -> Album / TidalAlbum -> SelectFormat() -> 构造专辑任务集
-  │     └── Qobuz / TIDAL / Deezer 单曲 URL -> Resolve -> Formats -> SelectFormat() -> 单曲任务
-  └── 并发事件循环（与 TUI worker.go 同构）
-        ├── 单一并发槽位（download_concurrency）+ HTTP 429 Retry-After 冷却定时唤醒
-        ├── cliWorkerObserver：冲突按 --overwrite 决定（默认跳过不交互），新 fd_sp 写回配置
+  ├── download.ResolveDirectURL()
+  │     ├── Qobuz / TIDAL 专辑 URL -> Client.AlbumWithFormats() -> AvailableTracks() -> SelectFormat()
+  │     └── Qobuz / TIDAL / Deezer 单曲 URL -> Resolve() -> Formats() -> SelectFormat()
+  └── download.NewScheduler() + download.RunBatch(ctx, sched, opts.overwrite, hooks)
+        ├── 复用与 TUI 完全一致的并发槽位、429 站点/音源隔离冷却、旧凭证重排、速率采样与路径归一化
+        ├── 非交互冲突策略按 --overwrite 决定（默认跳过不交互），新 fd_sp 通过回调写回配置
         └── 进度输出：
               ├── TTY 终端 -> 250ms 定时 + 状态变更原位刷新队列摘要、速率与在途曲目进度
               └── 非 TTY 管道 -> 逐行输出简洁状态日志（DONE / SKIPPED / FAILED）
