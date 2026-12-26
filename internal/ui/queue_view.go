@@ -179,6 +179,8 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 		return m.retryAllJobs()
 	case "y":
 		return m.yankActive()
+	case "o":
+		return m.revealSelectedJob()
 	case "c":
 		if q.completedCount() == 0 {
 			return m.showToast(i18n.T("No completed jobs to clear", "没有可清空的已完成任务"))

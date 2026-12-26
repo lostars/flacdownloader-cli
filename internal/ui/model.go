@@ -438,6 +438,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case configReloaded:
 		cmd = m.applyReloadedConfig(msg)
+	case revealResult:
+		m.handleRevealResult(msg)
 	case sourceStatus:
 		if m.page == query && m.source == msg.source {
 			ready := msg.status.Download

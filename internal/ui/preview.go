@@ -782,7 +782,7 @@ func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
 		case queuePage:
 			entries = append(entries,
 				helpEntry{"/", i18n.T("Filter queue jobs", "筛选队列任务")},
-				helpEntry{"y", i18n.T("Copy saved path (OSC 52)", "复制保存路径（OSC 52）")},
+				helpEntry{"y / o", i18n.T("Copy path / Open folder", "复制路径 / 打开目录")},
 				helpEntry{"x / r / R", i18n.T("Cancel / Retry / Retry all", "取消 / 重试 / 全部重试")},
 				helpEntry{"Backspace / c", i18n.T("Delete job / Clear completed", "删除任务 / 清空已完成")},
 				helpEntry{"Enter / s / o / S / O", i18n.T("Resolve conflict (Skip/Overwrite/All)", "处理同名（跳过/覆盖/全部）")},
