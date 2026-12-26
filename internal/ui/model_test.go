@@ -2275,3 +2275,136 @@ func TestRelatedAlbumAndArtistJumpShortcuts(t *testing.T) {
 		t.Fatalf("ga failed: page=%v alb=%v src=%v path=%q q=%q", m.page, m.albumMode, m.source, lastPath, lastQuery)
 	}
 }
+
+func TestNavigationStackDepthCapAndCleanup(t *testing.T) {
+	var failNext bool
+	client := site.New(&http.Client{Transport: audioTestTransport(func(r *http.Request) (*http.Response, error) {
+		if failNext {
+			return &http.Response{StatusCode: http.StatusInternalServerError, Body: io.NopCloser(strings.NewReader(`{"error":"boom"}`))}, nil
+		}
+		switch {
+		case strings.Contains(r.URL.Path, "/albums/search"):
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"albums":[{"id":"a1","title":"Divide","artist":"Ed Sheeran"}]}`)),
+			}, nil
+		case strings.Contains(r.URL.Path, "/album/a1"):
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"album":{"id":"a1","title":"Divide","artist":"Ed Sheeran"},"tracks":[{"id":10,"title":"Eraser","artist":"Ed Sheeran","trackNumber":1}]}`)),
+			}, nil
+		default:
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"tracks":[{"id":1,"title":"Perfect","artist":"Ed Sheeran","album":"Divide"}]}`)),
+			}, nil
+		}
+	})}, 0)
+
+	m := testModel(t, config.Defaults())
+	m.client = client
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+
+	runAll := func(cmd tea.Cmd) {
+		var walk func(tea.Cmd)
+		walk = func(c tea.Cmd) {
+			if c == nil {
+				return
+			}
+			msg := c()
+			if batch, ok := msg.(tea.BatchMsg); ok {
+				for _, sub := range batch {
+					walk(sub)
+				}
+				return
+			}
+			if ld, ok := msg.(loaded); ok {
+				m.Update(ld)
+			}
+		}
+		walk(cmd)
+	}
+
+	// Start on Top Charts tab 1, cursor 1.
+	m.page = tracks
+	m.topMode = true
+	m.topTabs = []site.TopChartTab{
+		{Label: "Global", Tracks: []site.Track{{ID: "0", Title: "G0", Artist: "A0", Source: site.Qobuz}}},
+		{Label: "US", Tracks: []site.Track{
+			{ID: "1", Title: "First", Artist: "Other", Source: site.Qobuz},
+			{ID: "2", Title: "Shape of You", Artist: "Ed Sheeran", Album: "Divide", Source: site.Qobuz},
+		}},
+	}
+	m.topTabIdx = 1
+	m.tracks = m.topTabs[1].Tracks
+	m.cursor = 1
+
+	// Failed gb jump must not corrupt current Top Charts page or push to navStack.
+	failNext = true
+	m.Update(key('g'))
+	_, cmd := m.Update(key('b'))
+	runAll(cmd)
+	if len(m.navStack) != 0 || m.page != tracks || !m.topMode || m.cursor != 1 {
+		t.Fatalf("failed gb should leave Top Charts intact: stack=%d page=%v top=%v cursor=%d", len(m.navStack), m.page, m.topMode, m.cursor)
+	}
+	failNext = false
+
+	// 1. Top Charts (cursor=1) -> gb (albums) -> Enter (albumTracks).
+	m.Update(key('g'))
+	_, cmd = m.Update(key('b'))
+	runAll(cmd)
+	if m.page != albums || len(m.navStack) != 1 {
+		t.Fatalf("expected albums with navStack=1, got page=%v stack=%d", m.page, len(m.navStack))
+	}
+	_, cmd = m.Update(key(tea.KeyEnter))
+	runAll(cmd)
+	if m.page != albumTracks || len(m.navStack) != 2 {
+		t.Fatalf("expected albumTracks with navStack=2, got page=%v stack=%d", m.page, len(m.navStack))
+	}
+	if !strings.Contains(ansi.Strip(m.View().Content), "‹2") {
+		t.Fatalf("expected breadcrumb stack depth ‹2:\n%s", ansi.Strip(m.View().Content))
+	}
+
+	// Esc pops back to albums, then Esc pops back to Top Charts at exact tab 1 & cursor 1!
+	m.Update(key(tea.KeyEsc))
+	if m.page != albums || len(m.navStack) != 1 {
+		t.Fatalf("first Esc should restore albums, page=%v stack=%d", m.page, len(m.navStack))
+	}
+	m.Update(key(tea.KeyEsc))
+	if m.page != tracks || !m.topMode || m.topTabIdx != 1 || m.cursor != 1 || len(m.navStack) != 0 {
+		t.Fatalf("second Esc should restore Top Charts tab=1 cursor=1, page=%v top=%v tab=%d cursor=%d stack=%d",
+			m.page, m.topMode, m.topTabIdx, m.cursor, len(m.navStack))
+	}
+	// Third Esc with empty stack goes home to query.
+	m.Update(key(tea.KeyEsc))
+	if m.page != query {
+		t.Fatalf("Esc on empty navStack should return to query home, got %v", m.page)
+	}
+
+	// 2. Bounded stack cap at maxNavStackDepth (10): pushing 12 snapshots keeps newest 10.
+	m.page = tracks
+	for i := 1; i <= 12; i++ {
+		m.pushNavSnapshot(navSnapshot{page: tracks, queryText: fmt.Sprintf("q%d", i)})
+	}
+	if len(m.navStack) != maxNavStackDepth || m.navStack[0].queryText != "q3" || m.navStack[9].queryText != "q12" {
+		t.Fatalf("expected stack capped at %d [q3..q12], got len=%d first=%q last=%q",
+			maxNavStackDepth, len(m.navStack), m.navStack[0].queryText, m.navStack[len(m.navStack)-1].queryText)
+	}
+
+	// 3. Pressing s clears navStack.
+	m.Update(key('s'))
+	if m.page != query || len(m.navStack) != 0 {
+		t.Fatalf("s should clear navStack and open search, page=%v stack=%d", m.page, len(m.navStack))
+	}
+
+	// 4. Pressing gh clears navStack and returns directly to home query.
+	m.page = tracks
+	m.tracks = []site.Track{{ID: "1", Title: "T", Source: site.Qobuz}}
+	m.pushNavSnapshot(navSnapshot{page: albums, queryText: "alb"})
+	m.pushNavSnapshot(navSnapshot{page: tracks, queryText: "trk"})
+	m.Update(key('g'))
+	m.Update(key('h'))
+	if m.page != query || !m.isHomeQuery() || len(m.navStack) != 0 {
+		t.Fatalf("gh should clear navStack and go home, page=%v home=%v stack=%d", m.page, m.isHomeQuery(), len(m.navStack))
+	}
+}

@@ -41,6 +41,31 @@ type resultPage[T any] struct {
 	nextOffset int
 }
 
+const maxNavStackDepth = 10
+
+type navSnapshot struct {
+	page          page
+	source        site.Source
+	albumMode     bool
+	topMode       bool
+	queryText     string
+	offset        int
+	more          bool
+	resultPageIdx int
+	trackPages    []resultPage[site.Track]
+	albumPages    []resultPage[site.Album]
+	topCharts     site.TopCharts
+	topTabs       []site.TopChartTab
+	topTabIdx     int
+	tracks        []site.Track
+	albums        []site.Album
+	album         site.Album
+	albumFormats  []site.Format
+	selected      map[int]bool
+	cursor        int
+	scrollOff     int
+}
+
 type Model struct {
 	ctx    context.Context
 	client *site.Client
@@ -125,6 +150,7 @@ type Model struct {
 	selected       map[int]bool
 	candidates     []site.Track
 	formats        []site.Format
+	navStack       []navSnapshot
 
 	covers   *download.CoverCache
 	cover    coverPreview

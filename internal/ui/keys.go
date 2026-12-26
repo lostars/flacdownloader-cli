@@ -521,6 +521,7 @@ func (m *Model) openGlobalSearch() tea.Cmd {
 	m.closeFormatModal()
 	m.queue.open = false
 	m.queryPick = false
+	m.navStack = nil
 	m.resetHistoryBrowse()
 	m.status, m.note = "", ""
 
@@ -552,6 +553,7 @@ func (m *Model) submit(value string) tea.Cmd {
 		saveCmd := m.recordSearchHistory(value)
 		m.queryPick = false
 		m.topMode = false
+		m.navStack = nil
 		m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
 		m.queryText, m.offset, m.more, m.resultPageIdx = value, 0, false, 0
 		m.trackPages, m.albumPages = nil, nil
@@ -688,6 +690,8 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 				return m.searchRelatedAlbum()
 			case "a":
 				return m.searchRelatedArtist()
+			case "h":
+				return m.goHome()
 			}
 		}
 		switch k {
@@ -706,6 +710,8 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 			return m.searchRelatedAlbum()
 		case "a":
 			return m.searchRelatedArtist()
+		case "h":
+			return m.goHome()
 		}
 	}
 	halfPage := max(1, (m.height-4)/2)
@@ -932,10 +938,11 @@ func (m *Model) enter() tea.Cmd {
 				source = m.source
 			}
 			id := item.ID
+			snap := m.captureNavSnapshot()
 			m.clearFilter()
 			return m.load(func(ctx context.Context) loaded {
 				album, opts, err := m.fetchAlbum(ctx, source, id)
-				return loaded{dest: albumTracks, album: album, formats: opts, err: err}
+				return loaded{dest: albumTracks, album: album, formats: opts, err: err, navPrev: &snap}
 			})
 		}
 	case albumTracks:
@@ -1154,14 +1161,16 @@ func (m *Model) switchSourceAndSearch(idx int) tea.Cmd {
 		return nil
 	}
 	wasTop := m.topMode
+	snap := m.captureNavSnapshot()
 	statusCmd := m.applySearchTarget(idx)
 	if !wasTop && m.queryText != "" && !strings.Contains(m.queryText, "://") {
 		m.offset, m.more, m.resultPageIdx = 0, false, 0
 		m.trackPages, m.albumPages = nil, nil
 		m.clearFilter()
-		return tea.Batch(statusCmd, m.search(false))
+		return tea.Batch(statusCmd, m.searchWithNav(false, &snap))
 	}
 	// From Top Charts or without a keyword, open search page ready on the chosen source.
+	m.navStack = nil
 	m.page = query
 	m.input = textInput{}
 	m.resetHistoryBrowse()
@@ -1282,18 +1291,32 @@ func (m *Model) activeCatalogItem() (source site.Source, albumName, artistName s
 }
 
 func (m *Model) launchRelatedSearch(source site.Source, albumMode bool, q string) tea.Cmd {
-	m.source = source
-	m.albumMode = albumMode
-	m.topMode = false
+	snap := m.captureNavSnapshot()
 	m.queryPick = false
-	m.queryText = q
-	m.offset, m.more, m.resultPageIdx = 0, false, 0
-	m.trackPages, m.albumPages = nil, nil
-	m.selected = nil
-	m.clearFilter()
 	m.status = ""
 	saveCmd := m.recordSearchHistory(q)
-	return tea.Batch(saveCmd, m.search(false))
+	return tea.Batch(saveCmd, m.searchTargetWithNav(source, albumMode, q, &snap))
+}
+
+func (m *Model) goHome() tea.Cmd {
+	m.cancelLoad()
+	m.exitVisual(false)
+	m.clearFilter()
+	m.closeFormatModal()
+	m.queue.open = false
+	m.queryPick = false
+	m.navStack = nil
+	m.selected = nil
+	m.topMode = false
+	m.page = query
+	m.detailBack = query
+	m.cursor = 0
+	m.scrollOff = 0
+	m.input = textInput{}
+	m.resetHistoryBrowse()
+	m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
+	m.status, m.note = "", ""
+	return m.syncActiveCover(false)
 }
 
 func (m *Model) searchRelatedAlbum() tea.Cmd {
@@ -1435,23 +1458,20 @@ func (m *Model) back() tea.Cmd {
 			return nil
 		}
 		return m.requestQuit()
-	case tracks:
-		m.cursor = 0
-		m.topMode = false
-		m.page = query
-		m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
-	case albums:
-		m.page, m.cursor = query, 0
-		m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
-	case albumTracks:
-		if len(m.albums) == 0 {
-			m.page = query
-			m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
-		} else {
+	case tracks, albums, albumTracks:
+		if m.popNavSnapshot() {
+			return m.syncActiveCover(false)
+		}
+		if m.page == albumTracks && len(m.albums) > 0 {
 			m.page = albums
+			m.cursor = 0
+			return m.syncActiveCover(false)
 		}
 		m.cursor = 0
-		return nil
+		m.topMode = false
+		m.selected = nil
+		m.page = query
+		m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
 	}
 	return nil
 }

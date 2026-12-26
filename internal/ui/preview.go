@@ -742,11 +742,11 @@ func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
 			if active == tracks {
 				entries = append(entries,
 					helpEntry{"Space / v / a / u", i18n.T("Multi-select tracks", "多选曲目批量入队")},
-					helpEntry{"gb / ga", i18n.T("Search track's album / artist", "搜所属专辑 / 搜同艺人")},
+					helpEntry{"gb / ga / gh", i18n.T("Album / Artist / Home", "搜所属专辑 / 搜同艺人 / 回首页")},
 				)
 			} else {
 				entries = append(entries,
-					helpEntry{"ga", i18n.T("Search same artist", "搜同艺人")},
+					helpEntry{"ga / gh", i18n.T("Search artist / Go home", "搜同艺人 / 一键回首页")},
 				)
 			}
 			entries = append(entries,
@@ -765,7 +765,7 @@ func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
 				helpEntry{"Space", i18n.T("Toggle track & advance", "选曲并下移")},
 				helpEntry{"v", i18n.T("Visual range select", "区间连续选曲")},
 				helpEntry{"a / u", i18n.T("Toggle all / Clear all", "全选切换 / 清空")},
-				helpEntry{"ga", i18n.T("Search same artist", "搜同艺人")},
+				helpEntry{"ga / gh", i18n.T("Search artist / Go home", "搜同艺人 / 一键回首页")},
 				helpEntry{"y", i18n.T("Copy link (OSC 52)", "复制链接（OSC 52）")},
 				helpEntry{"/", i18n.T("Live local filter", "页内实时筛选")},
 			)
@@ -778,11 +778,11 @@ func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
 		case detailPage:
 			if m.detailBack == tracks {
 				entries = append(entries,
-					helpEntry{"gb / ga", i18n.T("Search track's album / artist", "搜所属专辑 / 搜同艺人")},
+					helpEntry{"gb / ga / gh", i18n.T("Album / Artist / Home", "搜所属专辑 / 搜同艺人 / 回首页")},
 				)
 			} else {
 				entries = append(entries,
-					helpEntry{"ga", i18n.T("Search same artist", "搜同艺人")},
+					helpEntry{"ga / gh", i18n.T("Search artist / Go home", "搜同艺人 / 一键回首页")},
 				)
 			}
 			entries = append(entries,

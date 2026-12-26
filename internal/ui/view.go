@@ -326,6 +326,11 @@ func (m *Model) View() tea.View {
 }
 
 func (m *Model) pageCrumb(active page, maxW int) string {
+	prefix := ""
+	if depth := len(m.navStack); depth > 0 && (active == tracks || active == albums || active == albumTracks) {
+		prefix = fmt.Sprintf("‹%d ", depth)
+	}
+	avail := max(1, maxW-ansi.StringWidth(prefix))
 	switch active {
 	case query:
 		if m.isHomeQuery() {
@@ -336,16 +341,16 @@ func (m *Model) pageCrumb(active page, maxW int) string {
 		if m.topMode {
 			base := i18n.T("Top Charts", "站点榜单")
 			if m.topTabIdx >= 0 && m.topTabIdx < len(m.topTabs) {
-				return ansi.Truncate(base+" · "+m.topTabs[m.topTabIdx].Label, maxW, "…")
+				return prefix + ansi.Truncate(base+" · "+m.topTabs[m.topTabIdx].Label, avail, "…")
 			}
-			return base
+			return prefix + base
 		}
-		return m.source.String() + i18n.T(" Tracks", " 曲目")
+		return prefix + m.source.String() + i18n.T(" Tracks", " 曲目")
 	case albums:
 		if m.source == "" {
-			return i18n.T("Qobuz Albums", "Qobuz 专辑")
+			return prefix + i18n.T("Qobuz Albums", "Qobuz 专辑")
 		}
-		return m.source.String() + i18n.T(" Albums", " 专辑")
+		return prefix + m.source.String() + i18n.T(" Albums", " 专辑")
 	case albumTracks:
 		label := safe(albumTitle(m.album))
 		if m.album.Artist != "" {
@@ -353,9 +358,9 @@ func (m *Model) pageCrumb(active page, maxW int) string {
 		}
 		if year := releaseYear(m.album); year != "—" {
 			suffix := " · " + year
-			return ansi.Truncate(label, max(0, maxW-ansi.StringWidth(suffix)), "…") + suffix
+			return prefix + ansi.Truncate(label, max(0, avail-ansi.StringWidth(suffix)), "…") + suffix
 		}
-		return ansi.Truncate(label, maxW, "…")
+		return prefix + ansi.Truncate(label, avail, "…")
 	case detailPage:
 		if m.detailBack == albums {
 			return i18n.T("Album Details", "专辑详情")
