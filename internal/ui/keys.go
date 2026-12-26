@@ -528,6 +528,7 @@ func (m *Model) openGlobalSearch() tea.Cmd {
 	m.queryReturnPage = fromPage
 	m.queryReturnCursor = fromCursor
 	m.queryReturnQueue = fromQueue
+	m.queryReturnSnap = nil
 
 	var statusCmd tea.Cmd
 	if m.source == "" {
@@ -555,6 +556,7 @@ func (m *Model) submit(value string) tea.Cmd {
 		m.topMode = false
 		m.navStack = nil
 		m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
+		m.queryReturnSnap = nil
 		m.queryText, m.offset, m.more, m.resultPageIdx = value, 0, false, 0
 		m.trackPages, m.albumPages = nil, nil
 		m.tracks, m.albums = nil, nil
@@ -1087,6 +1089,9 @@ func (m *Model) enqueueCandidates(candidates []site.Track, format site.Format, f
 		current := m.album
 		album = &current
 		name = albumTitle(current)
+	} else if m.page == tracks && len(m.selected) > 0 {
+		clear(m.selected)
+		m.catalogRev++
 	}
 	tasks := make([]download.Task, 0, len(candidates))
 	for _, track := range candidates {
@@ -1162,19 +1167,25 @@ func (m *Model) switchSourceAndSearch(idx int) tea.Cmd {
 	}
 	wasTop := m.topMode
 	snap := m.captureNavSnapshot()
-	statusCmd := m.applySearchTarget(idx)
+	t := searchTargets[idx]
 	if !wasTop && m.queryText != "" && !strings.Contains(m.queryText, "://") {
-		m.offset, m.more, m.resultPageIdx = 0, false, 0
-		m.trackPages, m.albumPages = nil, nil
-		m.clearFilter()
-		return tea.Batch(statusCmd, m.searchWithNav(false, &snap))
+		m.queryPick = false
+		m.note, m.status = "", ""
+		return m.searchTargetWithNav(t.source, t.albumMode, m.queryText, &snap)
 	}
-	// From Top Charts or without a keyword, open search page ready on the chosen source.
+	// From Top Charts or without a keyword, open search page ready on the chosen source
+	// while remembering the previous list snapshot so Esc returns there cleanly.
+	statusCmd := m.applySearchTarget(idx)
 	m.navStack = nil
 	m.page = query
 	m.input = textInput{}
 	m.resetHistoryBrowse()
 	m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
+	if snap.page == tracks || snap.page == albums || snap.page == albumTracks {
+		m.queryReturnSnap = &snap
+	} else {
+		m.queryReturnSnap = nil
+	}
 	return statusCmd
 }
 
@@ -1314,6 +1325,7 @@ func (m *Model) goHome() tea.Cmd {
 	m.input = textInput{}
 	m.resetHistoryBrowse()
 	m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
+	m.queryReturnSnap = nil
 	m.status, m.note = "", ""
 	return m.syncActiveCover(false)
 }
@@ -1435,6 +1447,11 @@ func (m *Model) back() tea.Cmd {
 	case query:
 		m.queryPick = false
 		m.resetHistoryBrowse()
+		if m.queryReturnSnap != nil {
+			snap := *m.queryReturnSnap
+			m.restoreNavSnapshot(snap)
+			return m.syncActiveCover(false)
+		}
 		if m.queryReturnQueue {
 			m.page = m.queryReturnPage
 			m.cursor = m.queryReturnCursor

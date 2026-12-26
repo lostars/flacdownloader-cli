@@ -12,7 +12,7 @@ HOST := $(shell $(GO) env GOOS)-$(shell $(GO) env GOARCH)
 HOST_EXE := $(shell $(GO) env GOEXE)
 BUILD_FLAGS := -mod=readonly -trimpath -buildvcs=false
 
-.PHONY: all dev deps build run test vet fmt-check check ci cross-build release $(CROSS_TARGETS)
+.PHONY: all dev deps build run test vet fmt-check lint check ci cross-build release $(CROSS_TARGETS)
 
 all: build
 
@@ -36,6 +36,9 @@ vet:
 
 fmt-check:
 	@out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "Unformatted Go files:"; echo "$$out"; exit 1; fi
+
+lint:
+	golangci-lint run ./...
 
 check: fmt-check test vet
 

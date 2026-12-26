@@ -1906,9 +1906,15 @@ func TestReadlineInputAndHistoryPrefixAndDelete(t *testing.T) {
 
 func TestInPlaceSourceSwitchReSearchesKeyword(t *testing.T) {
 	var requestedPath, requestedQuery string
+	var statusHits int
+	var failSwitch bool
 	client := site.New(&http.Client{Transport: audioTestTransport(func(r *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(r.URL.Path, "/status") {
+			statusHits++
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"download":true}`))}, nil
+		}
+		if failSwitch {
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader(`{"error":"unavailable"}`))}, nil
 		}
 		requestedPath = r.URL.Path
 		requestedQuery = r.URL.Query().Get("q")
@@ -1926,6 +1932,30 @@ func TestInPlaceSourceSwitchReSearchesKeyword(t *testing.T) {
 	m.albumMode = false
 	m.queryText = "ed sheeran"
 	m.tracks = []site.Track{{ID: "1", Title: "OldHit", Artist: "Ed Sheeran", Source: site.Qobuz}}
+	m.trackPages = []resultPage[site.Track]{
+		{items: m.tracks, hasMore: true, nextOffset: 20},
+	}
+	m.more = true
+
+	runCmd := func(cmd tea.Cmd) {
+		var walk func(tea.Cmd)
+		walk = func(c tea.Cmd) {
+			if c == nil {
+				return
+			}
+			msg := c()
+			if batch, ok := msg.(tea.BatchMsg); ok {
+				for _, sub := range batch {
+					walk(sub)
+				}
+				return
+			}
+			if ld, ok := msg.(loaded); ok {
+				m.Update(ld)
+			}
+		}
+		walk(cmd)
+	}
 
 	// Pressing S opens the source picker modal on results page.
 	m.Update(key('S'))
@@ -1937,35 +1967,34 @@ func TestInPlaceSourceSwitchReSearchesKeyword(t *testing.T) {
 		t.Fatalf("expected source picker modal with re-search subtitle:\n%s", modalView)
 	}
 
-	// Pressing 2 selects TIDAL Tracks and triggers an immediate search with queryText.
+	// 1. Failed source switch must leave existing source, tracks, pagination, and navStack untouched.
+	failSwitch = true
 	_, cmd := m.Update(key('2'))
-	if m.queryPick || m.source != site.Tidal || m.albumMode || !m.loading {
-		t.Fatalf("expected TIDAL Tracks loading after picking 2: pick=%v src=%v alb=%v loading=%v", m.queryPick, m.source, m.albumMode, m.loading)
+	if m.queryPick || !m.loading || m.source != site.Qobuz || len(m.trackPages) != 1 || !m.more {
+		t.Fatalf("source switch should defer mutating page state until load succeeds: pick=%v loading=%v src=%v pages=%d more=%v",
+			m.queryPick, m.loading, m.source, len(m.trackPages), m.more)
 	}
+	runCmd(cmd)
+	if m.source != site.Qobuz || len(m.trackPages) != 1 || !m.more || len(m.navStack) != 0 {
+		t.Fatalf("failed source switch polluted page state: src=%v pages=%d more=%v stack=%d", m.source, len(m.trackPages), m.more, len(m.navStack))
+	}
+
+	// 2. Successful switch atomically updates source, pushes previous page to navStack, and skips wasted /status probe.
+	failSwitch = false
+	m.Update(key('S'))
+	_, cmd = m.Update(key('2'))
 	if cmd == nil {
 		t.Fatal("expected search cmd batch")
 	}
-	// Run nested batch commands and feed messages back to model.
-	var runCmd func(tea.Cmd)
-	runCmd = func(c tea.Cmd) {
-		if c == nil {
-			return
-		}
-		msg := c()
-		if batch, ok := msg.(tea.BatchMsg); ok {
-			for _, sub := range batch {
-				runCmd(sub)
-			}
-			return
-		}
-		m.Update(msg)
-	}
 	runCmd(cmd)
+	if statusHits != 0 {
+		t.Fatalf("in-place keyword re-search should not issue discarded /status requests, got %d", statusHits)
+	}
 	if requestedPath != "/api/tidal/search" || requestedQuery != "ed sheeran" {
 		t.Fatalf("expected /api/tidal/search?q=ed sheeran, got %s q=%q", requestedPath, requestedQuery)
 	}
-	if len(m.tracks) != 1 || m.tracks[0].ID != "99" || m.tracks[0].Source != site.Tidal {
-		t.Fatalf("expected refreshed TIDAL tracks, got %+v", m.tracks)
+	if m.source != site.Tidal || len(m.tracks) != 1 || m.tracks[0].ID != "99" || m.tracks[0].Source != site.Tidal || len(m.navStack) != 1 {
+		t.Fatalf("expected refreshed TIDAL tracks with navStack=1, src=%v tracks=%+v stack=%d", m.source, m.tracks, len(m.navStack))
 	}
 }
 
@@ -2409,5 +2438,56 @@ func TestNavigationStackDepthCapAndCleanup(t *testing.T) {
 	m.Update(key('h'))
 	if m.page != query || !m.isHomeQuery() || len(m.navStack) != 0 {
 		t.Fatalf("gh should clear navStack and go home, page=%v home=%v stack=%d", m.page, m.isHomeQuery(), len(m.navStack))
+	}
+
+	// 5. From Top Charts, S -> choose source opens query page; Esc returns cleanly to Top Charts (not quit).
+	m.page = tracks
+	m.topMode = true
+	m.topTabIdx = 1
+	m.tracks = m.topTabs[1].Tracks
+	m.cursor = 1
+	m.Update(key('S'))
+	m.Update(key('2'))
+	if m.page != query || m.source != site.Tidal || m.isHomeQuery() {
+		t.Fatalf("S->2 from Top Charts should open non-home query on TIDAL: page=%v src=%v home=%v", m.page, m.source, m.isHomeQuery())
+	}
+	_, escCmd := m.Update(key(tea.KeyEsc))
+	if m.quitting || m.page != tracks || !m.topMode || m.topTabIdx != 1 || m.cursor != 1 {
+		t.Fatalf("Esc after Top Charts -> S -> 2 should restore Top Charts without quitting: quitting=%v page=%v top=%v tab=%d cursor=%d cmd=%v",
+			m.quitting, m.page, m.topMode, m.topTabIdx, m.cursor, escCmd != nil)
+	}
+}
+
+func TestSingleMarkedTrackClearsSelectionAfterEnqueue(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.PreferPolicy = "max"
+	m := testModel(t, cfg)
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	m.ctx = canceledCtx
+
+	m.page = tracks
+	m.tracks = []site.Track{
+		{ID: "1", Title: "First", Artist: "A", Source: site.Deezer, URL: "https://www.deezer.com/track/1"},
+		{ID: "2", Title: "Second", Artist: "B", Source: site.Deezer, URL: "https://www.deezer.com/track/2"},
+	}
+
+	// Mark only 1 track with Space (cursor advances to row 1), then quick-download with d.
+	m.Update(key(tea.KeySpace))
+	if m.selectedTrackCount() != 1 || m.cursor != 1 {
+		t.Fatalf("expected 1 marked track and cursor at 1, sel=%d cursor=%d", m.selectedTrackCount(), m.cursor)
+	}
+	m.Update(key('d'))
+	if len(m.queue.sched.Jobs) != 1 || m.queue.sched.Jobs[0].Tracks[0].Task.Track.ID != "1" {
+		t.Fatalf("expected First enqueued, got %+v", m.queue.sched.Jobs)
+	}
+	if m.selectedTrackCount() != 0 {
+		t.Fatalf("expected single-track mark cleared after enqueue, got %d", m.selectedTrackCount())
+	}
+
+	// Subsequent d on cursor row 1 now downloads Second, not First again.
+	m.Update(key('d'))
+	if len(m.queue.sched.Jobs) != 2 || m.queue.sched.Jobs[0].Tracks[0].Task.Track.ID != "2" {
+		t.Fatalf("expected Second enqueued on next d, got %+v", m.queue.sched.Jobs)
 	}
 }

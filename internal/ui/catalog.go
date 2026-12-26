@@ -87,13 +87,7 @@ func (m *Model) pushNavSnapshot(snap navSnapshot) {
 	m.navStack = append(m.navStack, snap)
 }
 
-func (m *Model) popNavSnapshot() bool {
-	n := len(m.navStack)
-	if n == 0 {
-		return false
-	}
-	snap := m.navStack[n-1]
-	m.navStack = m.navStack[:n-1]
+func (m *Model) restoreNavSnapshot(snap navSnapshot) {
 	m.page = snap.page
 	m.source = snap.source
 	m.albumMode = snap.albumMode
@@ -115,7 +109,18 @@ func (m *Model) popNavSnapshot() bool {
 	m.cursor = snap.cursor
 	m.scrollOff = snap.scrollOff
 	m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
+	m.queryReturnSnap = nil
 	m.catalogRev++
+}
+
+func (m *Model) popNavSnapshot() bool {
+	n := len(m.navStack)
+	if n == 0 {
+		return false
+	}
+	snap := m.navStack[n-1]
+	m.navStack = m.navStack[:n-1]
+	m.restoreNavSnapshot(snap)
 	return true
 }
 
@@ -176,7 +181,7 @@ func (m *Model) applySearchTarget(idx int) tea.Cmd {
 }
 
 func (m *Model) isHomeQuery() bool {
-	return m.page == query && !m.queryReturnQueue && m.queryReturnPage == query
+	return m.page == query && !m.queryReturnQueue && m.queryReturnPage == query && m.queryReturnSnap == nil
 }
 
 func (m *Model) openTopCharts() tea.Cmd {
@@ -188,6 +193,7 @@ func (m *Model) openTopCharts() tea.Cmd {
 		m.navStack = nil
 	}
 	m.queryPick = false
+	m.queryReturnSnap = nil
 	m.resetHistoryBrowse()
 	m.note, m.status = "", ""
 	if navPrev == nil {
@@ -327,10 +333,6 @@ func (m *Model) nextPage() tea.Cmd {
 }
 
 func (m *Model) search(appendPage bool) tea.Cmd {
-	return m.searchWithNav(appendPage, nil)
-}
-
-func (m *Model) searchWithNav(appendPage bool, navPrev *navSnapshot) tea.Cmd {
 	q, offset, source, albumsOnly := m.queryText, m.offset, m.source, m.albumMode
 	limit := m.desiredPageSize()
 	return m.load(func(ctx context.Context) loaded {
@@ -339,7 +341,7 @@ func (m *Model) searchWithNav(appendPage bool, navPrev *navSnapshot) tea.Cmd {
 			switch target.Kind {
 			case site.URLAlbum:
 				album, opts, err := m.fetchAlbum(ctx, target.Source, target.AlbumID)
-				return loaded{dest: albumTracks, album: album, formats: opts, err: err, navPrev: navPrev}
+				return loaded{dest: albumTracks, album: album, formats: opts, err: err}
 			case site.URLUnsupportedAlbum:
 				return loaded{err: i18n.Error(
 					"Deezer album URLs are not supported yet (use Qobuz/TIDAL albums or single track URLs)",
@@ -363,10 +365,10 @@ func (m *Model) searchWithNav(appendPage bool, navPrev *navSnapshot) tea.Cmd {
 			} else {
 				result, err = m.client.SearchAlbums(ctx, q, offset)
 			}
-			return loaded{dest: albums, albums: result.Albums, err: err, more: result.HasMore, advance: len(result.Albums), appendPage: appendPage, navPrev: navPrev}
+			return loaded{dest: albums, albums: result.Albums, err: err, more: result.HasMore, advance: len(result.Albums), appendPage: appendPage}
 		}
 		result, err := m.client.SearchWithLimit(ctx, source, q, offset, limit)
-		return loaded{dest: tracks, tracks: result.Tracks, err: err, more: result.HasMore, advance: len(result.Tracks), appendPage: appendPage, navPrev: navPrev}
+		return loaded{dest: tracks, tracks: result.Tracks, err: err, more: result.HasMore, advance: len(result.Tracks), appendPage: appendPage}
 	})
 }
 

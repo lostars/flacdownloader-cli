@@ -108,3 +108,16 @@ func TestQueueRevealShortcut(t *testing.T) {
 		t.Fatalf("SSH session should degrade cleanly: called=%v note=%q", called, m.note)
 	}
 }
+
+func TestWindowsExplorerCmdLine(t *testing.T) {
+	fileCmd := windowsExplorerCmdLine(`C:\Users\me\Music\Artist A, Artist B - Song Name.flac`, false)
+	wantFile := `explorer.exe /select,"C:\Users\me\Music\Artist A, Artist B - Song Name.flac"`
+	if fileCmd != wantFile {
+		t.Fatalf("file cmdline = %q, want %q", fileCmd, wantFile)
+	}
+	dirCmd := windowsExplorerCmdLine(`C:\Users\me\Music\Artist A, Artist B - Album`, true)
+	wantDir := `explorer.exe "C:\Users\me\Music\Artist A, Artist B - Album"`
+	if dirCmd != wantDir {
+		t.Fatalf("dir cmdline = %q, want %q", dirCmd, wantDir)
+	}
+}

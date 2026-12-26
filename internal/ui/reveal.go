@@ -21,6 +21,18 @@ func isRemoteSSHSession(getenv func(string) string) bool {
 		strings.TrimSpace(getenv("SSH_CLIENT")) != ""
 }
 
+// windowsExplorerCmdLine builds a raw Windows CreateProcess command line for
+// explorer.exe. Explorer uses a custom parser where /select,"<path>" must keep
+// the quotes around the path alone so paths with spaces or commas (such as
+// multi-artist filenames) are selected instead of split on commas.
+func windowsExplorerCmdLine(path string, isDir bool) string {
+	clean := strings.ReplaceAll(path, `"`, "")
+	if isDir {
+		return `explorer.exe "` + clean + `"`
+	}
+	return `explorer.exe /select,"` + clean + `"`
+}
+
 func (m *Model) revealSelectedJob() tea.Cmd {
 	real := m.realIndex(queuePage, m.queue.cursor)
 	if real < 0 || real >= len(m.queue.sched.Jobs) {

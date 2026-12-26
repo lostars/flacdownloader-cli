@@ -6,7 +6,7 @@ A terminal client for Flac Downloader built with Go and Bubble Tea v2. Supports 
 
 ## Features
 
-- **Multi-source Search & Direct Links**: Search or paste track/album URLs for **Qobuz**, **TIDAL**, and **Deezer**; browse regional and platform **Top Charts** (`Ctrl+T`).
+- **Multi-source Search & Direct Links**: Search or paste track/album URLs for **Qobuz**, **TIDAL**, and **Deezer** with automatic mode-independent URL classification; browse regional and platform **Top Charts** (`Ctrl+T`), switch sources in-place (`Ctrl+S` / `S`) with auto re-search, and navigate back across up to 10 cached pages via `Esc`.
 - **Responsive Terminal UI**: Adapts cleanly to terminal size and light/dark themes, with wide-screen split-pane metadata & cover previews and unified inline popups (quality selector, keybindings help, exit confirmation).
 - **Terminal Cover Art**: Renders crisp album art natively via Kitty Graphics (Ghostty, Kitty), iTerm2 inline images (`OSC 1337` in iTerm2, WezTerm, graphics-capable Termux), or Sixel (`DA1` auto-detection, including over SSH with `XTVERSION` and automatic TrueColor upgrade), and displays a localized notice instead of blocky characters in terminals without graphics support.
 - **Metadata & High-Res Cover Embedding**: Writes FLAC Vorbis Comments / MP3 ID3v2 tags and embeds artwork automatically (original `_org.jpg` for Qobuz, automatic `origin.jpg` → `1280x1280.jpg` → `640x640.jpg` upgrade for TIDAL, `cover_xl` for Deezer).
@@ -38,7 +38,7 @@ On Windows:
 | `-o`, `--output <dir>` | Output directory override for direct download (defaults to `output_dir` in config) |
 | `--overwrite` | Overwrite existing files in direct download mode (default: skip without prompting) |
 | `--config <path>` | Path to the YAML configuration file |
-| `-d`, `--debug` | Enable debug mode (shows `fd_sp` expiry countdown, remaining quota, and cover preview diagnostics) |
+| `-d`, `--debug` | Enable debug mode (shows full `fd_sp` expiry countdown, remaining quota, and cover diagnostics; when bypass is not configured, normal mode also shows a compact credential indicator in the header) |
 | `--version` | Print version and exit |
 
 ## Authentication
@@ -55,10 +55,11 @@ When a credential is rejected, affected jobs pause in the download queue without
 
 | Key | Action |
 | :--- | :--- |
-| `Enter` | Search keywords or resolve pasted track/album URL |
+| `Enter` | Search keywords or auto-detect and resolve pasted track/album URL regardless of current mode |
 | `Ctrl+S` | Toggle source / target picker (`1`–`6` to pick directly) |
 | `Ctrl+T` | Open Top Charts |
-| `↑` / `↓` | Browse persisted search history (latest 20) |
+| `↑` / `↓` | Browse persisted search history (latest 20, prefix-filtered by typed text; `Ctrl+D` removes highlighted entry) |
+| `Ctrl+W` / `Ctrl+K` / `Alt+B` / `Alt+F` | Readline editing: delete previous word / kill to end / move by word (also `Ctrl+A`/`E`/`U`/`D` and word-arrows) |
 | `Esc` | Close picker, clear input, return to previous view, or quit on empty home |
 
 ### Lists, Albums & Popups
@@ -66,25 +67,30 @@ When a credential is rejected, affected jobs pause in the download queue without
 | Key | Action |
 | :--- | :--- |
 | `↑` / `↓` / `j` / `k` | Move cursor (`gg` / `G` top/bottom, `Ctrl+u` / `Ctrl+d` half-page, `PgUp` / `PgDn`, `Home` / `End`) |
-| `Enter` | Open album or open quality selection popup |
-| `Shift+Enter` / `d` | Download track or album immediately with `prefer_policy` (when configured) without opening the quality popup |
-| `←` / `→` | Previous / next page (search results) or switch region / source (Top Charts) |
+| `Enter` | Open album or quality selector (unified 5-tier quality popup when multiple tracks are selected) |
+| `Shift+Enter` / `d` | Download immediately with `prefer_policy` (when configured) on tracks, albums, charts, or multi-selections |
+| `h` / `l` / `←` / `→` / `[` / `]` | Previous / next page (search results) or switch region / source (Top Charts) |
+| `Ctrl+S` / `S` | Open in-place source picker on results and automatically re-search the current keyword |
+| `gb` / `ga` / `gh` | Search track's album (notifies if source lacks album search) / search same artist / clear nav stack & go home |
+| `y` | Copy share URL of the active track or album via OSC 52 (works over SSH) |
 | `1`–`9` | Switch chart tab directly (Top Charts) or pick quality immediately (Quality popup) |
 | `/` | Live local filter |
 | `i` | Open full-page track/album details when terminal is too narrow for split preview (`i` / `Esc` to return) |
-| `Space` / `v` / `a` / `u` | Toggle track & advance / visual range select / toggle all / clear all (Album detail) |
+| `Space` / `v` / `a` / `u` | Toggle track & advance / visual range select / toggle all / clear all (Track list, Charts & Album detail) |
 
 ### Download Queue & Global
 
 | Key | Action |
 | :--- | :--- |
-| `Tab` | Toggle download queue from any view |
+| `Tab` | Toggle download queue from any view (foreground toast alerts when background file conflicts occur) |
 | `Enter` | Resolve file conflict in queue (`s` Skip / `o` Overwrite / `S` Skip All in job / `O` Overwrite All in job) |
+| `y` / `o` | Copy saved file path (OSC 52) / reveal saved file in OS file manager (gracefully suggests `y` over SSH/headless) |
 | `x` / `r` / `R` | Cancel job (keeps partial files) / retry selected job / retry all failed or canceled jobs |
-| `Backspace` / `Delete` / `c` | Delete selected job (cleans temp files if unfinished, keeps downloaded audio) / clear all completed jobs (with confirmation) |
-| `s` | Jump to search page (from non-input views) |
+| `Backspace` / `Delete` / `c` | Delete selected job (with confirmation; cleans temp files if unfinished, keeps audio) / clear completed immediately with toast |
+| `Ctrl+R` | Hot-reload `config.yaml` (updates policy, intervals, concurrency, credentials, and auto-resumes `needs_grant` jobs) |
+| `s` | Jump to search page and clear navigation stack (from non-input views) |
 | `?` | Show keybindings help popup |
-| `Esc` | Close popup, clear filter, cancel loading, or go back |
+| `Esc` | Close popup, clear filter, cancel loading, or pop previous page from the 10-level navigation stack |
 | `q` / `Ctrl+C` | Quit (`Ctrl+C` twice while stopping downloads forces immediate exit) |
 
 ## Configuration
@@ -116,6 +122,7 @@ Requires Go 1.27 or newer.
 make dev                    # download modules and build for host platform
 make run                    # build and run locally
 make check                  # run offline unit tests and go vet
+make lint                   # run golangci-lint static analysis
 make ci                     # run check + cross-build (linux/darwin/windows, amd64/arm64)
 make release VERSION=v0.1.0 # package release archives and SHA256SUMS
 ```

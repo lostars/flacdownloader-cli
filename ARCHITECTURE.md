@@ -34,7 +34,9 @@ flacdownloader/
 │   │   ├── layout.go            # 响应式断点布局（宽屏分栏 / 窄屏单栏 / 紧凑模式）
 │   │   ├── theme.go             # 浅色/深色/NO_COLOR 终端主题与 ANSI 样式封装
 │   │   ├── winsize_unix.go      # Unix TIOCGWINSZ 像素尺寸探测（计算字符宽高比）
-│   │   └── winsize_windows.go   # Windows 字符宽高比回退实现
+│   │   ├── winsize_windows.go   # Windows 字符宽高比回退实现
+│   │   ├── reveal.go            # 队列页本地文件定位入口、SSH/无桌面检测与 Windows 命令行构造
+│   │   └── reveal_{darwin,windows,other}.go # 跨平台文件管理器唤起（open -R / explorer /select / xdg-open）
 │   ├── download/                # 下载引擎（共享调度、直链解析、传输、断点续传、解密、命名、安全发布）
 │   │   ├── scheduler.go         # 无 UI 依赖单线程宿主驱动并发调度器（429 按站点/音源隔离、凭证刷新、错误分类、速率采样）
 │   │   ├── batch.go             # 非交互批处理驱动 RunBatch（CLI 复用同一调度器内核）
@@ -155,20 +157,24 @@ flowchart TD
    ```text
    按键输入 (keys.go: Model.key)
      ├── 首页/搜索页提交 -> submit()
-     │     ├── recordSearchHistory() -> persistState() (异步原子写 state.json)
-     │     └── search() -> load() -> site.Client.{SearchWithLimit / SearchAlbums / Resolve / Album}
+     │     ├── recordSearchHistory() -> persistState() (异步原子写 state.json；前缀历史过滤 + Ctrl+D 单条删除)
+     │     └── search() -> load() -> site.ClassifyURL() 自动分流直链或 SearchWithLimit / SearchAlbums
      │           └── finishLoad() -> 切页 + syncActiveCover(false)
-     ├── 列表移动 (j/k/翻页/切榜) -> 更新 cursor
+     ├── 页面跳转与导航栈 (keys.go / catalog.go)
+     │     ├── 结果页 Ctrl+S/S 原地切源重搜、gb 搜所属专辑、ga 搜同艺人、专辑列表 Enter 进详情
+     │     │     └── 仅在加载成功后压入有界 navStack（最多 10 层）；Esc 零请求弹栈还原光标/榜单，gh/s 清空栈
+     │     └── 全局 Ctrl+R -> reloadConfig() 异步热重载 config.yaml，动态更新并发/间隔并自动续跑 StateNeedsGrant 任务
+     ├── 列表移动 (j/k/h/l/[/]/翻页/切榜) -> 更新 cursor
      │     └── activeCoverURL() 变化 -> syncActiveCover(true)
      │           ├── 命中内存缓存 -> 立即 syncCoverRender()
      │           └── 未命中 -> 60ms coverDebounce -> fetchCover() + prefetchNeighborCovers()
      │                 └── loadPreviewArt() -> site.Client.PreviewCover() (4 个白名单图片 CDN 直连，绕过站点默认 300ms 限流)
      │                       └── coverLoaded -> syncCoverRender() (Kitty PNG / iTerm2 OSC 1337 / Sixel 渲染)
-     ├── 窄屏按 i -> 切入独立 detailPage 整页渲染右侧栏，拉宽自动退回
+     ├── 窄屏按 i -> 切入独立 detailPage 整页渲染右侧栏，拉宽自动退回；y (OSC 52) 复制链接/路径；队列 o 定位本地文件
      └── 触发下载：
-           ├── Enter -> selectTrack / selectAlbumTracks -> (缓存命中秒开 / 异步拉取) -> openFormatModal() -> confirmFormat() -> enqueue()
+           ├── Enter -> selectTrack / selectMarkedTracks (多选统一 5 档音质框) / selectAlbumTracks -> openFormatModal() -> confirmFormat() -> enqueue() / enqueueBatchTracks()
            └── Shift+Enter / d (配置 prefer_policy 时) -> quickDownload()
-                 ├── 单曲/专辑详情 -> SelectFormat() -> enqueue()
+                 ├── 单曲/多选曲目/专辑详情 -> SelectFormat() -> enqueue() / enqueueBatchTracks()
                  └── 专辑搜索列表 -> fetchAlbum() -> loaded{enqueueAlbum: true} -> SelectFormat() -> enqueue()
    ```
 

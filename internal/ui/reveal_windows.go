@@ -6,6 +6,7 @@ import (
 	"context"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 )
 
 func revealSupported(_ func(string) string) bool {
@@ -14,11 +15,10 @@ func revealSupported(_ func(string) string) bool {
 
 func revealInFileManager(ctx context.Context, path string, isDir bool) error {
 	clean := filepath.Clean(path)
-	args := []string{"/select," + clean}
-	if isDir {
-		args = []string{clean}
+	cmd := exec.CommandContext(ctx, "explorer.exe")
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CmdLine: windowsExplorerCmdLine(clean, isDir),
 	}
-	cmd := exec.CommandContext(ctx, "explorer", args...)
 	if err := cmd.Start(); err != nil {
 		return err
 	}

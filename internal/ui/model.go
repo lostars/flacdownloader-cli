@@ -92,6 +92,7 @@ type Model struct {
 	queryReturnPage       page
 	queryReturnCursor     int
 	queryReturnQueue      bool
+	queryReturnSnap       *navSnapshot
 	searchHistory         []string
 	historyPos            int
 	historyDraft          []rune
