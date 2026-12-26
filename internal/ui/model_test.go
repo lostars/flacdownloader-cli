@@ -1403,25 +1403,13 @@ func TestQueueClearCompletedAndDeleteWithConfirmModals(t *testing.T) {
 		},
 	}
 
-	// Press c -> opens confirmation modal; Esc cancels without clearing.
+	// Press c -> immediately clears both completed jobs with toast, no confirmation modal.
 	m.Update(key('c'))
-	if m.queue.actionConfirm != queueActionClearCompleted {
-		t.Fatalf("expected clear-completed confirm modal, got %v", m.queue.actionConfirm)
-	}
-	modalView := ansi.Strip(m.View().Content)
-	if !strings.Contains(modalView, "清空已完成任务") || !strings.Contains(modalView, "╭") {
-		t.Fatalf("expected clear confirm modal box:\n%s", modalView)
-	}
-	m.Update(key(tea.KeyEsc))
-	if m.queue.actionConfirm != queueActionNone || len(m.queue.sched.Jobs) != 3 {
-		t.Fatalf("Esc should cancel clear modal, confirm=%v len=%d", m.queue.actionConfirm, len(m.queue.sched.Jobs))
-	}
-
-	// Press c then y -> removes both completed jobs, keeps Pending Job.
-	m.Update(key('c'))
-	m.Update(key('y'))
 	if m.queue.actionConfirm != queueActionNone || len(m.queue.sched.Jobs) != 1 || m.queue.sched.Jobs[0].ID != 2 {
-		t.Fatalf("expected only Pending Job remaining, got %+v", m.queue.sched.Jobs)
+		t.Fatalf("c should clear completed jobs immediately without modal, confirm=%v jobs=%+v", m.queue.actionConfirm, m.queue.sched.Jobs)
+	}
+	if !strings.Contains(m.note, "已清空 2 个已完成任务") {
+		t.Fatalf("expected clear toast, got %q", m.note)
 	}
 
 	// Pressing d on queuePage does NOT trigger delete (avoids ambiguity with quick-download d).

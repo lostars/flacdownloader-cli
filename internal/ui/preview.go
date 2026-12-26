@@ -659,17 +659,7 @@ func (m *Model) queueActionModalBox(maxW, maxH int) ([]string, int) {
 	var modalTitle, subtitle, summary, note string
 	var options []string
 
-	switch m.queue.actionConfirm {
-	case queueActionClearCompleted:
-		count := m.queue.completedCount()
-		modalTitle = i18n.T("Clear Completed Jobs (Esc to cancel)", "清空已完成任务（按 Esc 取消）")
-		summary = i18n.Tf("Remove %d completed job(s) from the queue list.", "将从任务列表中移除 %d 个已完成任务。", count)
-		note = i18n.T("Downloaded audio files will NOT be deleted.", "已下载到本地的音频文件不会被删除。")
-		options = []string{
-			i18n.T("Cancel", "取消"),
-			i18n.T("Clear completed", "确认清空"),
-		}
-	case queueActionDeleteJob:
+	if m.queue.actionConfirm == queueActionDeleteJob {
 		modalTitle = i18n.T("Delete Job (Esc to cancel)", "删除任务（按 Esc 取消）")
 		completedJob := false
 		if idx := m.queue.findJobIndex(m.queue.actionJobKey); idx >= 0 && idx < len(m.queue.sched.Jobs) {

@@ -29,20 +29,14 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 		case "1", "n":
 			q.actionConfirm = queueActionNone
 		case "2", "y":
-			action, jobKey := q.actionConfirm, q.actionJobKey
+			jobKey := q.actionJobKey
 			q.actionConfirm = queueActionNone
-			if action == queueActionClearCompleted {
-				return m.clearCompletedJobs()
-			}
 			return m.deleteJobByKey(jobKey)
 		case "enter":
 			confirm := q.actionChoice == 1
-			action, jobKey := q.actionConfirm, q.actionJobKey
+			jobKey := q.actionJobKey
 			q.actionConfirm = queueActionNone
 			if confirm {
-				if action == queueActionClearCompleted {
-					return m.clearCompletedJobs()
-				}
 				return m.deleteJobByKey(jobKey)
 			}
 		}
@@ -182,12 +176,7 @@ func (m *Model) queueKey(key tea.KeyPressMsg) tea.Cmd {
 	case "o":
 		return m.revealSelectedJob()
 	case "c":
-		if q.completedCount() == 0 {
-			return m.showToast(i18n.T("No completed jobs to clear", "没有可清空的已完成任务"))
-		}
-		q.actionConfirm = queueActionClearCompleted
-		q.actionChoice = 0
-		q.actionJobKey = 0
+		return m.clearCompletedJobs()
 	case "backspace", "delete":
 		if real >= 0 && real < len(q.sched.Jobs) && !q.sched.Jobs[real].Deleting {
 			q.actionConfirm = queueActionDeleteJob

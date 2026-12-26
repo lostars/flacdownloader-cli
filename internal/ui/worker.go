@@ -34,7 +34,6 @@ type queueAction uint8
 
 const (
 	queueActionNone queueAction = iota
-	queueActionClearCompleted
 	queueActionDeleteJob
 )
 
