@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -130,6 +131,11 @@ type Model struct {
 }
 
 type configSaved struct {
+	err error
+}
+
+type configReloaded struct {
+	cfg config.Config
 	err error
 }
 
@@ -430,6 +436,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.note = ""
 			m.toastUntil = time.Time{}
 		}
+	case configReloaded:
+		cmd = m.applyReloadedConfig(msg)
 	case sourceStatus:
 		if m.page == query && m.source == msg.source {
 			ready := msg.status.Download
@@ -492,6 +500,68 @@ func (m *Model) itemCount() int {
 	default:
 		return 1
 	}
+}
+
+func (m *Model) reloadConfig() tea.Cmd {
+	if strings.TrimSpace(m.paths.Config) == "" {
+		return m.showToast(i18n.T("No config file path configured", "未指定配置文件路径"))
+	}
+	paths := m.paths
+	return func() tea.Msg {
+		cfg, err := paths.LoadConfig()
+		return configReloaded{cfg: cfg, err: err}
+	}
+}
+
+func (m *Model) applyReloadedConfig(msg configReloaded) tea.Cmd {
+	if msg.err != nil {
+		return m.showToast(i18n.Tf("Config reload failed: %s", "配置重载失败：%s", msg.err.Error()))
+	}
+	oldGrant := strings.TrimSpace(m.cfg.FDSP)
+	oldBypass := strings.TrimSpace(m.cfg.CFBypassForScrapingServer)
+	oldBypassToken := strings.TrimSpace(m.cfg.CFBypassForScrapingServerToken)
+
+	newGrant := strings.TrimSpace(msg.cfg.FDSP)
+	newBypass := strings.TrimSpace(msg.cfg.CFBypassForScrapingServer)
+	newBypassToken := strings.TrimSpace(msg.cfg.CFBypassForScrapingServerToken)
+
+	m.cfg = msg.cfg
+	m.shortOutputDir = shortPath(msg.cfg.OutputDir)
+	m.status = ""
+
+	now := time.Now()
+	m.statusNow = now
+	expiry, expErr := config.Expiry(msg.cfg.FDSP)
+	if newGrant != oldGrant {
+		m.applyGrant(msg.cfg.FDSP, expiry)
+	} else {
+		m.grantExpiry = expiry
+	}
+	if m.client != nil {
+		m.client.SetInterval(time.Duration(msg.cfg.RequestIntervalMS) * time.Millisecond)
+		m.client.SetDownloadLimit(msg.cfg.DownloadConcurrency)
+	}
+	m.syncScheduler()
+
+	grantReady := newGrant != "" && expErr == nil && expiry.After(now)
+	canResume := (grantReady && (newGrant != oldGrant || !m.queue.sched.GrantRejected)) ||
+		(newBypass != "" && (newBypass != oldBypass || newBypassToken != oldBypassToken || !m.queue.sched.GrantRejected))
+
+	var resumed int
+	var persistCmd tea.Cmd
+	if canResume {
+		resumed = m.queue.sched.RetryNeedsGrant()
+		if resumed > 0 {
+			m.queue.rev++
+			persistCmd = m.persistState()
+		}
+	}
+	if resumed > 0 {
+		m.showToast(i18n.Tf("Config reloaded · resumed %d pending job(s)", "配置已重载 · 已续跑 %d 个等待凭证的任务", resumed))
+	} else {
+		m.showToast(i18n.T("Config reloaded", "配置已重载"))
+	}
+	return tea.Batch(m.startQueued(), m.startupCheck(), persistCmd)
 }
 
 func (m *Model) persistConfig() tea.Cmd {

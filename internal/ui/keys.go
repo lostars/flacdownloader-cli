@@ -642,6 +642,11 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		return m.back()
+	case "ctrl+r":
+		if !m.queue.confirming && m.queue.actionConfirm == queueActionNone {
+			return m.reloadConfig()
+		}
+		return nil
 	}
 	if m.formatOpen && !m.queue.open {
 		return m.formatKey(key)

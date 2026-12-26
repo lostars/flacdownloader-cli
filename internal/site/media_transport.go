@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 )
 
 func IsSiteHost(host string) bool {
@@ -22,8 +21,10 @@ type mediaTransport struct {
 }
 
 type mediaSlots struct {
-	permits chan struct{}
-	active  atomic.Int64
+	mu     sync.Mutex
+	limit  int
+	active int
+	waiter chan struct{}
 }
 
 type DownloadSlots struct {
@@ -35,13 +36,61 @@ func (c *Client) DownloadActivity() DownloadSlots {
 	return c.transfers.slots.activity()
 }
 
+func (c *Client) SetDownloadLimit(limit int) {
+	c.transfers.slots.setLimit(limit)
+}
+
 func (s *mediaSlots) activity() DownloadSlots {
-	return DownloadSlots{Active: int(s.active.Load()), Limit: cap(s.permits)}
+	s.mu.Lock()
+	out := DownloadSlots{Active: s.active, Limit: s.limit}
+	s.mu.Unlock()
+	return out
+}
+
+func (s *mediaSlots) setLimit(limit int) {
+	limit = max(1, limit)
+	s.mu.Lock()
+	increased := limit > s.limit
+	s.limit = limit
+	if increased && s.waiter != nil {
+		close(s.waiter)
+		s.waiter = nil
+	}
+	s.mu.Unlock()
+}
+
+func (s *mediaSlots) acquire(ctx context.Context) error {
+	for {
+		s.mu.Lock()
+		if s.active < s.limit {
+			s.active++
+			s.mu.Unlock()
+			return nil
+		}
+		ch := s.waiter
+		if ch == nil {
+			ch = make(chan struct{})
+			s.waiter = ch
+		}
+		s.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 func (s *mediaSlots) release() {
-	s.active.Add(-1)
-	<-s.permits
+	s.mu.Lock()
+	if s.active > 0 {
+		s.active--
+	}
+	if s.waiter != nil {
+		close(s.waiter)
+		s.waiter = nil
+	}
+	s.mu.Unlock()
 }
 
 func (t *mediaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -56,19 +105,16 @@ func (t *mediaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if err := t.waitCooldown(ctx, bHost); err != nil {
 			return nil, err
 		}
-		select {
-		case slots.permits <- struct{}{}:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		if err := slots.acquire(ctx); err != nil {
+			return nil, err
 		}
 
 		// A redirect closes its previous response and starts a new RoundTrip.
 		if !t.isCooled(bHost) {
 			break
 		}
-		<-slots.permits
+		slots.release()
 	}
-	slots.active.Add(1)
 	resp, err := t.base.RoundTrip(req)
 	if err != nil || resp == nil || resp.Body == nil {
 		slots.release()

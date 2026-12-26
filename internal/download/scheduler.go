@@ -853,6 +853,32 @@ func (s *Scheduler) RetryAll() int {
 	return retried
 }
 
+// RetryNeedsGrant re-queues tracks paused on StateNeedsGrant and clears GrantRejected.
+func (s *Scheduler) RetryNeedsGrant() int {
+	resumed := 0
+	for i := range s.Jobs {
+		job := &s.Jobs[i]
+		if job.Deleting {
+			continue
+		}
+		jobResumed := false
+		for j := range job.Tracks {
+			track := &job.Tracks[j]
+			if track.State == StateNeedsGrant {
+				track.State, track.Issue, track.RetryHost, track.Err, track.RateLimitRetries = StateQueued, "", "", nil, 0
+				jobResumed = true
+			}
+		}
+		if jobResumed {
+			resumed++
+		}
+	}
+	if resumed > 0 || s.GrantRejected {
+		s.GrantRejected = false
+	}
+	return resumed
+}
+
 func (s *Scheduler) ClearCompleted() int {
 	kept := make([]Job, 0, len(s.Jobs))
 	removed := 0

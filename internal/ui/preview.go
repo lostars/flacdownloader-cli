@@ -792,6 +792,7 @@ func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
 	entries = append(entries,
 		helpEntry{"s", i18n.T("Global search", "全局搜索")},
 		helpEntry{"Tab", i18n.T("Toggle download queue", "切换下载队列")},
+		helpEntry{"Ctrl+R", i18n.T("Reload config.yaml", "热重载配置")},
 		helpEntry{"? / q / Ctrl+C", i18n.T("Help / Quit", "帮助 / 退出")},
 	)
 

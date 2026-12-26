@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -2026,5 +2027,86 @@ func TestYankShortcutCopiesLinkOrSavedPath(t *testing.T) {
 	_, cmd = m.Update(key('y'))
 	if cmd == nil || !strings.Contains(m.note, "已复制保存路径") {
 		t.Fatalf("y on saved job should copy saved path, cmd=%v note=%q", cmd != nil, m.note)
+	}
+}
+
+func TestCtrlRHotReloadsConfigAndResumesNeedsGrant(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.FDSP = grant(time.Now().Add(-time.Hour))
+	cfg.PreferPolicy = ""
+	cfg.DownloadConcurrency = 2
+	m := testModel(t, cfg)
+	m.page = tracks
+
+	// Put a job in needs_grant state.
+	m.queue.sched.GrantRejected = true
+	m.queue.sched.AddJob(queueItem{
+		Title:  "WaitingCred",
+		Tracks: []queueTrack{{State: needsGrant, Issue: "expired"}},
+	}, true)
+
+	// 1. Invalid YAML on disk should fail cleanly and preserve existing config.
+	if err := os.WriteFile(m.paths.Config, []byte("prefer_policy: invalid_value\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, cmd := m.Update(tea.KeyPressMsg(tea.Key{Code: 'r', Mod: tea.ModCtrl}))
+	if cmd == nil {
+		t.Fatal("Ctrl+R should return reload command")
+	}
+	// Run reload command (unwrapping tea.BatchMsg) without running ticks.
+	var execReload func(tea.Cmd)
+	execReload = func(c tea.Cmd) {
+		if c == nil {
+			return
+		}
+		msg := c()
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, sub := range batch {
+				execReload(sub)
+			}
+			return
+		}
+		if reloaded, ok := msg.(configReloaded); ok {
+			m.Update(reloaded)
+		}
+	}
+	execReload(cmd)
+	if !strings.Contains(m.note, "配置重载失败") || m.cfg.DownloadConcurrency != 2 || !m.queue.sched.GrantRejected {
+		t.Fatalf("invalid reload should keep old config and warn, note=%q cfg=%+v rejected=%v", m.note, m.cfg, m.queue.sched.GrantRejected)
+	}
+
+	// 2. Valid config with fresh fd_sp, prefer_policy, and higher concurrency reloads and resumes needs_grant jobs.
+	freshGrant := grant(time.Now().Add(time.Hour))
+	newCfg := cfg
+	newCfg.FDSP = freshGrant
+	newCfg.PreferPolicy = "max"
+	newCfg.DownloadConcurrency = 4
+	newCfg.OutputDir = filepath.Join(t.TempDir(), "reloaded-music")
+	if err := config.Save(m.paths.Config, newCfg); err != nil {
+		t.Fatal(err)
+	}
+	m.client = site.NewWithDownloadLimit(&http.Client{Transport: audioTestTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+	})}, 0, 2)
+	m.queue.sched.Site = m.client
+	// Cancel context before applying so Dispatch won't spawn real network downloads during assertion.
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	m.ctx = canceledCtx
+
+	_, cmd = m.Update(tea.KeyPressMsg(tea.Key{Code: 'r', Mod: tea.ModCtrl}))
+	execReload(cmd)
+
+	if m.cfg.PreferPolicy != "max" || m.cfg.FDSP != freshGrant || m.cfg.DownloadConcurrency != 4 {
+		t.Fatalf("config not reloaded: %+v", m.cfg)
+	}
+	if m.client.DownloadActivity().Limit != 4 {
+		t.Fatalf("client download limit = %d, want 4", m.client.DownloadActivity().Limit)
+	}
+	if m.queue.sched.GrantRejected || m.queue.sched.Jobs[0].Tracks[0].State != queued {
+		t.Fatalf("expected needs_grant job resumed to queued, rejected=%v state=%v", m.queue.sched.GrantRejected, m.queue.sched.Jobs[0].Tracks[0].State)
+	}
+	if !strings.Contains(m.note, "配置已重载") || !strings.Contains(m.note, "续跑 1") {
+		t.Fatalf("expected reload + resume toast, got %q", m.note)
 	}
 }

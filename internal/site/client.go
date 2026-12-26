@@ -168,7 +168,7 @@ func NewWithDownloadLimit(httpClient *http.Client, interval time.Duration, downl
 		base:         base,
 		waitCooldown: c.waitCooldown,
 		isCooled:     c.isCooled,
-		slots:        mediaSlots{permits: make(chan struct{}, downloadLimit)},
+		slots:        mediaSlots{limit: downloadLimit},
 	}
 	audio.Transport = c.transfers
 	c.audio = &audio
@@ -500,6 +500,12 @@ func prepareError(err error) error {
 		return i18n.Errorf("%w (%w)", "%w（%w）", ErrCredential, err)
 	}
 	return err
+}
+
+func (c *Client) SetInterval(interval time.Duration) {
+	c.mu.Lock()
+	c.interval = max(0, interval)
+	c.mu.Unlock()
 }
 
 func (c *Client) SetGrant(grant string) {

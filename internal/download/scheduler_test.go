@@ -312,3 +312,32 @@ func TestRateLimitRetryLimitAndEscalatingBackoff(t *testing.T) {
 		}
 	}
 }
+
+func TestSchedulerRetryNeedsGrant(t *testing.T) {
+	sched := NewScheduler(nil, t.TempDir(), config.Defaults(), nil)
+	sched.GrantRejected = true
+	sched.AddJob(Job{
+		Title: "Paused",
+		Tracks: []TrackState{
+			{State: StateCompleted},
+			{State: StateNeedsGrant, Issue: "need grant"},
+		},
+	}, false)
+	sched.AddJob(Job{
+		Title:  "Canceled",
+		Tracks: []TrackState{{State: StateCanceled}},
+	}, false)
+
+	if got := sched.RetryNeedsGrant(); got != 1 {
+		t.Fatalf("RetryNeedsGrant() = %d, want 1", got)
+	}
+	if sched.GrantRejected {
+		t.Fatal("RetryNeedsGrant should clear GrantRejected")
+	}
+	if sched.Jobs[0].Tracks[0].State != StateCompleted || sched.Jobs[0].Tracks[1].State != StateQueued || sched.Jobs[0].Tracks[1].Issue != "" {
+		t.Fatalf("unexpected job 0 tracks after RetryNeedsGrant: %+v", sched.Jobs[0].Tracks)
+	}
+	if sched.Jobs[1].Tracks[0].State != StateCanceled {
+		t.Fatalf("unrelated canceled job should stay canceled, got %v", sched.Jobs[1].Tracks[0].State)
+	}
+}

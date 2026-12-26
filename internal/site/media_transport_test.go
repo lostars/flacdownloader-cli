@@ -236,3 +236,55 @@ func TestRequestIntervalOnlyPacesSiteAPIs(t *testing.T) {
 		t.Fatalf("interval=0 should not wait, got %v", waits)
 	}
 }
+
+func TestSetDownloadLimitWakesWaiters(t *testing.T) {
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	secondStarted := make(chan struct{})
+	client := NewWithDownloadLimit(&http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/first" {
+			close(firstStarted)
+			<-releaseFirst
+		} else {
+			close(secondStarted)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+	})}, 0, 1)
+
+	done1 := make(chan error, 1)
+	go func() {
+		resp, err := client.Media(t.Context(), "https://cdn.example.com/first", nil)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		done1 <- err
+	}()
+	<-firstStarted
+
+	done2 := make(chan error, 1)
+	go func() {
+		resp, err := client.Media(t.Context(), "https://cdn.example.com/second", nil)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		done2 <- err
+	}()
+
+	// Increasing limit from 1 to 2 wakes the waiting second download immediately.
+	client.SetDownloadLimit(2)
+	select {
+	case <-secondStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SetDownloadLimit(2) did not wake blocked download")
+	}
+	if err := <-done2; err != nil {
+		t.Fatalf("second download failed: %v", err)
+	}
+	close(releaseFirst)
+	if err := <-done1; err != nil {
+		t.Fatalf("first download failed: %v", err)
+	}
+	if got := client.DownloadActivity(); got.Active != 0 || got.Limit != 2 {
+		t.Fatalf("unexpected DownloadActivity = %+v", got)
+	}
+}
