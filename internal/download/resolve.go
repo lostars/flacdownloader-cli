@@ -2,8 +2,6 @@ package download
 
 import (
 	"context"
-	"net/url"
-	"strings"
 
 	"flacdownloader/internal/i18n"
 	"flacdownloader/internal/site"
@@ -20,34 +18,20 @@ type DirectTarget struct {
 // ResolveDirectURL resolves a Qobuz, TIDAL, or Deezer track or album URL into
 // downloadable tasks using the given quality policy.
 func ResolveDirectURL(ctx context.Context, client *site.Client, rawURL, policy string) (DirectTarget, error) {
-	source := site.SourceForURL(rawURL)
-	if source == "" {
+	target := site.ClassifyURL(rawURL)
+	switch target.Kind {
+	case site.URLUnknown:
 		return DirectTarget{}, i18n.Error(
 			"unsupported URL: please provide a Qobuz, TIDAL, or Deezer track or album URL",
 			"不支持的链接：请提供 Qobuz、TIDAL 或 Deezer 的单曲或专辑链接",
 		)
-	}
-
-	var albumID site.ID
-	switch source {
-	case site.Qobuz:
-		if id, err := site.AlbumID(rawURL); err == nil {
-			albumID = id
-		}
-	case site.Tidal:
-		if id, err := site.TidalAlbumID(rawURL); err == nil {
-			albumID = id
-		}
-	case site.Deezer:
-		if isDeezerAlbumURL(rawURL) {
-			return DirectTarget{}, i18n.Error(
-				"Deezer album URLs are not supported yet (use Qobuz/TIDAL albums or single track URLs)",
-				"暂不支持 Deezer 专辑直链（请使用 Qobuz/TIDAL 专辑链接或单曲链接）",
-			)
-		}
-	}
-	if albumID != "" {
-		album, opts, err := client.AlbumWithFormats(ctx, source, albumID)
+	case site.URLUnsupportedAlbum:
+		return DirectTarget{}, i18n.Error(
+			"Deezer album URLs are not supported yet (use Qobuz/TIDAL albums or single track URLs)",
+			"暂不支持 Deezer 专辑直链（请使用 Qobuz/TIDAL 专辑链接或单曲链接）",
+		)
+	case site.URLAlbum:
+		album, opts, err := client.AlbumWithFormats(ctx, target.Source, target.AlbumID)
 		if err != nil {
 			return DirectTarget{}, err
 		}
@@ -85,7 +69,7 @@ func ResolveDirectURL(ctx context.Context, client *site.Client, rawURL, policy s
 		}, nil
 	}
 
-	track, err := client.Resolve(ctx, source, rawURL)
+	track, err := client.Resolve(ctx, target.Source, rawURL)
 	if err != nil {
 		return DirectTarget{}, err
 	}
@@ -115,17 +99,4 @@ func ResolveDirectURL(ctx context.Context, client *site.Client, rawURL, policy s
 		Format: format,
 		Label:  label,
 	}, nil
-}
-
-func isDeezerAlbumURL(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return false
-	}
-	for seg := range strings.SplitSeq(strings.Trim(u.Path, "/"), "/") {
-		if strings.EqualFold(seg, "album") {
-			return true
-		}
-	}
-	return false
 }

@@ -1742,3 +1742,54 @@ func TestUnavailableAlbumTracksHintedAndSkippedInQuickDownload(t *testing.T) {
 		t.Fatalf("queue Tracks column should show actual 0/2 count:\n%s", qView)
 	}
 }
+
+func TestQueryAutoDetectsURLRegardlessOfMode(t *testing.T) {
+	client := site.New(&http.Client{Transport: audioTestTransport(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.URL.Path == "/api/qobuz/album/qalb42":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"album":{"id":"qalb42","title":"AutoAlbum","artist":"Artist"},"tracks":[{"id":1,"title":"T1","artist":"Artist","trackNumber":1}]}`)),
+			}, nil
+		case r.URL.Path == "/api/deezer/resolve" || r.URL.Path == "/resolve" || r.URL.Host == "api.deezer.com":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"id":555,"title":"AutoTrack","link":"https://www.deezer.com/track/555","artist":{"name":"Artist"},"album":{"title":"Alb"}}`)),
+			}, nil
+		default:
+			t.Fatalf("unexpected request: %s", r.URL)
+			return nil, nil
+		}
+	})}, 0)
+
+	m := testModel(t, config.Defaults())
+	m.client = client
+
+	// Default is Qobuz Tracks mode (albumMode=false); pasting a Qobuz album URL should detect and load albumTracks.
+	m.source, m.albumMode = site.Qobuz, false
+	intent, tone := m.queryIntent("https://open.qobuz.com/album/qalb42")
+	if tone != toneOK || !strings.Contains(intent, "qalb42") {
+		t.Fatalf("expected album intent in track mode, got %q tone=%v", intent, tone)
+	}
+	m.queryText = "https://open.qobuz.com/album/qalb42"
+	cmd := m.search(false)
+	msg := cmd()
+	m.Update(msg)
+	if m.page != albumTracks || m.album.ID != "qalb42" {
+		t.Fatalf("expected albumTracks for qalb42 from track mode, got page=%v album=%+v status=%q", m.page, m.album, m.status)
+	}
+
+	// Switch to Qobuz Albums mode (albumMode=true); pasting a Deezer track URL should resolve track directly.
+	m.page, m.source, m.albumMode = query, site.Qobuz, true
+	trackIntent, trackTone := m.queryIntent("https://www.deezer.com/track/555")
+	if trackTone != toneOK || !strings.Contains(trackIntent, "Deezer") {
+		t.Fatalf("expected Deezer track intent in album mode, got %q tone=%v", trackIntent, trackTone)
+	}
+	m.queryText = "https://www.deezer.com/track/555"
+	cmd = m.search(false)
+	msg = cmd()
+	m.Update(msg)
+	if !m.formatOpen || len(m.candidates) != 1 || m.candidates[0].ID != "555" {
+		t.Fatalf("expected format modal for Deezer track 555 from album mode, formatOpen=%v candidates=%+v status=%q", m.formatOpen, m.candidates, m.status)
+	}
+}

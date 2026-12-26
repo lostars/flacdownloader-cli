@@ -501,3 +501,25 @@ func TestAlbumWithFormats(t *testing.T) {
 		}
 	})
 }
+
+func TestClassifyURL(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want URLTarget
+	}{
+		{"https://open.qobuz.com/album/abc123", URLTarget{Kind: URLAlbum, Source: Qobuz, AlbumID: "abc123"}},
+		{"https://open.qobuz.com/track/998877", URLTarget{Kind: URLTrack, Source: Qobuz}},
+		{"https://tidal.com/album/speak-now/35633893", URLTarget{Kind: URLAlbum, Source: Tidal, AlbumID: "35633893"}},
+		{"https://tidal.com/album/35633893/track/35633894", URLTarget{Kind: URLTrack, Source: Tidal}},
+		{"https://tidal.com/browse/track/534099001", URLTarget{Kind: URLTrack, Source: Tidal}},
+		{"https://www.deezer.com/track/12345", URLTarget{Kind: URLTrack, Source: Deezer}},
+		{"https://www.deezer.com/en/album/12345", URLTarget{Kind: URLUnsupportedAlbum, Source: Deezer}},
+		{"https://example.com/album/12345", URLTarget{}},
+		{"not a url", URLTarget{}},
+	}
+	for _, tc := range cases {
+		if got := ClassifyURL(tc.raw); got != tc.want {
+			t.Errorf("ClassifyURL(%q) = %+v, want %+v", tc.raw, got, tc.want)
+		}
+	}
+}

@@ -1039,6 +1039,66 @@ func SourceForURL(raw string) Source {
 	return ""
 }
 
+type URLKind uint8
+
+const (
+	URLUnknown URLKind = iota
+	URLTrack
+	URLAlbum
+	URLUnsupportedAlbum
+)
+
+type URLTarget struct {
+	Kind    URLKind
+	Source  Source
+	AlbumID ID
+}
+
+// ClassifyURL inspects a Qobuz, TIDAL, or Deezer URL and reports whether it
+// points to a track, a supported album (Qobuz/TIDAL), or an unsupported album (Deezer).
+func ClassifyURL(raw string) URLTarget {
+	raw = strings.TrimSpace(raw)
+	if !strings.Contains(raw, "://") {
+		return URLTarget{}
+	}
+	source := SourceForURL(raw)
+	if source == "" {
+		return URLTarget{}
+	}
+	switch source {
+	case Qobuz:
+		if !hasPathSegment(raw, "track") {
+			if id, err := AlbumID(raw); err == nil {
+				return URLTarget{Kind: URLAlbum, Source: Qobuz, AlbumID: id}
+			}
+		}
+	case Tidal:
+		if !hasPathSegment(raw, "track") {
+			if id, err := TidalAlbumID(raw); err == nil {
+				return URLTarget{Kind: URLAlbum, Source: Tidal, AlbumID: id}
+			}
+		}
+	case Deezer:
+		if hasPathSegment(raw, "album") && !hasPathSegment(raw, "track") {
+			return URLTarget{Kind: URLUnsupportedAlbum, Source: Deezer}
+		}
+	}
+	return URLTarget{Kind: URLTrack, Source: source}
+}
+
+func hasPathSegment(raw, want string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	for seg := range strings.SplitSeq(strings.Trim(u.Path, "/"), "/") {
+		if strings.EqualFold(seg, want) {
+			return true
+		}
+	}
+	return false
+}
+
 func AlbumID(input string) (ID, error) {
 	input = strings.TrimSpace(input)
 	if !strings.Contains(input, "://") && input != "" && !strings.ContainsAny(input, "/?# \t\r\n") {

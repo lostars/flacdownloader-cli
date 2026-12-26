@@ -234,25 +234,28 @@ func (m *Model) search(appendPage bool) tea.Cmd {
 	q, offset, source, albumsOnly := m.queryText, m.offset, m.source, m.albumMode
 	limit := m.desiredPageSize()
 	return m.load(func(ctx context.Context) loaded {
-		if albumsOnly {
-			if strings.Contains(q, "://") {
-				targetSource := source
-				if detected := site.SourceForURL(q); detected == site.Qobuz || detected == site.Tidal {
-					targetSource = detected
-				}
-				var id site.ID
-				var err error
-				if targetSource == site.Tidal {
-					id, err = site.TidalAlbumID(q)
-				} else {
-					id, err = site.AlbumID(q)
-				}
-				if err != nil {
-					return loaded{err: err}
-				}
-				album, opts, err := m.fetchAlbum(ctx, targetSource, id)
+		if strings.Contains(q, "://") {
+			target := site.ClassifyURL(q)
+			switch target.Kind {
+			case site.URLAlbum:
+				album, opts, err := m.fetchAlbum(ctx, target.Source, target.AlbumID)
 				return loaded{dest: albumTracks, album: album, formats: opts, err: err}
+			case site.URLUnsupportedAlbum:
+				return loaded{err: i18n.Error(
+					"Deezer album URLs are not supported yet (use Qobuz/TIDAL albums or single track URLs)",
+					"暂不支持 Deezer 专辑链接（请使用 Qobuz/TIDAL 专辑链接或单曲链接）",
+				)}
+			case site.URLTrack:
+				t, err := m.client.Resolve(ctx, target.Source, q)
+				return loaded{err: err, resolved: &t}
+			default:
+				return loaded{err: i18n.Error(
+					"please enter a Qobuz, TIDAL, or Deezer track or album URL",
+					"请输入 Qobuz、TIDAL 或 Deezer 的单曲或专辑链接",
+				)}
 			}
+		}
+		if albumsOnly {
 			var result site.Albums
 			var err error
 			if source == site.Tidal {
@@ -261,15 +264,6 @@ func (m *Model) search(appendPage bool) tea.Cmd {
 				result, err = m.client.SearchAlbums(ctx, q, offset)
 			}
 			return loaded{dest: albums, albums: result.Albums, err: err, more: result.HasMore, advance: len(result.Albums), appendPage: appendPage}
-		}
-		if strings.Contains(q, "://") {
-			if resolvedSource := site.SourceForURL(q); resolvedSource != "" {
-				source = resolvedSource
-			} else {
-				return loaded{err: i18n.Error("please enter a Qobuz, TIDAL, or Deezer track URL", "请输入 Qobuz、TIDAL 或 Deezer 的曲目链接")}
-			}
-			t, err := m.client.Resolve(ctx, source, q)
-			return loaded{err: err, resolved: &t}
 		}
 		result, err := m.client.SearchWithLimit(ctx, source, q, offset, limit)
 		return loaded{dest: tracks, tracks: result.Tracks, err: err, more: result.HasMore, advance: len(result.Tracks), appendPage: appendPage}

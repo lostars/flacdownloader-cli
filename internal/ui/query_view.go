@@ -57,10 +57,7 @@ func (m *Model) queryTargetLabel() string {
 }
 
 func (m *Model) queryPlaceholder() string {
-	if m.albumMode {
-		return i18n.Tf("Keywords or %s album URL…", "输入关键词，或粘贴 %s 专辑链接…", m.source.String())
-	}
-	return i18n.Tf("Keywords or %s track URL…", "输入关键词，或粘贴 %s 单曲链接…", m.source.String())
+	return i18n.T("Keywords, or paste any track/album URL…", "输入关键词，或直接粘贴任意单曲/专辑链接…")
 }
 
 func (m *Model) queryIntent(raw string) (string, cellTone) {
@@ -68,30 +65,17 @@ func (m *Model) queryIntent(raw string) (string, cellTone) {
 		return "", toneDefault
 	}
 	if strings.Contains(raw, "://") {
-		detected := site.SourceForURL(raw)
-		if m.albumMode {
-			targetSource := m.source
-			if detected == site.Qobuz || detected == site.Tidal {
-				targetSource = detected
-			} else if detected != "" {
-				return i18n.T("Unsupported album URL · paste a Qobuz or TIDAL album link", "不支持该平台的专辑链接 · 请粘贴 Qobuz 或 TIDAL 专辑链接"), toneWarn
-			}
-			var id site.ID
-			var err error
-			if targetSource == site.Tidal {
-				id, err = site.TidalAlbumID(raw)
-			} else {
-				id, err = site.AlbumID(raw)
-			}
-			if err != nil {
-				return i18n.T("Invalid album URL · paste a Qobuz or TIDAL album link", "专辑链接格式无效 · 请粘贴 Qobuz 或 TIDAL 专辑链接"), toneWarn
-			}
-			return i18n.Tf("Direct · %s Album #%s", "直达解析 · %s 专辑 #%s", targetSource.String(), string(id)), toneOK
+		target := site.ClassifyURL(raw)
+		switch target.Kind {
+		case site.URLAlbum:
+			return i18n.Tf("Direct · %s Album #%s", "直达解析 · %s 专辑 #%s", target.Source.String(), string(target.AlbumID)), toneOK
+		case site.URLUnsupportedAlbum:
+			return i18n.T("Unsupported album URL · paste a Qobuz or TIDAL album link", "暂不支持 Deezer 专辑链接 · 请粘贴 Qobuz 或 TIDAL 专辑链接"), toneWarn
+		case site.URLTrack:
+			return i18n.Tf("Direct · %s Track URL", "直达解析 · %s 单曲链接", target.Source.String()), toneOK
+		default:
+			return i18n.T("Unrecognized URL · supports Qobuz, TIDAL, or Deezer track/album links", "未识别的链接 · 支持 Qobuz、TIDAL 或 Deezer 单曲/专辑链接"), toneWarn
 		}
-		if detected == "" {
-			return i18n.T("Unrecognized URL · supports Qobuz, TIDAL, or Deezer track links", "未识别的链接 · 支持 Qobuz、TIDAL 或 Deezer 单曲链接"), toneWarn
-		}
-		return i18n.Tf("Direct · %s Track URL", "直达解析 · %s 单曲链接", detected.String()), toneOK
 	}
 	return i18n.Tf("Search · %s", "搜索 · %s", m.queryTargetLabel()), toneMuted
 }
