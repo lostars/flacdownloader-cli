@@ -662,11 +662,11 @@ func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
 		case tracks, albums:
 			if active == tracks && m.topMode {
 				entries = append(entries,
-					helpEntry{"← / → / 1-9", i18n.T("Switch region / source", "切换区域 / 源")},
+					helpEntry{"h / l / ← / → / 1-9", i18n.T("Switch region / source", "切换区域 / 源")},
 				)
 			} else {
 				entries = append(entries,
-					helpEntry{"← / →", i18n.T("Prev / Next page", "上一页 / 下一页")},
+					helpEntry{"h / l / ← / → / [ / ]", i18n.T("Prev / Next page", "上一页 / 下一页")},
 				)
 			}
 			entries = append(entries,

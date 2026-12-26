@@ -843,13 +843,13 @@ func (m *Model) shortcutBar(active page, width int) string {
 		}
 		switch {
 		case active == tracks && m.topMode && len(m.topTabs) > 1:
-			add("←/→", "Chart", "切榜", true)
+			add("h/l", "Chart", "切榜", true)
 		case m.filterQuery == "" && m.hasPrevPage() && m.hasNextPage():
-			add("←/→", "Page", "翻页", true)
+			add("h/l", "Page", "翻页", true)
 		case m.filterQuery == "" && m.hasNextPage():
-			add("→", "Next", "下一页", true)
+			add("l/→", "Next", "下一页", true)
 		case m.filterQuery == "" && m.hasPrevPage():
-			add("←", "Prev", "上一页", true)
+			add("h/←", "Prev", "上一页", true)
 		default:
 			add("/", "Filter", "筛选", true)
 		}

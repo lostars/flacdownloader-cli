@@ -621,14 +621,14 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 			m.page = detailPage
 			return m.syncActiveCover(false)
 		}
-	case "left":
+	case "left", "h", "[":
 		if m.page == tracks && m.topMode {
 			return m.switchTopTab(m.topTabIdx - 1)
 		}
 		if (m.page == tracks || m.page == albums) && !m.topMode {
 			return m.prevPage()
 		}
-	case "right":
+	case "right", "l", "]":
 		if m.page == tracks && m.topMode {
 			return m.switchTopTab(m.topTabIdx + 1)
 		}

@@ -1793,3 +1793,60 @@ func TestQueryAutoDetectsURLRegardlessOfMode(t *testing.T) {
 		t.Fatalf("expected format modal for Deezer track 555 from album mode, formatOpen=%v candidates=%+v status=%q", m.formatOpen, m.candidates, m.status)
 	}
 }
+
+func TestVimHorizontalPagingAndChartSwitching(t *testing.T) {
+	m := testModel(t, config.Defaults())
+	m.page = tracks
+	m.topMode = false
+	m.trackPages = []resultPage[site.Track]{
+		{items: []site.Track{{ID: "1", Title: "Page1"}}, hasMore: true, nextOffset: 1},
+		{items: []site.Track{{ID: "2", Title: "Page2"}}, hasMore: false, nextOffset: 2},
+	}
+	m.resultPageIdx = 0
+	m.tracks = m.trackPages[0].items
+
+	// l advances to next cached page, h goes back; [ and ] behave identically.
+	m.Update(key('l'))
+	if m.resultPageIdx != 1 || m.tracks[0].ID != "2" {
+		t.Fatalf("l should go to page 2, got idx=%d tracks=%+v", m.resultPageIdx, m.tracks)
+	}
+	m.Update(key('h'))
+	if m.resultPageIdx != 0 || m.tracks[0].ID != "1" {
+		t.Fatalf("h should return to page 1, got idx=%d tracks=%+v", m.resultPageIdx, m.tracks)
+	}
+	m.Update(key(']'))
+	if m.resultPageIdx != 1 {
+		t.Fatalf("] should go to page 2, got idx=%d", m.resultPageIdx)
+	}
+	m.Update(key('['))
+	if m.resultPageIdx != 0 {
+		t.Fatalf("[ should return to page 1, got idx=%d", m.resultPageIdx)
+	}
+
+	// Top Charts tab switching with h / l / [ / ].
+	m.topMode = true
+	m.topTabs = []site.TopChartTab{
+		{Label: "Global", Tracks: []site.Track{{ID: "g1", Title: "Global1"}}},
+		{Label: "US", Tracks: []site.Track{{ID: "u1", Title: "US1"}}},
+		{Label: "JP", Tracks: []site.Track{{ID: "j1", Title: "JP1"}}},
+	}
+	m.topTabIdx = 0
+	m.tracks = m.topTabs[0].Tracks
+
+	m.Update(key('l'))
+	if m.topTabIdx != 1 || m.tracks[0].ID != "u1" {
+		t.Fatalf("l should switch to US tab, got idx=%d", m.topTabIdx)
+	}
+	m.Update(key(']'))
+	if m.topTabIdx != 2 || m.tracks[0].ID != "j1" {
+		t.Fatalf("] should switch to JP tab, got idx=%d", m.topTabIdx)
+	}
+	m.Update(key('h'))
+	if m.topTabIdx != 1 {
+		t.Fatalf("h should switch back to US tab, got idx=%d", m.topTabIdx)
+	}
+	m.Update(key('['))
+	if m.topTabIdx != 0 {
+		t.Fatalf("[ should switch back to Global tab, got idx=%d", m.topTabIdx)
+	}
+}
