@@ -14,10 +14,12 @@ import (
 )
 
 func TestQueueRevealShortcut(t *testing.T) {
-	// Ensure clean environment for SSH checks.
+	// Ensure deterministic desktop/non-SSH environment (including headless Linux CI).
 	t.Setenv("SSH_CONNECTION", "")
 	t.Setenv("SSH_TTY", "")
 	t.Setenv("SSH_CLIENT", "")
+	t.Setenv("DISPLAY", ":0")
+	t.Setenv("WAYLAND_DISPLAY", "")
 
 	m := testModel(t, config.Defaults())
 	m.queue.open = true
