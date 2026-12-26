@@ -591,6 +591,44 @@ func TestQuitDrainsAndPersistsFinalTrackState(t *testing.T) {
 	}
 }
 
+func TestBackgroundConflictShowsToastWhenQueueClosed(t *testing.T) {
+	m := testModel(t, config.Defaults())
+	m.page = tracks
+	m.queue.open = false
+	jobID := m.queue.sched.AddJob(queueItem{
+		Title:  "Track",
+		Tracks: []queueTrack{{State: downloading}},
+	}, true)
+	key := trackKey{Job: jobID, Track: 0}
+	events := make(chan workerEvent, 1)
+	m.queue.sched.Runs = map[trackKey]downloadRun{key: {ID: 7, Events: events}}
+
+	reply := make(chan bool, 1)
+	m.Update(workerEvent{
+		Key:   key,
+		RunID: 7,
+		Path:  "/tmp/song.flac",
+		Reply: reply,
+	})
+	if !strings.Contains(m.note, "同名文件") || m.toastUntil.IsZero() {
+		t.Fatalf("expected conflict toast when queue is closed, got note=%q toastUntil=%v", m.note, m.toastUntil)
+	}
+
+	// When queue is already open, EventConflict should not overwrite note with the background toast.
+	m.note = ""
+	m.toastUntil = time.Time{}
+	m.queue.open = true
+	m.Update(workerEvent{
+		Key:   key,
+		RunID: 7,
+		Path:  "/tmp/song2.flac",
+		Reply: make(chan bool, 1),
+	})
+	if m.note != "" {
+		t.Fatalf("expected no background conflict toast while queue is open, got %q", m.note)
+	}
+}
+
 func execQuitCmd(c tea.Cmd) bool {
 	if c == nil {
 		return false

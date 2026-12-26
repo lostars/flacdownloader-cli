@@ -277,6 +277,9 @@ func (m *Model) handleWorker(msg workerEvent) tea.Cmd {
 
 	case download.EventConflict:
 		q.rev++
+		if !q.open {
+			m.showToast(i18n.T("File conflict awaiting confirmation — press Tab to resolve", "有同名文件待确认，按 Tab 处理"))
+		}
 		return nextEvent(run.Events)
 	}
 
