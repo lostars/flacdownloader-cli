@@ -133,6 +133,7 @@ type bodyCacheKey struct {
 	inputVal     string
 	inputAt      int
 	historyLen   int
+	historyPos   int
 	maintenance  bool
 	tableFrame   int
 	coverURL     string
@@ -175,6 +176,7 @@ func (m *Model) currentBodyCacheKey(active page, l uiLayout, bodyHeight int) bod
 		inputVal:     inputVal,
 		inputAt:      m.input.at,
 		historyLen:   len(m.searchHistory),
+		historyPos:   m.historyPos,
 		maintenance:  m.maintenance,
 		tableFrame:   m.tableScroll.frame,
 		coverURL:     m.cover.url,

@@ -195,20 +195,39 @@ func (m *Model) queryLowerLines(innerW, availHistory int) []modalLine {
 		return rows
 	}
 
-	if len(m.searchHistory) > 0 && availHistory > 0 {
-		maxShow := min(len(m.searchHistory), min(6, availHistory))
+	if candidates, filtered := m.historyCandidates(); len(candidates) > 0 && availHistory > 0 {
+		maxShow := min(len(candidates), min(6, availHistory))
 		addRow("", 0)
-		hdr := ansi.Truncate(i18n.T("Recent (↓/↑)", "最近搜索（↓/↑ 选择）"), innerW, "…")
+		var hdrText string
+		switch {
+		case m.historyPos > 0:
+			hdrText = i18n.T("Recent (↓/↑ select · Ctrl+D remove)", "最近搜索（↓/↑ 选择 · Ctrl+D 删除）")
+		case filtered:
+			hdrText = i18n.T("Matching history (↓/↑)", "匹配历史（↓/↑ 选择）")
+		default:
+			hdrText = i18n.T("Recent (↓/↑)", "最近搜索（↓/↑ 选择）")
+		}
+		hdr := ansi.Truncate(hdrText, innerW, "…")
 		addRow(th.mutedText(hdr), ansi.StringWidth(hdr))
 		activeHist := m.historyPos - 1
-		start := 0
-		if activeHist >= maxShow {
-			start = activeHist - maxShow + 1
+		activeSlot := -1
+		if activeHist >= 0 {
+			for slot, idx := range candidates {
+				if idx == activeHist {
+					activeSlot = slot
+					break
+				}
+			}
 		}
-		end := min(len(m.searchHistory), start+maxShow)
-		for i := start; i < end; i++ {
-			item := ansi.Truncate(safe(m.searchHistory[i]), innerW, "…")
-			if i == activeHist {
+		start := 0
+		if activeSlot >= maxShow {
+			start = activeSlot - maxShow + 1
+		}
+		end := min(len(candidates), start+maxShow)
+		for slot := start; slot < end; slot++ {
+			idx := candidates[slot]
+			item := ansi.Truncate(safe(m.searchHistory[idx]), innerW, "…")
+			if idx == activeHist {
 				if gap := innerW - ansi.StringWidth(item); gap > 0 {
 					item += strings.Repeat(" ", gap)
 				}

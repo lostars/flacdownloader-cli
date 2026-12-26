@@ -33,12 +33,42 @@ func (m *Model) insertInto(input *textInput, value string) {
 	input.at += len(text)
 }
 
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
+}
+
+func wordBackward(runes []rune, at int) int {
+	at = min(max(0, at), len(runes))
+	for at > 0 && !isWordRune(runes[at-1]) {
+		at--
+	}
+	for at > 0 && isWordRune(runes[at-1]) {
+		at--
+	}
+	return at
+}
+
+func wordForward(runes []rune, at int) int {
+	at = min(max(0, at), len(runes))
+	for at < len(runes) && !isWordRune(runes[at]) {
+		at++
+	}
+	for at < len(runes) && isWordRune(runes[at]) {
+		at++
+	}
+	return at
+}
+
 func (m *Model) editInput(input *textInput, key tea.KeyPressMsg) bool {
 	switch key.String() {
 	case "left":
 		input.at = max(0, input.at-1)
 	case "right":
 		input.at = min(len(input.value), input.at+1)
+	case "alt+b", "alt+left", "ctrl+left":
+		input.at = wordBackward(input.value, input.at)
+	case "alt+f", "alt+right", "ctrl+right":
+		input.at = wordForward(input.value, input.at)
 	case "home", "ctrl+a":
 		input.at = 0
 	case "end", "ctrl+e":
@@ -46,12 +76,23 @@ func (m *Model) editInput(input *textInput, key tea.KeyPressMsg) bool {
 	case "ctrl+u":
 		clear(input.value)
 		*input = textInput{}
+	case "ctrl+k":
+		if input.at < len(input.value) {
+			clear(input.value[input.at:])
+			input.value = input.value[:input.at]
+		}
+	case "ctrl+w", "alt+backspace":
+		if input.at > 0 {
+			prev := wordBackward(input.value, input.at)
+			input.value = slices.Delete(input.value, prev, input.at)
+			input.at = prev
+		}
 	case "backspace":
 		if input.at > 0 {
 			input.value = slices.Delete(input.value, input.at-1, input.at)
 			input.at--
 		}
-	case "delete":
+	case "delete", "ctrl+d":
 		if input.at < len(input.value) {
 			input.value = slices.Delete(input.value, input.at, input.at+1)
 		}
@@ -91,48 +132,113 @@ func (m *Model) recordSearchHistory(q string) tea.Cmd {
 	return m.persistState()
 }
 
+func (m *Model) historyCandidates() ([]int, bool) {
+	n := len(m.searchHistory)
+	if n == 0 {
+		return nil, false
+	}
+	draft := m.input.value
+	if m.historyPos > 0 {
+		draft = m.historyDraft
+	}
+	prefix := strings.ToLower(strings.TrimSpace(string(draft)))
+	if prefix != "" {
+		matches := make([]int, 0, n)
+		for i, item := range m.searchHistory {
+			if strings.HasPrefix(strings.ToLower(item), prefix) {
+				matches = append(matches, i)
+			}
+		}
+		// Only narrow the list when the prefix actually matches entries and is not just
+		// an exact prefill of the newest history entry (which should still allow browsing all).
+		exactTopOnly := len(matches) == 1 && matches[0] == 0 && strings.EqualFold(m.searchHistory[0], prefix)
+		if len(matches) > 0 && !exactTopOnly {
+			return matches, true
+		}
+	}
+	all := make([]int, n)
+	for i := range n {
+		all[i] = i
+	}
+	return all, false
+}
+
 func (m *Model) historyDown() {
-	if len(m.searchHistory) == 0 {
+	candidates, filtered := m.historyCandidates()
+	if len(candidates) == 0 {
 		return
 	}
-	switch {
-	case m.historyPos == 0:
+	if m.historyPos == 0 {
 		m.historyDraft = slices.Clone(m.input.value)
-		if len(m.searchHistory) > 1 && strings.TrimSpace(string(m.input.value)) == m.searchHistory[0] {
-			m.historyPos = 2
+		if !filtered && len(candidates) > 1 && strings.TrimSpace(string(m.input.value)) == m.searchHistory[candidates[0]] {
+			m.historyPos = candidates[1] + 1
 		} else {
-			m.historyPos = 1
+			m.historyPos = candidates[0] + 1
 		}
-	case m.historyPos < len(m.searchHistory):
-		m.historyPos++
-	default:
-		draft := slices.Clone(m.historyDraft)
-		m.input = textInput{value: draft, at: len(draft)}
-		m.resetHistoryBrowse()
-		return
+	} else {
+		slot := slices.Index(candidates, m.historyPos-1)
+		if slot >= 0 && slot+1 < len(candidates) {
+			m.historyPos = candidates[slot+1] + 1
+		} else {
+			draft := slices.Clone(m.historyDraft)
+			m.input = textInput{value: draft, at: len(draft)}
+			m.resetHistoryBrowse()
+			return
+		}
 	}
 	runes := []rune(m.searchHistory[m.historyPos-1])
 	m.input = textInput{value: runes, at: len(runes)}
 }
 
 func (m *Model) historyUp() {
-	if len(m.searchHistory) == 0 {
+	candidates, _ := m.historyCandidates()
+	if len(candidates) == 0 {
 		return
 	}
-	switch {
-	case m.historyPos == 0:
+	if m.historyPos == 0 {
 		m.historyDraft = slices.Clone(m.input.value)
-		m.historyPos = len(m.searchHistory)
-	case m.historyPos > 1:
-		m.historyPos--
-	default:
-		draft := slices.Clone(m.historyDraft)
-		m.input = textInput{value: draft, at: len(draft)}
-		m.resetHistoryBrowse()
-		return
+		m.historyPos = candidates[len(candidates)-1] + 1
+	} else {
+		slot := slices.Index(candidates, m.historyPos-1)
+		if slot > 0 {
+			m.historyPos = candidates[slot-1] + 1
+		} else {
+			draft := slices.Clone(m.historyDraft)
+			m.input = textInput{value: draft, at: len(draft)}
+			m.resetHistoryBrowse()
+			return
+		}
 	}
 	runes := []rune(m.searchHistory[m.historyPos-1])
 	m.input = textInput{value: runes, at: len(runes)}
+}
+
+func (m *Model) deleteSelectedHistory() tea.Cmd {
+	idx := m.historyPos - 1
+	if idx < 0 || idx >= len(m.searchHistory) {
+		return nil
+	}
+	candidates, _ := m.historyCandidates()
+	slot := slices.Index(candidates, idx)
+	m.searchHistory = slices.Delete(m.searchHistory, idx, idx+1)
+	nextCandidates, _ := m.historyCandidates()
+	if len(nextCandidates) == 0 {
+		draft := slices.Clone(m.historyDraft)
+		m.input = textInput{value: draft, at: len(draft)}
+		m.resetHistoryBrowse()
+	} else {
+		if slot < 0 {
+			slot = 0
+		}
+		if slot >= len(nextCandidates) {
+			slot = len(nextCandidates) - 1
+		}
+		m.historyPos = nextCandidates[slot] + 1
+		runes := []rune(m.searchHistory[m.historyPos-1])
+		m.input = textInput{value: runes, at: len(runes)}
+	}
+	m.showToast(i18n.T("Removed from search history", "已删除该条搜索历史"))
+	return m.persistState()
 }
 
 func (m *Model) edit(key tea.KeyPressMsg) tea.Cmd {
@@ -173,6 +279,10 @@ func (m *Model) edit(key tea.KeyPressMsg) tea.Cmd {
 	case "down":
 		m.historyDown()
 		return nil
+	case "ctrl+d":
+		if m.historyPos > 0 {
+			return m.deleteSelectedHistory()
+		}
 	}
 	if m.editInput(&m.input, key) {
 		m.resetHistoryBrowse()

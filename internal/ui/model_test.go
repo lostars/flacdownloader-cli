@@ -1850,3 +1850,61 @@ func TestVimHorizontalPagingAndChartSwitching(t *testing.T) {
 		t.Fatalf("[ should switch back to Global tab, got idx=%d", m.topTabIdx)
 	}
 }
+
+func TestReadlineInputAndHistoryPrefixAndDelete(t *testing.T) {
+	m := testModel(t, config.Defaults())
+	m.page = query
+
+	// Readline editing: Ctrl+W, Alt+B/Alt+F, Ctrl+K, Ctrl+D.
+	m.input = textInput{value: []rune("ed sheeran divide"), at: 17}
+	m.Update(tea.KeyPressMsg(tea.Key{Code: 'w', Mod: tea.ModCtrl}))
+	if got := string(m.input.value); got != "ed sheeran " || m.input.at != 11 {
+		t.Fatalf("Ctrl+W got %q at=%d", got, m.input.at)
+	}
+	m.Update(tea.KeyPressMsg(tea.Key{Code: 'b', Mod: tea.ModAlt}))
+	if m.input.at != 3 {
+		t.Fatalf("Alt+B expected cursor at 3, got %d", m.input.at)
+	}
+	m.Update(tea.KeyPressMsg(tea.Key{Code: 'k', Mod: tea.ModCtrl}))
+	if got := string(m.input.value); got != "ed " || m.input.at != 3 {
+		t.Fatalf("Ctrl+K got %q at=%d", got, m.input.at)
+	}
+	m.Update(tea.KeyPressMsg(tea.Key{Code: 'a', Mod: tea.ModCtrl}))
+	m.Update(tea.KeyPressMsg(tea.Key{Code: 'f', Mod: tea.ModAlt}))
+	if m.input.at != 2 {
+		t.Fatalf("Alt+F expected cursor at 2, got %d", m.input.at)
+	}
+	m.Update(tea.KeyPressMsg(tea.Key{Code: 'd', Mod: tea.ModCtrl}))
+	if got := string(m.input.value); got != "ed" {
+		t.Fatalf("Ctrl+D (not browsing history) should delete forward char, got %q", got)
+	}
+
+	// Prefix-filtered history browsing.
+	m.searchHistory = []string{"daft punk", "radiohead", "daft live"}
+	m.input = textInput{value: []rune("da"), at: 2}
+	m.Update(key(tea.KeyDown))
+	if got := string(m.input.value); got != "daft punk" || m.historyPos != 1 {
+		t.Fatalf("prefix Down #1 got %q pos=%d", got, m.historyPos)
+	}
+	m.Update(key(tea.KeyDown))
+	if got := string(m.input.value); got != "daft live" || m.historyPos != 3 {
+		t.Fatalf("prefix Down #2 should skip radiohead and jump to daft live, got %q pos=%d", got, m.historyPos)
+	}
+
+	// Ctrl+D while browsing deletes highlighted entry and persists state.
+	_, saveCmd := m.Update(tea.KeyPressMsg(tea.Key{Code: 'd', Mod: tea.ModCtrl}))
+	if saveCmd == nil {
+		t.Fatal("expected persistState cmd after deleting history item")
+	}
+	if len(m.searchHistory) != 2 || m.searchHistory[0] != "daft punk" || m.searchHistory[1] != "radiohead" {
+		t.Fatalf("unexpected history after Ctrl+D delete: %v", m.searchHistory)
+	}
+	if got := string(m.input.value); got != "daft punk" || m.historyPos != 1 {
+		t.Fatalf("expected selection to stay on remaining matching item, got %q pos=%d", got, m.historyPos)
+	}
+	// Deleting the last matching item falls back cleanly (either draft or remaining history).
+	m.Update(tea.KeyPressMsg(tea.Key{Code: 'd', Mod: tea.ModCtrl}))
+	if len(m.searchHistory) != 1 || m.searchHistory[0] != "radiohead" {
+		t.Fatalf("unexpected history after second delete: %v", m.searchHistory)
+	}
+}
