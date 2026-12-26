@@ -463,14 +463,18 @@ func (m *Model) exitVisual(commit bool) {
 	}
 	if !commit && m.visualBase != nil {
 		m.selected = m.visualBase
-		m.catalogRev++
 	}
 	m.visualMode = false
 	m.visualBase = nil
+	m.catalogRev++
 }
 
 func (m *Model) applyVisualRange() {
 	if !m.visualMode {
+		return
+	}
+	list := m.selectableTracks()
+	if len(list) == 0 {
 		return
 	}
 	next := make(map[int]bool, len(m.visualBase)+4)
@@ -480,8 +484,8 @@ func (m *Model) applyVisualRange() {
 		}
 	}
 	lo, hi := min(m.visualAnchor, m.cursor), max(m.visualAnchor, m.cursor)
-	indices := m.visibleIndices(albumTracks)
-	total := len(m.album.Tracks)
+	indices := m.visibleIndices(m.page)
+	total := len(list)
 	for pos := lo; pos <= hi; pos++ {
 		if pos < 0 {
 			continue
@@ -496,7 +500,7 @@ func (m *Model) applyVisualRange() {
 			continue
 		}
 		if m.visualValue {
-			if m.album.Tracks[real].Available() {
+			if list[real].Available() {
 				next[real] = true
 			}
 		} else {
@@ -636,6 +640,11 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 		if m.filterQuery != "" {
 			m.clearFilter()
 			return nil
+		}
+		if m.page == tracks && m.selectedTrackCount() > 0 {
+			clear(m.selected)
+			m.catalogRev++
+			return m.showToast(i18n.T("Cleared selection", "已清空选择"))
 		}
 		if m.loading {
 			m.cancelLoad()
@@ -778,17 +787,20 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 			}
 		}
 	case "space":
-		if m.page == albumTracks {
+		if list := m.selectableTracks(); len(list) > 0 {
 			if m.visualMode {
 				m.exitVisual(true)
-				return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", len(m.selected), len(m.album.Tracks)))
+				return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", m.selectedTrackCount(), m.availableTrackCount()))
 			}
-			if real := m.realIndex(albumTracks, m.cursor); real >= 0 {
-				if !m.album.Tracks[real].Available() {
+			if real := m.realIndex(m.page, m.cursor); real >= 0 && real < len(list) {
+				if !list[real].Available() {
 					if m.cursor+1 < count {
 						m.cursor++
 					}
 					return m.showToast(i18n.T("This track is unavailable in the current region", "此曲在当前地区不可用"))
+				}
+				if m.selected == nil {
+					m.selected = make(map[int]bool)
 				}
 				if m.selected[real] {
 					delete(m.selected, real)
@@ -803,12 +815,12 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 			}
 		}
 	case "v":
-		if m.page == albumTracks {
+		if list := m.selectableTracks(); len(list) > 0 {
 			if m.visualMode {
 				m.exitVisual(true)
 				return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", m.selectedTrackCount(), m.availableTrackCount()))
 			}
-			if real := m.realIndex(albumTracks, m.cursor); real >= 0 {
+			if real := m.realIndex(m.page, m.cursor); real >= 0 && real < len(list) {
 				base := make(map[int]bool, len(m.selected))
 				for idx, sel := range m.selected {
 					if sel {
@@ -823,9 +835,9 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 			}
 		}
 	case "a":
-		if m.page == albumTracks && !m.visualMode {
-			vis := m.visibleIndices(albumTracks)
-			total := len(m.album.Tracks)
+		if list := m.selectableTracks(); len(list) > 0 && !m.visualMode {
+			vis := m.visibleIndices(m.page)
+			total := len(list)
 			if vis != nil {
 				total = len(vis)
 			}
@@ -836,7 +848,7 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 				if vis != nil {
 					idx = vis[pos]
 				}
-				if !m.album.Tracks[idx].Available() {
+				if !list[idx].Available() {
 					continue
 				}
 				availVisible++
@@ -847,12 +859,15 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 			if availVisible == 0 {
 				return m.showToast(i18n.T("No available tracks to select", "当前没有可选的可用曲目"))
 			}
+			if m.selected == nil {
+				m.selected = make(map[int]bool, availVisible)
+			}
 			for pos := range total {
 				idx := pos
 				if vis != nil {
 					idx = vis[pos]
 				}
-				if !m.album.Tracks[idx].Available() {
+				if !list[idx].Available() {
 					delete(m.selected, idx)
 					continue
 				}
@@ -870,7 +885,7 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 			return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", m.selectedTrackCount(), m.availableTrackCount()))
 		}
 	case "u":
-		if m.page == albumTracks && !m.visualMode {
+		if len(m.selectableTracks()) > 0 && !m.visualMode {
 			clear(m.selected)
 			m.status = ""
 			m.catalogRev++
@@ -883,6 +898,9 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 func (m *Model) enter() tea.Cmd {
 	switch m.page {
 	case tracks:
+		if m.selectedTrackCount() > 0 {
+			return m.selectMarkedTracks(false)
+		}
 		if real := m.realIndex(tracks, m.cursor); real >= 0 {
 			t := m.tracks[real]
 			return m.selectTrack(t, m.topMode, false)
@@ -919,6 +937,9 @@ func (m *Model) quickDownload(fallbackEnter bool) tea.Cmd {
 	}
 	switch m.page {
 	case tracks:
+		if m.selectedTrackCount() > 0 {
+			return m.selectMarkedTracks(true)
+		}
 		if real := m.realIndex(tracks, m.cursor); real >= 0 {
 			return m.selectTrack(m.tracks[real], m.topMode, true)
 		}
@@ -941,6 +962,28 @@ func (m *Model) quickDownload(fallbackEnter bool) tea.Cmd {
 	case albumTracks:
 		return m.selectAlbumTracks(true)
 	}
+	return nil
+}
+
+func (m *Model) selectMarkedTracks(autoPrefer bool) tea.Cmd {
+	candidates := make([]site.Track, 0, len(m.selected))
+	for i, t := range m.tracks {
+		if m.selected[i] && t.Available() {
+			candidates = append(candidates, t)
+		}
+	}
+	if len(candidates) == 0 {
+		m.candidates = nil
+		m.status = i18n.T("Please select at least one track", "请至少选择一首曲目")
+		return nil
+	}
+	if len(candidates) == 1 {
+		return m.selectTrack(candidates[0], m.topMode, autoPrefer)
+	}
+	if autoPrefer {
+		return m.batchResolveAndEnqueue(candidates, m.cfg.PreferPolicy, m.topMode)
+	}
+	m.openBatchFormatModal(candidates)
 	return nil
 }
 
@@ -1030,6 +1073,18 @@ func (m *Model) openFormatModal(candidates []site.Track, options []site.Format, 
 	m.candidates = candidates
 	m.formats = options
 	m.formatFromAlbum = fromAlbum
+	m.formatBatchPolicy = false
+	m.formatCursor = 0
+	m.formatScrollOff = 0
+	m.formatOpen = true
+	m.status = ""
+}
+
+func (m *Model) openBatchFormatModal(candidates []site.Track) {
+	m.candidates = candidates
+	m.formats = batchPolicyFormats()
+	m.formatFromAlbum = false
+	m.formatBatchPolicy = true
 	m.formatCursor = 0
 	m.formatScrollOff = 0
 	m.formatOpen = true
@@ -1039,6 +1094,7 @@ func (m *Model) openFormatModal(candidates []site.Track, options []site.Format, 
 func (m *Model) closeFormatModal() {
 	m.formatOpen = false
 	m.formatFromAlbum = false
+	m.formatBatchPolicy = false
 	m.formatCursor = 0
 	m.formatScrollOff = 0
 }
@@ -1212,7 +1268,11 @@ func (m *Model) confirmFormat() tea.Cmd {
 	format := m.formats[m.formatCursor]
 	candidates := m.candidates
 	fromAlbum := m.formatFromAlbum
+	batchPolicy := m.formatBatchPolicy
 	m.closeFormatModal()
+	if batchPolicy {
+		return m.batchResolveAndEnqueue(candidates, string(format.ID), m.topMode)
+	}
 	return m.enqueueCandidates(candidates, format, fromAlbum)
 }
 

@@ -52,6 +52,7 @@ type Model struct {
 	detailBack            page
 	formatOpen            bool
 	formatFromAlbum       bool
+	formatBatchPolicy     bool
 	formatCursor          int
 	formatScrollOff       int
 	source                site.Source

@@ -494,7 +494,8 @@ func (m *Model) statusLine(active page, l uiLayout) string {
 	leftBuf.WriteString(pill)
 	leftW += ansi.StringWidth(modeLabel) + 2
 
-	if active == albumTracks && len(m.album.Tracks) > 0 {
+	if (active == albumTracks && len(m.album.Tracks) > 0) ||
+		(active == tracks && (m.visualMode || m.selectedTrackCount() > 0) && len(m.tracks) > 0) {
 		selectedCount := m.selectedTrackCount()
 		availCount := m.availableTrackCount()
 		selText := i18n.Tf("Selected %d/%d", "已选 %d/%d", selectedCount, availCount)
@@ -505,8 +506,8 @@ func (m *Model) statusLine(active page, l uiLayout) string {
 		leftBuf.WriteString(th.statusFill(2))
 		leftBuf.WriteString(th.statusText(selTone, selText))
 		leftW += 2 + ansi.StringWidth(selText)
-		if unavail := len(m.album.Tracks) - availCount; unavail > 0 {
-			uText := i18n.Tf("%d unavailable", "%d 首地区不可用", unavail)
+		if totalTracks := len(m.selectableTracks()); totalTracks > availCount {
+			uText := i18n.Tf("%d unavailable", "%d 首地区不可用", totalTracks-availCount)
 			leftBuf.WriteString(th.statusFill(2))
 			leftBuf.WriteString(th.statusText(toneWarn, uText))
 			leftW += 2 + ansi.StringWidth(uText)
@@ -857,6 +858,12 @@ func (m *Model) shortcutBar(active page, width int) string {
 			add("Tab", "Queue", "队列", true)
 		}
 	case tracks, albums:
+		if active == tracks && m.visualMode {
+			add("j/k", "Range", "框选", true)
+			add("v/Enter", "Confirm", "确认", true)
+			add("Esc", "Cancel", "取消", true)
+			break
+		}
 		add("Enter", "Open", "打开", true)
 		if m.cfg.PreferPolicy != "" {
 			add("d", "Quick", "偏好下载", true)
@@ -965,9 +972,20 @@ func renderShortcuts(items []shortcut, width int, th theme) string {
 	return ansi.Truncate(strings.Join(keys, " "), width, "")
 }
 
+func (m *Model) selectableTracks() []site.Track {
+	switch m.page {
+	case albumTracks:
+		return m.album.Tracks
+	case tracks:
+		return m.tracks
+	default:
+		return nil
+	}
+}
+
 func (m *Model) selectedTrackCount() int {
 	n := 0
-	for i, t := range m.album.Tracks {
+	for i, t := range m.selectableTracks() {
 		if m.selected[i] && t.Available() {
 			n++
 		}
@@ -977,7 +995,7 @@ func (m *Model) selectedTrackCount() int {
 
 func (m *Model) availableTrackCount() int {
 	n := 0
-	for _, t := range m.album.Tracks {
+	for _, t := range m.selectableTracks() {
 		if t.Available() {
 			n++
 		}

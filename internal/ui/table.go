@@ -116,7 +116,12 @@ func (m *Model) buildCatalogTable(width int) table {
 	indices := m.visibleIndices(m.page)
 	switch m.page {
 	case tracks:
-		columns := []column{trackName, artist, quality}
+		showSel := m.visualMode || m.selectedTrackCount() > 0
+		columns := make([]column, 0, 5)
+		if showSel {
+			columns = append(columns, column{label: i18n.T("Sel", "选")})
+		}
+		columns = append(columns, trackName, artist, quality)
 		if m.topMode {
 			columns = append(columns, column{label: i18n.T("Source", "来源")})
 		}
@@ -133,13 +138,23 @@ func (m *Model) buildCatalogTable(width int) table {
 			}
 			t := m.tracks[idx]
 			qLabel := trackQuality(t)
+			marker, markerTone := "·", toneMuted
 			titleTone, artistTone, qTone := toneDefault, toneDefault, toneDefault
 			if !t.Available() {
+				marker, markerTone = "×", toneMuted
 				qLabel = i18n.T("Unavailable", "地区不可用")
 				titleTone, artistTone, qTone = toneMuted, toneMuted, toneWarn
+			} else if m.selected[idx] {
+				marker, markerTone = "✓", toneOK
 			}
-			row := []string{t.Title, t.Artist, qLabel}
-			rowTones := []cellTone{titleTone, artistTone, qTone}
+			row := make([]string, 0, len(columns))
+			rowTones := make([]cellTone, 0, len(columns))
+			if showSel {
+				row = append(row, marker)
+				rowTones = append(rowTones, markerTone)
+			}
+			row = append(row, t.Title, t.Artist, qLabel)
+			rowTones = append(rowTones, titleTone, artistTone, qTone)
 			if m.topMode {
 				row = append(row, t.Source.String())
 				rowTones = append(rowTones, toneMuted)

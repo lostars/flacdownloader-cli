@@ -23,10 +23,13 @@ type loaded struct {
 	openFormats  bool
 	autoPrefer   bool
 	enqueueAlbum bool
+	enqueueBatch bool
 	fromAlbum    bool
 	err          error
 	appendPage   bool
 	tracks       []site.Track
+	batchTasks   []download.Task
+	batchFailed  int
 	topCharts    *site.TopCharts
 	albums       []site.Album
 	album        site.Album
@@ -118,6 +121,8 @@ func (m *Model) switchTopTab(idx int) tea.Cmd {
 	m.tracks = m.topTabs[idx].Tracks
 	m.cursor = 0
 	m.scrollOff = 0
+	m.selected = nil
+	m.exitVisual(false)
 	m.clearFilter()
 	m.status = ""
 	m.catalogRev++
@@ -192,6 +197,8 @@ func (m *Model) switchResultPage(idx int) tea.Cmd {
 	m.resultPageIdx = idx
 	m.cursor = 0
 	m.scrollOff = 0
+	m.selected = nil
+	m.exitVisual(false)
 	m.clearFilter()
 	m.status = ""
 	if m.page == tracks && idx >= 0 && idx < len(m.trackPages) {
@@ -315,6 +322,67 @@ func (m *Model) selectTrack(t site.Track, resolve, autoPrefer bool) tea.Cmd {
 	})
 }
 
+func batchPolicyFormats() []site.Format {
+	return []site.Format{
+		{ID: "max", Label: i18n.T("MAX · Best available per track", "MAX · 每首自动匹配最高可用音质")},
+		{ID: "flac_high", Label: i18n.T("FLAC HIGH · 24-bit Hi-Res (auto-fallback)", "FLAC HIGH · Hi-Res 无损（不可用自动降级）")},
+		{ID: "flac_cd", Label: i18n.T("FLAC CD · 16-bit/44.1kHz (auto-fallback)", "FLAC CD · CD 无损（不可用自动降级）")},
+		{ID: "mp3_320", Label: i18n.T("MP3 320 · 320 kbps (auto-fallback)", "MP3 320 · 320 kbps（不可用自动降级）")},
+		{ID: "mp3_128", Label: i18n.T("MP3 128 · 128 kbps (auto-fallback)", "MP3 128 · 128 kbps（不可用自动降级）")},
+	}
+}
+
+func (m *Model) batchResolveAndEnqueue(candidates []site.Track, policy string, resolve bool) tea.Cmd {
+	batch := append([]site.Track(nil), candidates...)
+	return m.load(func(ctx context.Context) loaded {
+		tasks := make([]download.Task, 0, len(batch))
+		failed := 0
+		var firstErr error
+		for _, t := range batch {
+			if ctx.Err() != nil {
+				return loaded{err: ctx.Err()}
+			}
+			if !t.Available() {
+				failed++
+				continue
+			}
+			cur := t
+			if resolve && cur.Source != site.Deezer {
+				enriched, err := m.client.Resolve(ctx, cur.Source, cur.URL)
+				if err != nil {
+					if firstErr == nil {
+						firstErr = err
+					}
+					failed++
+					continue
+				}
+				cur = enriched
+			}
+			opts, err := m.client.Formats(ctx, cur)
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				failed++
+				continue
+			}
+			format, ok := site.SelectFormat(opts, policy)
+			if !ok {
+				failed++
+				continue
+			}
+			tasks = append(tasks, download.Task{Track: cur, Format: format})
+		}
+		if len(tasks) == 0 {
+			if firstErr != nil {
+				return loaded{err: firstErr}
+			}
+			return loaded{err: i18n.Error("no downloadable format available for selected tracks", "所选曲目没有可下载的音质格式")}
+		}
+		return loaded{enqueueBatch: true, batchTasks: tasks, batchFailed: failed}
+	})
+}
+
 func (m *Model) finishLoad(msg loaded) tea.Cmd {
 	if msg.id != m.requestID || !m.loading {
 		return nil
@@ -355,6 +423,9 @@ func (m *Model) finishLoad(msg loaded) tea.Cmd {
 		}
 		return cmd
 	}
+	if msg.enqueueBatch {
+		return m.enqueueBatchTracks(msg.batchTasks, msg.batchFailed)
+	}
 	if msg.openFormats {
 		if msg.autoPrefer && strings.TrimSpace(m.cfg.PreferPolicy) != "" {
 			return m.enqueueWithPreferPolicy(msg.tracks, msg.formats, msg.fromAlbum)
@@ -370,6 +441,7 @@ func (m *Model) finishLoad(msg loaded) tea.Cmd {
 	m.exitVisual(false)
 	switch msg.dest {
 	case tracks:
+		m.selected = nil
 		if msg.topCharts != nil {
 			m.topMode = true
 			m.topCharts = *msg.topCharts

@@ -739,6 +739,11 @@ func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
 					helpEntry{"h / l / ← / → / [ / ]", i18n.T("Prev / Next page", "上一页 / 下一页")},
 				)
 			}
+			if active == tracks {
+				entries = append(entries,
+					helpEntry{"Space / v / a / u", i18n.T("Multi-select tracks", "多选曲目批量入队")},
+				)
+			}
 			entries = append(entries,
 				helpEntry{"Ctrl+S / S", i18n.T("Switch source & re-search", "原地切源并重搜")},
 				helpEntry{"y", i18n.T("Copy link (OSC 52)", "复制链接（OSC 52）")},

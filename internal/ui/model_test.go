@@ -2104,3 +2104,96 @@ func TestCtrlRHotReloadsConfigAndResumesNeedsGrant(t *testing.T) {
 		t.Fatalf("expected reload + resume toast, got %q", m.note)
 	}
 }
+
+func TestTrackListMultiSelectBatchEnqueue(t *testing.T) {
+	client := site.New(&http.Client{Transport: audioTestTransport(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/api/qobuz/track":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"id":101,"title":"QSong","artist":"QArt","url":"https://open.qobuz.com/track/101","hires":true,"bitDepth":24,"samplingRate":96}`)),
+			}, nil
+		case "/api/qobuz/formats":
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"formats":[{"id":"27","label":"FLAC 24-bit / 96 kHz"},{"id":"6","label":"FLAC CD"}]}`)),
+			}, nil
+		default:
+			t.Fatalf("unexpected request: %s", r.URL)
+			return nil, nil
+		}
+	})}, 0)
+
+	m := testModel(t, config.Defaults())
+	m.client = client
+	// Cancel context before enqueuing so Dispatch doesn't launch live download HTTP requests.
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	m.ctx = canceledCtx
+
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	m.page = tracks
+	m.topMode = true
+	m.tracks = []site.Track{
+		{ID: "101", Title: "QSong", Artist: "QArt", Source: site.Qobuz, URL: "https://open.qobuz.com/track/101", Hires: true, BitDepth: 24, SamplingRate: 96},
+		{ID: "202", Title: "DSong", Artist: "DArt", Source: site.Deezer, URL: "https://www.deezer.com/track/202"},
+		{ID: "303", Title: "DSong2", Artist: "DArt2", Source: site.Deezer, URL: "https://www.deezer.com/track/303"},
+	}
+
+	// Space toggles track 0 and advances cursor to 1; second Space toggles track 1 and advances to 2.
+	m.Update(key(tea.KeySpace))
+	m.Update(key(tea.KeySpace))
+	if m.selectedTrackCount() != 2 || !m.selected[0] || !m.selected[1] || m.cursor != 2 {
+		t.Fatalf("unexpected multi-select state: count=%d sel=%v cursor=%d", m.selectedTrackCount(), m.selected, m.cursor)
+	}
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "已选 2/3") || !strings.Contains(view, "✓") {
+		t.Fatalf("expected selection indicator in tracks view:\n%s", view)
+	}
+
+	// Enter opens unified 5-tier quality modal for heterogeneous multi-selection.
+	m.Update(key(tea.KeyEnter))
+	if !m.formatOpen || !m.formatBatchPolicy || len(m.formats) != 5 {
+		t.Fatalf("expected unified 5-tier batch format modal, open=%v batch=%v len=%d", m.formatOpen, m.formatBatchPolicy, len(m.formats))
+	}
+
+	// Pick tier 3 (FLAC CD -> flac_cd) and execute batch resolution command.
+	m.ctx = t.Context() // allow resolve HTTP mock to succeed
+	_, cmd := m.Update(key('3'))
+	m.ctx = canceledCtx // prevent actual downloads from dispatching on finishLoad
+	var runBatch func(tea.Cmd)
+	runBatch = func(c tea.Cmd) {
+		if c == nil {
+			return
+		}
+		msg := c()
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, sub := range batch {
+				runBatch(sub)
+			}
+			return
+		}
+		if ld, ok := msg.(loaded); ok {
+			m.Update(ld)
+		}
+	}
+	runBatch(cmd)
+
+	if len(m.queue.sched.Jobs) != 2 {
+		t.Fatalf("expected 2 independent single-track jobs, got %d: %+v", len(m.queue.sched.Jobs), m.queue.sched.Jobs)
+	}
+	// Selection order preserved at top of queue: QSong first, DSong second.
+	j0, j1 := m.queue.sched.Jobs[0], m.queue.sched.Jobs[1]
+	if j0.Source != site.Qobuz || j0.Tracks[0].Task.Format.ID != "6" {
+		t.Fatalf("expected job 0 Qobuz FLAC CD (format 6), got %+v", j0)
+	}
+	if j1.Source != site.Deezer || j1.Tracks[0].Task.Format.ID != "flac" {
+		t.Fatalf("expected job 1 Deezer FLAC, got %+v", j1)
+	}
+	if m.selectedTrackCount() != 0 {
+		t.Fatalf("expected selection cleared after batch enqueue, got %d", m.selectedTrackCount())
+	}
+	if !strings.Contains(m.note, "已批量加入 2 首曲目") {
+		t.Fatalf("expected batch enqueue toast, got %q", m.note)
+	}
+}

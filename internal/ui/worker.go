@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -219,6 +220,47 @@ func (m *Model) enqueue(tasks []download.Task, name string) tea.Cmd {
 	q.rev++
 	m.bodyCache = nil
 	m.showAdded()
+	return tea.Batch(m.startQueued(), m.persistState())
+}
+
+func (m *Model) enqueueBatchTracks(tasks []download.Task, failed int) tea.Cmd {
+	if len(tasks) == 0 {
+		return nil
+	}
+	m.syncScheduler()
+	q := &m.queue
+	resolvedOut := download.ResolveOutputDir(m.cfg.OutputDir)
+	// Prepend in reverse order so the top-to-bottom selection order is preserved at the top of the queue.
+	for _, task := range slices.Backward(tasks) {
+		name := strings.TrimSpace(trackTitle(task.Track))
+		job := queueItem{
+			Title:          name,
+			Name:           name,
+			Artist:         strings.TrimSpace(task.Track.Artist),
+			Source:         task.Track.Source,
+			Quality:        strings.TrimSpace(task.Format.Label),
+			OutputDir:      m.cfg.OutputDir,
+			ResolvedOutput: resolvedOut,
+			Tracks:         []queueTrack{{Task: task}},
+		}
+		q.sched.AddJob(job, true)
+	}
+	if q.open && len(q.sched.Jobs) > len(tasks) {
+		q.cursor = min(q.cursor+len(tasks), len(q.sched.Jobs)-1)
+	} else {
+		q.cursor = 0
+		q.scrollOff = 0
+	}
+	clear(m.selected)
+	m.catalogRev++
+	q.rev++
+	m.bodyCache = nil
+	m.showAdded()
+	if failed > 0 {
+		m.showToast(i18n.Tf("Enqueued %d track(s) (%d skipped)", "已批量加入 %d 首曲目（跳过 %d 首）", len(tasks), failed))
+	} else {
+		m.showToast(i18n.Tf("Enqueued %d track(s)", "已批量加入 %d 首曲目", len(tasks)))
+	}
 	return tea.Batch(m.startQueued(), m.persistState())
 }
 
