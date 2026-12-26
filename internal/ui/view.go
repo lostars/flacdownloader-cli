@@ -380,20 +380,30 @@ func (m *Model) headerLines(active page, l uiLayout) []string {
 	}
 	output := i18n.T("Output ", "下载目录 ") + outPath
 	rightPlain := output
+	rightStyled := th.mutedText(output)
 	if m.debug {
 		grant := safe(m.grantStatus())
 		if active == query && m.isHomeQuery() {
 			rightPlain = grant + " · " + output
+			rightStyled = th.mutedText(rightPlain)
 		} else {
 			rightPlain = grant
+			rightStyled = th.mutedText(rightPlain)
 		}
+	} else if compact, tone := m.grantStatusCompact(); compact != "" {
+		compactSafe := safe(compact)
+		compactStyled := th.mutedText(compactSafe)
+		if tone == toneWarn {
+			compactStyled = th.warnText(compactSafe)
+		}
+		rightPlain = compactSafe + " · " + output
+		rightStyled = compactStyled + th.mutedText(" · "+output)
 	}
 	var preferPlain, preferStyled string
 	if lbl := config.PreferPolicyLabel(m.cfg.PreferPolicy); lbl != "" {
 		preferPlain = i18n.T("Prefer ", "偏好 ") + lbl
 		preferStyled = th.okText(preferPlain)
 	}
-	rightStyled := th.mutedText(rightPlain)
 	rightW := ansi.StringWidth(rightPlain)
 	if preferStyled != "" {
 		rightStyled = preferStyled + th.mutedText(" · ") + rightStyled

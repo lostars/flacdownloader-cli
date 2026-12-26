@@ -139,8 +139,8 @@ func TestHomeSettingsAndShortcutsEachUseOneLine(t *testing.T) {
 	m.remain = &remaining
 	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
 	header := strings.Join(lines[:2], " ")
-	if !strings.Contains(header, "下载目录") || strings.Contains(header, "fd_sp") || strings.Contains(header, "剩余解析额度") {
-		t.Fatalf("default header should show only output dir, got: %q", lines[:2])
+	if !strings.Contains(header, "下载目录") || !strings.Contains(header, "fd_sp ") || !strings.Contains(header, "(余98)") || strings.Contains(header, "fd_sp 有效至") {
+		t.Fatalf("default header should show compact fd_sp status and output dir, got: %q", lines[:2])
 	}
 	m.SetDebug(true)
 	debugLines := strings.Split(ansi.Strip(m.View().Content), "\n")
@@ -346,14 +346,20 @@ func TestEnglishLocaleUI(t *testing.T) {
 	m := New(t.Context(), site.NewWithDownloadLimit(nil, 0, cfg.DownloadConcurrency), cfg, paths)
 
 	home := ansi.Strip(m.View().Content)
-	if strings.Contains(home, "fd_sp") {
-		t.Errorf("default English home view should hide fd_sp status:\n%s", home)
-	}
-	for _, want := range []string{"Output ./downloads", "Qobuz Tracks", "Ctrl+S", "Charts", "Queue 0", "Tab Queue"} {
+	for _, want := range []string{"fd_sp unset", "Output ./downloads", "Qobuz Tracks", "Ctrl+S", "Charts", "Queue 0", "Tab Queue"} {
 		if !strings.Contains(home, want) {
 			t.Errorf("English home view missing %q:\n%s", want, home)
 		}
 	}
+	// When bypass server is configured, normal header hides fd_sp expiry status.
+	m.cfg.CFBypassForScrapingServer = "http://127.0.0.1:8000"
+	m.bodyCache = nil
+	bypassHome := ansi.Strip(m.View().Content)
+	if strings.Contains(bypassHome, "fd_sp") {
+		t.Errorf("normal header should hide fd_sp when bypass server is configured:\n%s", bypassHome)
+	}
+	m.cfg.CFBypassForScrapingServer = ""
+	m.bodyCache = nil
 	m.SetDebug(true)
 	debugHome := ansi.Strip(m.View().Content)
 	for _, want := range []string{"fd_sp not configured", "Output ./downloads"} {

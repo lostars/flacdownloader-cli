@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -620,17 +621,64 @@ func (m *Model) spinnerClock() tea.Cmd {
 	return tea.Tick(100*time.Millisecond, func(time.Time) tea.Msg { return spinnerTick{} })
 }
 
+func (m *Model) grantStatusCompact() (string, cellTone) {
+	if strings.TrimSpace(m.cfg.CFBypassForScrapingServer) != "" {
+		if m.remain != nil {
+			tone := toneMuted
+			if *m.remain <= 2 {
+				tone = toneWarn
+			}
+			return i18n.Tf("Quota %d", "额度 %d", *m.remain), tone
+		}
+		return "", toneDefault
+	}
+	if m.grantExpiry.IsZero() {
+		return i18n.T("fd_sp unset", "fd_sp 未配置"), toneWarn
+	}
+	if !m.grantExpiry.After(m.statusNow) {
+		return i18n.T("fd_sp expired", "fd_sp 已过期"), toneWarn
+	}
+	if m.queue.sched.GrantRejected {
+		return i18n.T("fd_sp renew", "fd_sp 需更新"), toneWarn
+	}
+	left := m.grantExpiry.Sub(m.statusNow)
+	var dur string
+	switch {
+	case left >= time.Hour:
+		dur = fmt.Sprintf("%dh%02dm", int(left/time.Hour), int((left%time.Hour)/time.Minute))
+	case left >= time.Minute:
+		dur = fmt.Sprintf("%dm", int((left+time.Minute-1)/time.Minute))
+	default:
+		dur = "<1m"
+	}
+	label := "fd_sp " + dur
+	tone := toneMuted
+	if left <= 5*time.Minute {
+		tone = toneWarn
+	}
+	if m.remain != nil {
+		label += i18n.Tf(" (%d)", " (余%d)", *m.remain)
+		if *m.remain <= 2 {
+			tone = toneWarn
+		}
+	}
+	return label, tone
+}
+
 func (m *Model) statusClock() tea.Cmd {
-	grantValid := m.debug && m.grantExpiry.After(m.statusNow)
+	debugGrant := m.debug && m.grantExpiry.After(m.statusNow)
+	compactGrant := !m.debug && strings.TrimSpace(m.cfg.CFBypassForScrapingServer) == "" && m.grantExpiry.After(m.statusNow)
 	toastActive := !m.toastUntil.IsZero() && m.toastUntil.After(m.statusNow)
 	addedActive := !m.addedUntil.IsZero() && m.addedUntil.After(m.statusNow)
-	if m.statusPending || m.quitting || (!grantValid && !toastActive && !addedActive && len(m.queue.sched.Runs) == 0 && m.queue.cooldown().IsZero()) {
+	if m.statusPending || m.quitting || (!debugGrant && !compactGrant && !toastActive && !addedActive && len(m.queue.sched.Runs) == 0 && m.queue.cooldown().IsZero()) {
 		return nil
 	}
 	m.statusPending = true
 	delay := time.Second
-	if len(m.queue.sched.Runs) == 0 {
-		if grantValid {
+	if len(m.queue.sched.Runs) == 0 && !debugGrant && !toastActive && !addedActive && m.queue.cooldown().IsZero() && compactGrant {
+		delay = min(30*time.Second, max(time.Second, time.Until(m.grantExpiry)))
+	} else if len(m.queue.sched.Runs) == 0 {
+		if debugGrant {
 			delay = max(0, min(delay, time.Until(m.grantExpiry)))
 		}
 		if toastActive {
