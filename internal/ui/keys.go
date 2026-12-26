@@ -621,7 +621,7 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 			m.closeFormatModal()
 			return nil
 		}
-		if m.page == query && m.queryPick {
+		if m.queryPick {
 			m.queryPick = false
 			return nil
 		}
@@ -644,6 +644,9 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 	}
 	if m.formatOpen && !m.queue.open {
 		return m.formatKey(key)
+	}
+	if m.queryPick && !m.queue.open && m.page != query {
+		return m.sourcePickKey(key)
 	}
 	if m.inputPage() {
 		return m.edit(key)
@@ -719,6 +722,16 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 			return m.showToast(i18n.Tf("Selected %d/%d", "已选 %d/%d 首", m.selectedTrackCount(), m.availableTrackCount()))
 		}
 		return m.quickDownload(k == "shift+enter")
+	case "ctrl+s", "S":
+		if (m.page == tracks || m.page == albums) && !m.visualMode {
+			m.queryPick = true
+			if m.topMode {
+				m.queryPickCursor = len(searchTargets)
+			} else {
+				m.queryPickCursor = m.currentSearchTargetIndex()
+			}
+			return nil
+		}
 	case "/":
 		if m.canFilter(m.page) && !m.visualMode {
 			m.filterActive = true
@@ -1015,6 +1028,57 @@ func (m *Model) closeFormatModal() {
 	m.formatFromAlbum = false
 	m.formatCursor = 0
 	m.formatScrollOff = 0
+}
+
+func (m *Model) sourcePickKey(key tea.KeyPressMsg) tea.Cmd {
+	k := key.String()
+	maxIdx := len(searchTargets)
+	switch k {
+	case "?":
+		m.helpOpen = true
+	case "q":
+		return m.requestQuit()
+	case "ctrl+s", "S":
+		m.queryPick = false
+	case "up", "k":
+		m.queryPickCursor = max(0, m.queryPickCursor-1)
+	case "down", "j":
+		m.queryPickCursor = min(maxIdx, m.queryPickCursor+1)
+	case "home", "g":
+		m.queryPickCursor = 0
+	case "end", "G":
+		m.queryPickCursor = maxIdx
+	case "1", "2", "3", "4", "5":
+		return m.switchSourceAndSearch(int(k[0] - '1'))
+	case "6":
+		return m.openTopCharts()
+	case "enter":
+		if m.queryPickCursor == len(searchTargets) {
+			return m.openTopCharts()
+		}
+		return m.switchSourceAndSearch(m.queryPickCursor)
+	}
+	return nil
+}
+
+func (m *Model) switchSourceAndSearch(idx int) tea.Cmd {
+	if idx < 0 || idx >= len(searchTargets) {
+		return nil
+	}
+	wasTop := m.topMode
+	statusCmd := m.applySearchTarget(idx)
+	if !wasTop && m.queryText != "" && !strings.Contains(m.queryText, "://") {
+		m.offset, m.more, m.resultPageIdx = 0, false, 0
+		m.trackPages, m.albumPages = nil, nil
+		m.clearFilter()
+		return tea.Batch(statusCmd, m.search(false))
+	}
+	// From Top Charts or without a keyword, open search page ready on the chosen source.
+	m.page = query
+	m.input = textInput{}
+	m.resetHistoryBrowse()
+	m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
+	return statusCmd
 }
 
 func (m *Model) formatKey(key tea.KeyPressMsg) tea.Cmd {

@@ -289,6 +289,10 @@ func (m *Model) View() tea.View {
 		modal, boxW := m.formatModalBox(l.innerWidth, bodyHeight)
 		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, m.theme.noColor)
 	}
+	if m.queryPick && active != query && active != queuePage {
+		modal, boxW := m.sourcePickModalBox(l.innerWidth, bodyHeight)
+		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, m.theme.noColor)
+	}
 	if m.queue.open && m.queue.confirming {
 		modal, boxW := m.conflictModalBox(l.innerWidth, bodyHeight)
 		body = overlayModal(body, modal, boxW, l.padX, l.innerWidth, bodyHeight, m.theme.noColor)
@@ -450,7 +454,7 @@ func (m *Model) modePill(active page) (string, cellTone) {
 		return frame + " " + i18n.T("LOADING", "加载中"), toneWarn
 	case !m.addedUntil.IsZero() && m.addedUntil.After(m.statusNow):
 		return i18n.T("ADDED", "已加入"), toneOK
-	case active == query && m.queryPick:
+	case m.queryPick && active != queuePage:
 		return i18n.T("SOURCE", "选源"), toneWarn
 	case active == query && m.isHomeQuery():
 		return i18n.T("HOME", "首页"), toneAccent
@@ -816,6 +820,13 @@ func (m *Model) shortcutBar(active page, width int) string {
 		add("Tab", "Queue", "队列", false)
 		return renderShortcuts(items, width, m.theme)
 	}
+	if m.queryPick && active != query && active != queuePage {
+		add("Enter", "Select", "确认", true)
+		add("1-6", "Quick", "直选", true)
+		add("Esc", "Cancel", "取消", true)
+		add("Tab", "Queue", "队列", false)
+		return renderShortcuts(items, width, m.theme)
+	}
 	switch active {
 	case query:
 		switch {
@@ -856,6 +867,7 @@ func (m *Model) shortcutBar(active page, width int) string {
 			add("/", "Filter", "筛选", true)
 		}
 		add("Tab", "Queue", "队列", true)
+		add("S", "Source", "切源", false)
 		add("?", "Help", "帮助", false)
 	case albumTracks:
 		if m.visualMode {

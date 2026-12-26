@@ -463,6 +463,86 @@ func (m *Model) formatModalBox(maxW, maxH int) ([]string, int) {
 	return buildModalBox(modalTitle, subtitle, rows, innerW, maxH, th)
 }
 
+func (m *Model) sourcePickModalBox(maxW, maxH int) ([]string, int) {
+	th := m.theme
+	modalTitle := i18n.T("Switch Source (Esc to cancel)", "切换来源（按 Esc 取消）")
+	var subtitle string
+	if !m.topMode && m.queryText != "" && !strings.Contains(m.queryText, "://") {
+		subtitle = i18n.Tf("Re-search: %q", "自动重搜：%q", safe(m.queryText))
+	}
+
+	currentIdx := -1
+	if !m.topMode {
+		currentIdx = m.currentSearchTargetIndex()
+	}
+	type pickRow struct {
+		label   string
+		desc    string
+		current bool
+	}
+	pickRows := make([]pickRow, 0, len(searchTargets)+1)
+	for i, t := range searchTargets {
+		desc := t.desc()
+		if i == currentIdx {
+			desc = i18n.T("current · ", "当前 · ") + desc
+		}
+		pickRows = append(pickRows, pickRow{label: t.label(), desc: desc, current: i == currentIdx})
+	}
+	topDesc := i18n.T("Regional & source charts", "按区域 / 源浏览热门榜单")
+	if m.topMode {
+		topDesc = i18n.T("current · ", "当前 · ") + topDesc
+	}
+	pickRows = append(pickRows, pickRow{
+		label:   i18n.T("Top Charts", "站点榜单"),
+		desc:    topDesc,
+		current: m.topMode,
+	})
+
+	labelW := 0
+	for _, r := range pickRows {
+		labelW = max(labelW, ansi.StringWidth(r.label))
+	}
+	desiredInner := max(ansi.StringWidth(modalTitle), min(52, ansi.StringWidth(subtitle)))
+	for i, r := range pickRows {
+		num := fmt.Sprintf("%d  ", i+1)
+		desiredInner = max(desiredInner, ansi.StringWidth(num)+labelW+3+ansi.StringWidth(r.desc))
+	}
+	innerW := min(desiredInner, max(1, min(60, maxW-4)))
+
+	rows := make([]modalLine, 0, len(pickRows))
+	cur := min(max(0, m.queryPickCursor), len(pickRows)-1)
+	for i, r := range pickRows {
+		pad := strings.Repeat(" ", max(0, labelW-ansi.StringWidth(r.label)))
+		num := fmt.Sprintf("%d  ", i+1)
+		raw := num + r.label + pad
+		if ansi.StringWidth(raw)+3 < innerW {
+			raw += "   " + r.desc
+		}
+		plain := ansi.Truncate(raw, innerW, "…")
+		if i == cur {
+			if gap := innerW - ansi.StringWidth(plain); gap > 0 {
+				plain += strings.Repeat(" ", gap)
+			}
+			rows = append(rows, modalLine{styled: th.selectedItem(plain), width: innerW})
+		} else {
+			styledNum := th.prompt(num)
+			styledLbl := r.label + pad
+			if r.current {
+				styledLbl = th.prompt(r.label) + pad
+			}
+			remW := max(0, innerW-ansi.StringWidth(num)-labelW-3)
+			if remW > 0 {
+				desc := ansi.Truncate(r.desc, remW, "…")
+				rows = append(rows, modalLine{styled: styledNum + styledLbl + "   " + th.mutedText(desc), width: ansi.StringWidth(num) + labelW + 3 + ansi.StringWidth(desc)})
+			} else {
+				trunc := ansi.Truncate(styledNum+styledLbl, innerW, "…")
+				rows = append(rows, modalLine{styled: trunc, width: ansi.StringWidth(trunc)})
+			}
+		}
+	}
+	return buildModalBox(modalTitle, subtitle, rows, innerW, maxH, th)
+}
+
 func (m *Model) quitModalBox(maxW, maxH int) ([]string, int) {
 	th := m.theme
 	modalTitle := i18n.T("Confirm Exit (Esc to cancel)", "确认退出（按 Esc 取消）")
@@ -670,6 +750,7 @@ func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
 				)
 			}
 			entries = append(entries,
+				helpEntry{"Ctrl+S / S", i18n.T("Switch source & re-search", "原地切源并重搜")},
 				helpEntry{"/", i18n.T("Live local filter", "页内实时筛选")},
 			)
 			if m.cfg.PreferPolicy != "" {

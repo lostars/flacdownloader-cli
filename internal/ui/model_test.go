@@ -1908,3 +1908,68 @@ func TestReadlineInputAndHistoryPrefixAndDelete(t *testing.T) {
 		t.Fatalf("unexpected history after second delete: %v", m.searchHistory)
 	}
 }
+
+func TestInPlaceSourceSwitchReSearchesKeyword(t *testing.T) {
+	var requestedPath, requestedQuery string
+	client := site.New(&http.Client{Transport: audioTestTransport(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/status") {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"download":true}`))}, nil
+		}
+		requestedPath = r.URL.Path
+		requestedQuery = r.URL.Query().Get("q")
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"tracks":[{"id":99,"title":"SwitchHit","artist":"Ed Sheeran"}]}`)),
+		}, nil
+	})}, 0)
+
+	m := testModel(t, config.Defaults())
+	m.client = client
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	m.page = tracks
+	m.source = site.Qobuz
+	m.albumMode = false
+	m.queryText = "ed sheeran"
+	m.tracks = []site.Track{{ID: "1", Title: "OldHit", Artist: "Ed Sheeran", Source: site.Qobuz}}
+
+	// Pressing S opens the source picker modal on results page.
+	m.Update(key('S'))
+	if !m.queryPick || m.queryPickCursor != 0 || !m.hasCoverOverlay() {
+		t.Fatalf("S should open source picker modal on results: pick=%v cur=%d overlay=%v", m.queryPick, m.queryPickCursor, m.hasCoverOverlay())
+	}
+	modalView := ansi.Strip(m.View().Content)
+	if !strings.Contains(modalView, "切换来源") || !strings.Contains(modalView, "ed sheeran") {
+		t.Fatalf("expected source picker modal with re-search subtitle:\n%s", modalView)
+	}
+
+	// Pressing 2 selects TIDAL Tracks and triggers an immediate search with queryText.
+	_, cmd := m.Update(key('2'))
+	if m.queryPick || m.source != site.Tidal || m.albumMode || !m.loading {
+		t.Fatalf("expected TIDAL Tracks loading after picking 2: pick=%v src=%v alb=%v loading=%v", m.queryPick, m.source, m.albumMode, m.loading)
+	}
+	if cmd == nil {
+		t.Fatal("expected search cmd batch")
+	}
+	// Run nested batch commands and feed messages back to model.
+	var runCmd func(tea.Cmd)
+	runCmd = func(c tea.Cmd) {
+		if c == nil {
+			return
+		}
+		msg := c()
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, sub := range batch {
+				runCmd(sub)
+			}
+			return
+		}
+		m.Update(msg)
+	}
+	runCmd(cmd)
+	if requestedPath != "/api/tidal/search" || requestedQuery != "ed sheeran" {
+		t.Fatalf("expected /api/tidal/search?q=ed sheeran, got %s q=%q", requestedPath, requestedQuery)
+	}
+	if len(m.tracks) != 1 || m.tracks[0].ID != "99" || m.tracks[0].Source != site.Tidal {
+		t.Fatalf("expected refreshed TIDAL tracks, got %+v", m.tracks)
+	}
+}

@@ -124,7 +124,7 @@ func (m *Model) activeCoverURL() string {
 }
 
 func (m *Model) hasCoverOverlay() bool {
-	return m.helpOpen || m.formatOpen || m.quitConfirm || m.queue.open
+	return m.helpOpen || m.formatOpen || m.quitConfirm || m.queue.open || (m.queryPick && m.page != query)
 }
 
 func (m *Model) coverViewport() (coverViewportInfo, bool) {
