@@ -2197,3 +2197,81 @@ func TestTrackListMultiSelectBatchEnqueue(t *testing.T) {
 		t.Fatalf("expected batch enqueue toast, got %q", m.note)
 	}
 }
+
+func TestRelatedAlbumAndArtistJumpShortcuts(t *testing.T) {
+	var lastPath, lastQuery string
+	client := site.New(&http.Client{Transport: audioTestTransport(func(r *http.Request) (*http.Response, error) {
+		lastPath = r.URL.Path
+		lastQuery = r.URL.Query().Get("q")
+		if strings.Contains(r.URL.Path, "albums") {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"albums":[{"id":"a1","title":"Divide","artist":"Ed Sheeran"}]}`)),
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"tracks":[{"id":1,"title":"Perfect","artist":"Ed Sheeran"}]}`)),
+		}, nil
+	})}, 0)
+
+	m := testModel(t, config.Defaults())
+	m.client = client
+	m.page = tracks
+	m.topMode = true
+	m.tracks = []site.Track{
+		{ID: "1", Title: "Shape of You", Artist: "Ed Sheeran", Album: "Divide", Source: site.Qobuz},
+		{ID: "2", Title: "DeezerTrack", Artist: "Daft Punk", Album: "Discovery", Source: site.Deezer},
+	}
+
+	runAll := func(cmd tea.Cmd) {
+		var walk func(tea.Cmd)
+		walk = func(c tea.Cmd) {
+			if c == nil {
+				return
+			}
+			msg := c()
+			if batch, ok := msg.(tea.BatchMsg); ok {
+				for _, sub := range batch {
+					walk(sub)
+				}
+				return
+			}
+			if ld, ok := msg.(loaded); ok {
+				m.Update(ld)
+			}
+		}
+		walk(cmd)
+	}
+
+	// 1. gb on Qobuz track searches Qobuz Albums with "Artist Album".
+	m.Update(key('g'))
+	_, cmd := m.Update(key('b'))
+	runAll(cmd)
+	if m.page != albums || m.source != site.Qobuz || !m.albumMode || lastPath != "/api/qobuz/albums/search" || lastQuery != "Ed Sheeran Divide" {
+		t.Fatalf("gb on Qobuz track failed: page=%v src=%v alb=%v path=%q q=%q", m.page, m.source, m.albumMode, lastPath, lastQuery)
+	}
+
+	// 2. gb on Deezer track shows unsupported toast without issuing album search.
+	m.page = tracks
+	m.topMode = true
+	m.cursor = 1
+	m.note = ""
+	m.Update(key('g'))
+	m.Update(key('b'))
+	if !strings.Contains(m.note, "暂不支持专辑搜索") || m.page != tracks {
+		t.Fatalf("gb on Deezer track should warn unsupported, page=%v note=%q", m.page, m.note)
+	}
+
+	// 3. ga on track searches same artist without triggering select-all 'a'.
+	m.cursor = 0
+	m.Update(key('g'))
+	_, cmd = m.Update(key('a'))
+	runAll(cmd)
+	if m.selectedTrackCount() != 0 {
+		t.Fatalf("ga should not trigger select-all, selected=%d", m.selectedTrackCount())
+	}
+	if m.page != tracks || m.albumMode || m.source != site.Qobuz || lastPath != "/api/qobuz/search" || lastQuery != "Ed Sheeran" {
+		t.Fatalf("ga failed: page=%v alb=%v src=%v path=%q q=%q", m.page, m.albumMode, m.source, lastPath, lastQuery)
+	}
+}

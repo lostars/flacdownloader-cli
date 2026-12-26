@@ -595,7 +595,8 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
-	if k != "g" {
+	wasPendingG := m.pendingG
+	if k != "g" && !m.queue.open {
 		m.pendingG = false
 	}
 	switch k {
@@ -681,13 +682,31 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 		return m.queueKey(key)
 	}
 	if m.page == detailPage {
+		if wasPendingG {
+			switch k {
+			case "b":
+				return m.searchRelatedAlbum()
+			case "a":
+				return m.searchRelatedArtist()
+			}
+		}
 		switch k {
+		case "g":
+			m.pendingG = true
 		case "i":
 			return m.back()
 		case "y":
 			return m.yankActive()
 		}
 		return nil
+	}
+	if wasPendingG && !m.visualMode {
+		switch k {
+		case "b":
+			return m.searchRelatedAlbum()
+		case "a":
+			return m.searchRelatedArtist()
+		}
 	}
 	halfPage := max(1, (m.height-4)/2)
 	count := m.itemCount()
@@ -1211,6 +1230,109 @@ func (m *Model) yankTarget() (value, toast string, ok bool) {
 		return "", i18n.T("No link available to copy", "当前条目无链接可复制"), false
 	}
 	return link, i18n.T("Copied link", "已复制链接"), true
+}
+
+func (m *Model) activeCatalogItem() (source site.Source, albumName, artistName string, fromTrack bool, ok bool) {
+	target := m.page
+	if target == detailPage {
+		target = m.detailBack
+	}
+	switch target {
+	case tracks:
+		real := m.realIndex(tracks, m.cursor)
+		if real < 0 || real >= len(m.tracks) {
+			return "", "", "", false, false
+		}
+		t := m.tracks[real]
+		src := t.Source
+		if src == "" {
+			src = m.source
+		}
+		artist := strings.TrimSpace(t.Artist)
+		if artist == "" {
+			artist = strings.TrimSpace(t.AlbumArtist)
+		}
+		return src, strings.TrimSpace(t.Album), artist, true, true
+	case albums:
+		real := m.realIndex(albums, m.cursor)
+		if real < 0 || real >= len(m.albums) {
+			return "", "", "", false, false
+		}
+		a := m.albums[real]
+		src := a.Source
+		if src == "" {
+			src = m.source
+		}
+		return src, strings.TrimSpace(a.Title), strings.TrimSpace(a.Artist), false, true
+	case albumTracks:
+		src := m.album.Source
+		if src == "" {
+			src = m.source
+		}
+		artist := strings.TrimSpace(m.album.Artist)
+		if real := m.realIndex(albumTracks, m.cursor); real >= 0 && real < len(m.album.Tracks) {
+			if ta := strings.TrimSpace(m.album.Tracks[real].Artist); ta != "" {
+				artist = ta
+			}
+		}
+		return src, strings.TrimSpace(m.album.Title), artist, false, true
+	default:
+		return "", "", "", false, false
+	}
+}
+
+func (m *Model) launchRelatedSearch(source site.Source, albumMode bool, q string) tea.Cmd {
+	m.source = source
+	m.albumMode = albumMode
+	m.topMode = false
+	m.queryPick = false
+	m.queryText = q
+	m.offset, m.more, m.resultPageIdx = 0, false, 0
+	m.trackPages, m.albumPages = nil, nil
+	m.selected = nil
+	m.clearFilter()
+	m.status = ""
+	saveCmd := m.recordSearchHistory(q)
+	return tea.Batch(saveCmd, m.search(false))
+}
+
+func (m *Model) searchRelatedAlbum() tea.Cmd {
+	src, albumName, artistName, fromTrack, ok := m.activeCatalogItem()
+	if !ok || !fromTrack {
+		return nil
+	}
+	if src != site.Qobuz && src != site.Tidal {
+		label := src.String()
+		if label == "" {
+			label = i18n.T("Current source", "当前来源")
+		}
+		return m.showToast(i18n.Tf("%s does not support album search", "%s 暂不支持专辑搜索", label))
+	}
+	if albumName == "" {
+		return m.showToast(i18n.T("This track has no album metadata", "当前曲目缺少所属专辑信息"))
+	}
+	q := albumName
+	if artistName != "" && !strings.Contains(strings.ToLower(albumName), strings.ToLower(artistName)) {
+		q = artistName + " " + albumName
+	}
+	return m.launchRelatedSearch(src, true, q)
+}
+
+func (m *Model) searchRelatedArtist() tea.Cmd {
+	src, _, artistName, _, ok := m.activeCatalogItem()
+	if !ok {
+		return nil
+	}
+	if artistName == "" {
+		return m.showToast(i18n.T("This item has no artist metadata", "当前条目缺少艺人信息"))
+	}
+	if src == "" {
+		src = m.source
+	}
+	if src == "" {
+		src = site.Qobuz
+	}
+	return m.launchRelatedSearch(src, false, artistName)
 }
 
 func (m *Model) yankActive() tea.Cmd {
