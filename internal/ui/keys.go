@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"net/url"
 	"slices"
 	"strings"
 	"unicode"
@@ -666,8 +667,11 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 		return m.queueKey(key)
 	}
 	if m.page == detailPage {
-		if k == "i" {
+		switch k {
+		case "i":
 			return m.back()
+		case "y":
+			return m.yankActive()
 		}
 		return nil
 	}
@@ -737,6 +741,10 @@ func (m *Model) key(key tea.KeyPressMsg) tea.Cmd {
 			m.filterActive = true
 			runes := []rune(m.filterQuery)
 			m.filterInput = textInput{value: runes, at: len(runes)}
+		}
+	case "y":
+		if !m.visualMode {
+			return m.yankActive()
 		}
 	case "i":
 		if m.canOpenDetail() {
@@ -1079,6 +1087,80 @@ func (m *Model) switchSourceAndSearch(idx int) tea.Cmd {
 	m.resetHistoryBrowse()
 	m.queryReturnPage, m.queryReturnCursor, m.queryReturnQueue = query, 0, false
 	return statusCmd
+}
+
+func albumShareURL(album site.Album, fallbackSource site.Source) string {
+	id := strings.TrimSpace(string(album.ID))
+	if id == "" {
+		return ""
+	}
+	src := album.Source
+	if src == "" {
+		src = fallbackSource
+	}
+	switch src {
+	case site.Qobuz:
+		return "https://open.qobuz.com/album/" + url.PathEscape(id)
+	case site.Tidal:
+		return "https://tidal.com/browse/album/" + url.PathEscape(id)
+	case site.Deezer:
+		return "https://www.deezer.com/album/" + url.PathEscape(id)
+	default:
+		return ""
+	}
+}
+
+func (m *Model) yankTarget() (value, toast string, ok bool) {
+	if m.queue.open {
+		real := m.realIndex(queuePage, m.queue.cursor)
+		if real < 0 || real >= len(m.queue.sched.Jobs) {
+			return "", "", false
+		}
+		p := strings.TrimSpace(m.queue.sched.Jobs[real].Last.Path)
+		if p == "" {
+			return "", i18n.T("No saved file path yet", "该任务尚无已保存路径"), false
+		}
+		return p, i18n.T("Copied saved path", "已复制保存路径"), true
+	}
+	target := m.page
+	if target == detailPage {
+		target = m.detailBack
+	}
+	var link string
+	switch target {
+	case tracks:
+		if real := m.realIndex(tracks, m.cursor); real >= 0 {
+			link = strings.TrimSpace(m.tracks[real].URL)
+		}
+	case albums:
+		if real := m.realIndex(albums, m.cursor); real >= 0 {
+			link = albumShareURL(m.albums[real], m.source)
+		}
+	case albumTracks:
+		if real := m.realIndex(albumTracks, m.cursor); real >= 0 {
+			link = strings.TrimSpace(m.album.Tracks[real].URL)
+		}
+		if link == "" {
+			link = albumShareURL(m.album, m.source)
+		}
+	default:
+		return "", "", false
+	}
+	if link == "" {
+		return "", i18n.T("No link available to copy", "当前条目无链接可复制"), false
+	}
+	return link, i18n.T("Copied link", "已复制链接"), true
+}
+
+func (m *Model) yankActive() tea.Cmd {
+	value, toast, ok := m.yankTarget()
+	if toast != "" {
+		m.showToast(toast)
+	}
+	if !ok {
+		return nil
+	}
+	return tea.SetClipboard(value)
 }
 
 func (m *Model) formatKey(key tea.KeyPressMsg) tea.Cmd {

@@ -1973,3 +1973,58 @@ func TestInPlaceSourceSwitchReSearchesKeyword(t *testing.T) {
 		t.Fatalf("expected refreshed TIDAL tracks, got %+v", m.tracks)
 	}
 }
+
+func TestYankShortcutCopiesLinkOrSavedPath(t *testing.T) {
+	m := testModel(t, config.Defaults())
+
+	// 1. Track list yanks track URL.
+	m.page = tracks
+	m.tracks = []site.Track{{ID: "1", Title: "Song", Source: site.Qobuz, URL: "https://open.qobuz.com/track/1"}}
+	if got, _, ok := m.yankTarget(); !ok || got != "https://open.qobuz.com/track/1" {
+		t.Fatalf("track yankTarget = (%q, %v)", got, ok)
+	}
+	_, cmd := m.Update(key('y'))
+	if cmd == nil || !strings.Contains(m.note, "已复制链接") {
+		t.Fatalf("y on tracks should emit clipboard cmd and toast, cmd=%v note=%q", cmd != nil, m.note)
+	}
+
+	// 2. Album list yanks synthesized album URL.
+	m.page = albums
+	m.source = site.Tidal
+	m.albums = []site.Album{{ID: "35633893", Title: "Speak Now", Source: site.Tidal}}
+	if got, _, ok := m.yankTarget(); !ok || got != "https://tidal.com/browse/album/35633893" {
+		t.Fatalf("album yankTarget = (%q, %v)", got, ok)
+	}
+
+	// 3. Detail page yanks underlying item link.
+	m.page = detailPage
+	m.detailBack = albums
+	m.note = ""
+	_, cmd = m.Update(key('y'))
+	if cmd == nil || !strings.Contains(m.note, "已复制链接") {
+		t.Fatalf("y on detailPage should copy album link, cmd=%v note=%q", cmd != nil, m.note)
+	}
+
+	// 4. Queue page yanks saved path, or informs when unsaved.
+	m.queue.open = true
+	m.queue.sched.AddJob(queueItem{
+		Title:  "Pending",
+		Tracks: []queueTrack{{State: queued}},
+	}, true)
+	m.queue.cursor = 0
+	m.note = ""
+	m.Update(key('y'))
+	if !strings.Contains(m.note, "尚无已保存路径") {
+		t.Fatalf("y on unsaved job should show unsaved toast, got %q", m.note)
+	}
+
+	m.queue.sched.Jobs[0].Last.Path = "/music/Artist - Song.flac"
+	if got, _, ok := m.yankTarget(); !ok || got != "/music/Artist - Song.flac" {
+		t.Fatalf("queue yankTarget = (%q, %v)", got, ok)
+	}
+	m.note = ""
+	_, cmd = m.Update(key('y'))
+	if cmd == nil || !strings.Contains(m.note, "已复制保存路径") {
+		t.Fatalf("y on saved job should copy saved path, cmd=%v note=%q", cmd != nil, m.note)
+	}
+}

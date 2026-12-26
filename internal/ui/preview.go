@@ -751,6 +751,7 @@ func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
 			}
 			entries = append(entries,
 				helpEntry{"Ctrl+S / S", i18n.T("Switch source & re-search", "原地切源并重搜")},
+				helpEntry{"y", i18n.T("Copy link (OSC 52)", "复制链接（OSC 52）")},
 				helpEntry{"/", i18n.T("Live local filter", "页内实时筛选")},
 			)
 			if m.cfg.PreferPolicy != "" {
@@ -764,6 +765,7 @@ func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
 				helpEntry{"Space", i18n.T("Toggle track & advance", "选曲并下移")},
 				helpEntry{"v", i18n.T("Visual range select", "区间连续选曲")},
 				helpEntry{"a / u", i18n.T("Toggle all / Clear all", "全选切换 / 清空")},
+				helpEntry{"y", i18n.T("Copy link (OSC 52)", "复制链接（OSC 52）")},
 				helpEntry{"/", i18n.T("Live local filter", "页内实时筛选")},
 			)
 			if m.cfg.PreferPolicy != "" {
@@ -774,11 +776,13 @@ func (m *Model) helpModalBox(active page, maxW, maxH int) ([]string, int) {
 			}
 		case detailPage:
 			entries = append(entries,
+				helpEntry{"y", i18n.T("Copy link (OSC 52)", "复制链接（OSC 52）")},
 				helpEntry{"i / Esc", i18n.T("Back to list", "返回列表")},
 			)
 		case queuePage:
 			entries = append(entries,
 				helpEntry{"/", i18n.T("Filter queue jobs", "筛选队列任务")},
+				helpEntry{"y", i18n.T("Copy saved path (OSC 52)", "复制保存路径（OSC 52）")},
 				helpEntry{"x / r / R", i18n.T("Cancel / Retry / Retry all", "取消 / 重试 / 全部重试")},
 				helpEntry{"Backspace / c", i18n.T("Delete job / Clear completed", "删除任务 / 清空已完成")},
 				helpEntry{"Enter / s / o / S / O", i18n.T("Resolve conflict (Skip/Overwrite/All)", "处理同名（跳过/覆盖/全部）")},
