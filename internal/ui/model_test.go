@@ -2274,6 +2274,9 @@ func TestRelatedAlbumAndArtistJumpShortcuts(t *testing.T) {
 	if m.page != tracks || m.albumMode || m.source != site.Qobuz || lastPath != "/api/qobuz/search" || lastQuery != "Ed Sheeran" {
 		t.Fatalf("ga failed: page=%v alb=%v src=%v path=%q q=%q", m.page, m.albumMode, m.source, lastPath, lastQuery)
 	}
+	if len(m.searchHistory) != 0 {
+		t.Fatalf("gb/ga should not record entries into searchHistory, got %v", m.searchHistory)
+	}
 }
 
 func TestNavigationStackDepthCapAndCleanup(t *testing.T) {

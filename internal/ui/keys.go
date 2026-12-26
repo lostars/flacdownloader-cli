@@ -1294,8 +1294,7 @@ func (m *Model) launchRelatedSearch(source site.Source, albumMode bool, q string
 	snap := m.captureNavSnapshot()
 	m.queryPick = false
 	m.status = ""
-	saveCmd := m.recordSearchHistory(q)
-	return tea.Batch(saveCmd, m.searchTargetWithNav(source, albumMode, q, &snap))
+	return m.searchTargetWithNav(source, albumMode, q, &snap)
 }
 
 func (m *Model) goHome() tea.Cmd {
